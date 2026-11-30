@@ -80,7 +80,7 @@ class ReportServiceTest {
     }
 
     @Test
-    void 上周无计划项时计划文本回退上周周报nextPlan列() {
+    void 本周无计划项时上周计划回退上一周周报nextPlan列() {
         WeeklyReportRepository weeklyRepo = mock(WeeklyReportRepository.class);
         WorklogPlanItemRepository planRepo = mock(WorklogPlanItemRepository.class);
         when(planRepo.findByUserIdAndPlanDateBetweenOrderByPlanDateAscSortOrderAscIdAsc(
@@ -102,29 +102,30 @@ class ReportServiceTest {
                 planRepo, null, null, null, null, null);
 
         assertEquals("- 完成 B\n- 推进 C", service.lastWeekPlan("alice", LocalDate.of(2026, 10, 19)));
-        // 上周周报没有计划时返回空串，模板据此省略跟进块
+        // 上一周周报没有计划时返回空串，模板据此省略跟进块
         assertEquals("", service.lastWeekPlan("alice", LocalDate.of(2026, 10, 12)));
-        // 上周无周报同样空串
+        // 上一周无周报同样空串
         assertEquals("", service.lastWeekPlan("alice", LocalDate.of(2026, 10, 5)));
     }
 
     @Test
-    void 上周有计划项时lastWeekPlan升级为结构化清单() {
+    void 上周计划取被总结周的计划项_与本周已排计划项同源() {
         WeeklyReportRepository weeklyRepo = mock(WeeklyReportRepository.class);
         WorklogPlanItemRepository planRepo = mock(WorklogPlanItemRepository.class);
         WorklogEntryRepository entryRepo = mock(WorklogEntryRepository.class);
-        LocalDate prevMonday = LocalDate.of(2026, 10, 12);
+        // 2026-11-30 修正：被总结周（weekStart 周）即写作视角的「上周」，上周计划 = 本周计划项
+        LocalDate monday = LocalDate.of(2026, 10, 19);
         WorklogPlanItemEntity item = new WorklogPlanItemEntity();
         item.setId(7L);
         item.setScope(WorklogPlanItemEntity.SCOPE_WEEK);
-        item.setPlanDate(prevMonday);
+        item.setPlanDate(monday);
         item.setTitle("收尾登录改造");
         item.setPlanType("DEV");
         item.setStatus(WorklogPlanItemEntity.STATUS_DONE);
         when(planRepo.findByUserIdAndPlanDateBetweenOrderByPlanDateAscSortOrderAscIdAsc(
-                "alice", prevMonday, prevMonday.plusDays(6))).thenReturn(List.of(item));
+                "alice", monday, monday.plusDays(6))).thenReturn(List.of(item));
         WorklogEntryEntity linked = new WorklogEntryEntity();
-        linked.setWorkDate(LocalDate.of(2026, 10, 13));
+        linked.setWorkDate(LocalDate.of(2026, 10, 20));
         linked.setTitle("执行条目");
         linked.setMinutes(60);
         linked.setStatus(WorklogEntryEntity.STATUS_DONE);
@@ -134,7 +135,7 @@ class ReportServiceTest {
         ReportService service = new ReportService(null, null, null, null, null, null, weeklyRepo,
                 planRepo, entryRepo, null, null, null, null);
 
-        String block = service.lastWeekPlan("alice", LocalDate.of(2026, 10, 19));
+        String block = service.lastWeekPlan("alice", monday);
         assertTrue(block.contains("[周计划] [状态=已完成] 收尾登录改造"), "缺结构化计划项: " + block);
         assertTrue(block.contains("关联条目：执行条目"), "缺关联条目: " + block);
     }
@@ -340,13 +341,9 @@ class ReportServiceTest {
                         gitCommit("已同步为条目的提交", true),
                         gitCommit("未同步为条目的提交", false)), List.of()));
         when(planRepo.findByUserIdAndPlanDateBetweenOrderByPlanDateAscSortOrderAscIdAsc(
-                "alice", mon.minusWeeks(1), mon.minusWeeks(1).plusDays(6))).thenReturn(List.of());
+                "alice", mon, mon.plusDays(6))).thenReturn(List.of());
         when(weeklyRepo.findByUserIdAndWeekStart("alice", mon.minusWeeks(1)))
                 .thenReturn(Optional.empty());
-        when(planRepo.findByUserIdAndPlanDateBetweenOrderByPlanDateAscSortOrderAscIdAsc(
-                "alice", mon, mon.plusDays(6))).thenReturn(List.of());
-        when(planRepo.findByUserIdAndScopeAndPlanDateOrderBySortOrderAscIdAsc(
-                "alice", "WEEK", mon.plusWeeks(1))).thenReturn(List.of());
         when(workspaceService.ensureFor("alice"))
                 .thenReturn(new com.devmind.worklog.dto.WorkspaceView(true, "p-wl", null, null));
         ArgumentCaptor<CreateSessionRequest> reqCap = ArgumentCaptor.forClass(CreateSessionRequest.class);

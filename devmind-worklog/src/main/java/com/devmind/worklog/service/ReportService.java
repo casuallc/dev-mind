@@ -309,22 +309,7 @@ public class ReportService {
         return launch(username, WorklogScenarios.WEEKLY,
                 ReportPrompts.weekly(weekStart, dailies, entries, commits,
                         lastWeekPlan(username, weekStart), thisWeekPlanBlock(username, weekStart),
-                        nextWeekPlanBlock(username, weekStart), template, hint));
-    }
-
-    /**
-     * CAP-90 FR-09「下周计划」素材：下周（weekStart+7d）WEEK 计划项的结构化清单
-     * （{{nextWeekPlan}} 占位；下周计划项是唯一事实源，周报文本是其单向叙述投影）；
-     * 未排 → 空串（weekly() 渲染为「按本周总结合理推断」指令，维持存量行为）。
-     */
-    String nextWeekPlanBlock(String username, LocalDate weekStart) {
-        List<WorklogPlanItemEntity> items = planRepo
-                .findByUserIdAndScopeAndPlanDateOrderBySortOrderAscIdAsc(
-                        username, WorklogPlanItemEntity.SCOPE_WEEK, weekStart.plusWeeks(1));
-        if (items.isEmpty()) {
-            return "";
-        }
-        return ReportPrompts.formatPlanItems(items, linkedEntries(items));
+                        template, hint));
     }
 
     /**
@@ -339,19 +324,19 @@ public class ReportService {
     }
 
     /**
-     * 上周计划素材（CAP-88 M2 FR-08）：上周有计划项 → 结构化清单（计划项 + 真实状态 + 关联条目）；
-     * 无计划项 → 回退上周周报 next_plan_md 文本（FR-09 存量兼容，{{lastWeekPlan}} 语义不变只升级来源）；
-     * 两者皆无 → 空串（模板据此省略跟进块）。
+     * 上周计划素材（CAP-88 M2 FR-08；2026-11-30 修正周口径）：从周报写作视角看，被总结周
+     * （weekStart 周）即「上周」，故上周计划 = 本周计划项，与「本周已排计划项」素材同源；
+     * 本周无计划项 → 回退上一周周报 next_plan_md 文本（上一周周报生成的「下周计划」即本周
+     * 计划，FR-09 存量兼容）；两者皆无 → 空串（模板据此省略跟进块）。
      */
     String lastWeekPlan(String username, LocalDate weekStart) {
-        LocalDate prevMonday = weekStart.minusWeeks(1);
         List<WorklogPlanItemEntity> items = planRepo
                 .findByUserIdAndPlanDateBetweenOrderByPlanDateAscSortOrderAscIdAsc(
-                        username, prevMonday, prevMonday.plusDays(6));
+                        username, weekStart, weekStart.plusDays(6));
         if (!items.isEmpty()) {
             return ReportPrompts.formatPlanItems(items, linkedEntries(items));
         }
-        return weeklyRepo.findByUserIdAndWeekStart(username, prevMonday)
+        return weeklyRepo.findByUserIdAndWeekStart(username, weekStart.minusWeeks(1))
                 .map(WeeklyReportEntity::getNextPlanMd)
                 .orElse("");
     }

@@ -25,10 +25,11 @@ import java.util.Map;
  * （条目/日报均从 DB 表读，{@link WorklogEntryService.DatedEntry}）。</p>
  *
  * <p>生成质量：git 素材按仓库分组，带提交正文与改动规模（同一需求的多次提交才可归并）；
- * 条目补需求/Jira/来源；CAP-88 M2：日报增「今日计划对照」块（当日日计划 + 当周周计划 +
- * 真实状态 + 关联条目），周报「上周计划」由计划项结构化清单驱动（无计划项回退上周周报
- * next_plan_md 文本）并增「本周已排计划项」；本人补充说明追加在末尾（高优先级事实，
- * 与素材冲突时以它为准）。</p>
+ * 条目补需求/Jira/来源；CAP-88 M2：日报增「今日计划对照」块（当日未完成条目 + 当周周计划
+ * 项），周报「上周计划」由本周计划项结构化清单驱动（从写作视角被总结周即「上周」；无计划项
+ * 回退上一周周报 next_plan_md 文本）并增「本周已排计划项」（与上周计划同源）；「下周计划」
+ * 不注入下周计划项——下周计划由周报生成，事后再据此刻排计划项（2026-11-30 修订，推翻
+ * CAP-90 FR-09）；本人补充说明追加在末尾（高优先级事实，与素材冲突时以它为准）。</p>
  */
 final class ReportPrompts {
 
@@ -59,7 +60,7 @@ final class ReportPrompts {
     static String weekly(LocalDate weekStart, List<DailyMaterial> dailies,
                          List<WorklogEntryService.DatedEntry> entries,
                          List<GitCommitView> commits, String lastWeekPlan, String thisWeekPlan,
-                         String nextWeekPlan, String template, String hint) {
+                         String template, String hint) {
         String material = !dailies.isEmpty() ? formatDailies(dailies) : formatEntries(entries);
         return appendHint(WorklogTemplates.render(template, Map.of(
                 "date", weekStart.toString(),
@@ -70,9 +71,9 @@ final class ReportPrompts {
                 "thisWeekPlan", thisWeekPlan == null || thisWeekPlan.isBlank()
                         ? "（本周未排计划项：「下周计划」节依据本周未完成/进行中线索自由发挥）"
                         : thisWeekPlan,
-                "nextWeekPlan", nextWeekPlan == null || nextWeekPlan.isBlank()
-                        ? "（无下周计划项：「下周计划」节按本周总结合理推断）"
-                        : nextWeekPlan)), hint);
+                // 2026-11-30 推翻 CAP-90 FR-09：下周计划由周报生成（生成时不存在下周计划项），
+                // 不再注入；占位渲染为空串仅为兼容 CAP-90 时期留存的用户自定义模板
+                "nextWeekPlan", "")), hint);
     }
 
     /**
