@@ -22,7 +22,7 @@ import {
   Typography,
   message,
 } from 'antd'
-import { PlusOutlined, ReloadOutlined, SyncOutlined } from '@ant-design/icons'
+import { PlusOutlined, ReloadOutlined, SettingOutlined, SyncOutlined } from '@ant-design/icons'
 import type { ColumnsType } from 'antd/es/table'
 import {
   createIntel,
@@ -92,6 +92,8 @@ export default function VulnIntelAdminPage() {
   /** 同步开关设置（null=加载中）；停止后手动同步/按需补拉一并禁用 */
   const [settings, setSettings] = useState<VulnIntelSettings | null>(null)
   const [settingsSaving, setSettingsSaving] = useState(false)
+  /** 同步设置弹窗（入口按钮在 Card extra，位于「同步 NVD」之前；常驻横幅占版面故收进弹窗） */
+  const [settingsOpen, setSettingsOpen] = useState(false)
   const syncEnabled = settings?.enabled === true
   /** 正在按需补拉 NVD 元数据的 CVE 集（展开行自动触发 + 手动「从 NVD 刷新」共用；ref 做重入闸门） */
   const [enriching, setEnriching] = useState<ReadonlySet<string>>(new Set())
@@ -308,6 +310,10 @@ export default function VulnIntelAdminPage() {
       title="漏洞情报"
       extra={
         <Space>
+          {/* 同步设置在弹窗里操作；按钮文案带上停止态，避免横幅收进弹窗后状态不可见 */}
+          <Button icon={<SettingOutlined />} onClick={() => setSettingsOpen(true)}>
+            {settings && !syncEnabled ? '情报同步设置（已停止）' : '情报同步设置'}
+          </Button>
           {canSync && (
             <>
               <Button
@@ -347,51 +353,6 @@ export default function VulnIntelAdminPage() {
         </Space>
       }
     >
-      {/* FR-10-6 同步设置：一键停止/开启，停止后不再拉取外网/写库，在跑批次立即中止 */}
-      <Alert
-        showIcon
-        style={{ marginBottom: 12 }}
-        type={!settings || syncEnabled ? 'success' : 'warning'}
-        message={
-          <Space size={12} wrap>
-            <Typography.Text strong>情报同步设置</Typography.Text>
-            <Switch
-              checked={settings?.switchEnabled ?? true}
-              checkedChildren="开启"
-              unCheckedChildren="停止"
-              disabled={settingsSaving || !canSync || !settings || !settings.configEnabled}
-              onChange={onToggleSync}
-            />
-            <Tag color={!settings || syncEnabled ? 'success' : 'warning'}>
-              {!settings ? '加载中…' : syncEnabled ? '正在运行' : '已停止'}
-            </Tag>
-            {settings?.updatedAt && (
-              <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-                最近调整 {fmtTime(settings.updatedAt)}
-                {settings.updatedBy ? ` · ${settings.updatedBy}` : ''}
-              </Typography.Text>
-            )}
-            {settings && !settings.configEnabled && (
-              <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-                服务端配置 intel-enabled=false 已全局关闭，需先改服务端配置才能在界面开启
-              </Typography.Text>
-            )}
-          </Space>
-        }
-        description={
-          !settings || syncEnabled ? (
-            <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-              每日定时同步（EPSS 04:00 / KEV 04:30 / NVD 05:00）与手动同步正常执行，会拉取外网数据源并写库。
-              若服务器资源紧张，可将开关拨到「停止」——定时同步、手动同步与按需补拉立即全部暂停，正在运行的同步也会中止。
-            </Typography.Text>
-          ) : (
-            <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-              同步已停止：定时同步、手动同步与按需补拉均不再执行，正在运行的批次已在当前检查点中止，不再占用外网、CPU 与数据库。
-              已落库的情报数据保留，扫描富化仍可读取；需要恢复时把开关拨回「开启」。此设置重启后依然生效。
-            </Typography.Text>
-          )
-        }
-      />
       <Typography.Paragraph type="secondary" style={{ marginBottom: 12 }}>
         EPSS（FIRST.org 每日全量快照）、CISA KEV 在野利用目录与 NVD 元数据（描述/发布时间/最后修改/CVSS）
         的落库情报，供安全扫描富化（KEV 标/EPSS 分数/修复期限）。
@@ -403,7 +364,7 @@ export default function VulnIntelAdminPage() {
         )}
         {' '}EPSS 每天 04:00、KEV 每天 04:30、NVD 每天 05:00 自动同步（NVD 走增量窗口 + 高分缺描述行回灌；
         展开行可按需即时补拉），手工增改的 EPSS/KEV 字段仅当日有效、会被次日同步覆写。
-        {' '}同步可在上方「情报同步设置」中随时停止/开启。
+        {' '}同步可在右上「情报同步设置」中随时停止/开启。
       </Typography.Paragraph>
       <div style={{ display: 'flex', flexDirection: 'column', gap: 12, flex: 1, minHeight: 0 }}>
         <Space wrap>
@@ -474,10 +435,57 @@ export default function VulnIntelAdminPage() {
           locale={{
             emptyText: syncEnabled
               ? '情报表为空。点右上「同步 EPSS」/「同步 KEV」/「同步 NVD」立即拉取，或等每日凌晨自动同步。'
-              : '情报同步已停止，不再自动拉取数据；已落库的情报仍可查询。需要更新时在上方「情报同步设置」中开启。',
+              : '情报同步已停止，不再自动拉取数据；已落库的情报仍可查询。需要更新时在右上「情报同步设置」中开启。',
           }}
         />
       </div>
+      {/* FR-10-6 同步设置弹窗：一键停止/开启；停止后不再拉取外网/写库，在跑批次立即中止 */}
+      <Modal
+        title="情报同步设置"
+        open={settingsOpen}
+        onCancel={() => setSettingsOpen(false)}
+        width={560}
+        footer={<Button onClick={() => setSettingsOpen(false)}>关闭</Button>}
+      >
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+          <Space size={12} wrap>
+            <Switch
+              checked={settings?.switchEnabled ?? true}
+              checkedChildren="开启"
+              unCheckedChildren="停止"
+              loading={settingsSaving}
+              disabled={settingsSaving || !canSync || !settings || !settings.configEnabled}
+              onChange={onToggleSync}
+            />
+            <Tag color={!settings || syncEnabled ? 'success' : 'warning'}>
+              {!settings ? '加载中…' : syncEnabled ? '正在运行' : '已停止'}
+            </Tag>
+            {settings?.updatedAt && (
+              <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                最近调整 {fmtTime(settings.updatedAt)}
+                {settings.updatedBy ? ` · ${settings.updatedBy}` : ''}
+              </Typography.Text>
+            )}
+          </Space>
+          <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+            {!settings || syncEnabled
+              ? '每日定时同步（EPSS 04:00 / KEV 04:30 / NVD 05:00）与手动同步正常执行，会拉取外网数据源并写库。若服务器资源紧张，可将开关拨到「停止」——定时同步、手动同步与按需补拉立即全部暂停，正在运行的同步也会中止。'
+              : '同步已停止：定时同步、手动同步与按需补拉均不再执行，正在运行的批次已在当前检查点中止，不再占用外网、CPU 与数据库。已落库的情报数据保留，扫描富化仍可读取；需要恢复时把开关拨回「开启」。此设置重启后依然生效。'}
+          </Typography.Text>
+          {settings && !settings.configEnabled && (
+            <Alert
+              type="warning"
+              showIcon
+              message="服务端配置 intel-enabled=false 已全局关闭，需先改服务端配置才能在界面开启"
+            />
+          )}
+          {!canSync && (
+            <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+              你没有同步操作权限（admin.vuln-intel.action.sync），此处仅可查看当前状态。
+            </Typography.Text>
+          )}
+        </div>
+      </Modal>
       <IntelEditDrawer
         editing={editing}
         onClose={(saved) => {
