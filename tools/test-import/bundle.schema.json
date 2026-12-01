@@ -1,0 +1,406 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://devmind.local/schemas/test-import-bundle-v1.schema.json",
+  "title": "Dev-Mind CAP-104 测试导入包 v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["formatVersion", "project"],
+  "properties": {
+    "$schema": {
+      "type": "string"
+    },
+    "formatVersion": {
+      "const": "1"
+    },
+    "project": {
+      "$ref": "#/$defs/project"
+    },
+    "assets": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/asset"
+      }
+    },
+    "modules": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/module"
+      }
+    },
+    "suites": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/suite"
+      }
+    },
+    "cases": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/case"
+      }
+    }
+  },
+  "$defs": {
+    "text": {
+      "type": "string",
+      "minLength": 1
+    },
+    "stringArray": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/text"
+      }
+    },
+    "stringMap": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "string"
+      }
+    },
+    "assetReview": {
+      "enum": ["DRAFT", "APPROVED", "REJECTED"]
+    },
+    "entityReview": {
+      "enum": ["DRAFT", "APPROVED", "DEPRECATED"]
+    },
+    "project": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": ["string", "integer"]
+        },
+        "name": {
+          "$ref": "#/$defs/text",
+          "maxLength": 128
+        },
+        "createIfMissing": {
+          "type": "boolean"
+        },
+        "path": {
+          "$ref": "#/$defs/text"
+        },
+        "sourceType": {
+          "enum": ["LOCAL", "CLONE"]
+        },
+        "remoteUrl": {
+          "$ref": "#/$defs/text"
+        },
+        "integrationId": {
+          "type": ["integer", "string"]
+        },
+        "defaultBranch": {
+          "$ref": "#/$defs/text"
+        },
+        "tags": {
+          "$ref": "#/$defs/stringArray"
+        },
+        "description": {
+          "type": "string"
+        },
+        "status": {
+          "type": "string"
+        }
+      },
+      "anyOf": [
+        {
+          "required": ["id"]
+        },
+        {
+          "required": ["name", "path"]
+        }
+      ]
+    },
+    "asset": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["key", "file", "name"],
+      "properties": {
+        "key": {
+          "$ref": "#/$defs/text"
+        },
+        "file": {
+          "$ref": "#/$defs/text"
+        },
+        "name": {
+          "$ref": "#/$defs/text",
+          "maxLength": 128
+        },
+        "role": {
+          "enum": ["PROGRAM", "DATA"]
+        },
+        "note": {
+          "type": "string",
+          "maxLength": 512
+        },
+        "review": {
+          "$ref": "#/$defs/assetReview"
+        },
+        "reviewNote": {
+          "type": "string",
+          "maxLength": 512
+        }
+      }
+    },
+    "module": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["key", "name"],
+      "properties": {
+        "key": {
+          "$ref": "#/$defs/text"
+        },
+        "name": {
+          "$ref": "#/$defs/text",
+          "maxLength": 128
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "tags": {
+          "type": "string",
+          "maxLength": 512
+        },
+        "owner": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "sortNo": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "suite": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["key", "name", "module"],
+      "properties": {
+        "key": {
+          "$ref": "#/$defs/text"
+        },
+        "name": {
+          "$ref": "#/$defs/text",
+          "maxLength": 128
+        },
+        "module": {
+          "$ref": "#/$defs/text"
+        },
+        "kind": {
+          "enum": ["api", "smoke"]
+        },
+        "owner": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "tags": {
+          "type": "string",
+          "maxLength": 512
+        },
+        "review": {
+          "$ref": "#/$defs/entityReview"
+        },
+        "reviewNote": {
+          "type": "string",
+          "maxLength": 512
+        }
+      }
+    },
+    "assertion": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["source", "op"],
+      "properties": {
+        "source": {
+          "$ref": "#/$defs/text"
+        },
+        "selector": {
+          "type": "string"
+        },
+        "op": {
+          "$ref": "#/$defs/text"
+        },
+        "expected": {
+          "type": "string"
+        }
+      }
+    },
+    "executor": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "location": {
+          "enum": ["SERVER", "NODE"]
+        },
+        "labels": {
+          "$ref": "#/$defs/stringArray"
+        },
+        "nodeId": {
+          "type": "string"
+        },
+        "timeoutSec": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 86400
+        },
+        "retry": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "max": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "on": {
+              "$ref": "#/$defs/stringArray"
+            }
+          }
+        },
+        "env": {
+          "$ref": "#/$defs/stringMap"
+        }
+      }
+    },
+    "http": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["method", "path"],
+      "properties": {
+        "method": {
+          "$ref": "#/$defs/text"
+        },
+        "path": {
+          "$ref": "#/$defs/text"
+        },
+        "params": {
+          "$ref": "#/$defs/stringMap"
+        },
+        "headers": {
+          "$ref": "#/$defs/stringMap"
+        },
+        "body": {
+          "type": "string"
+        }
+      }
+    },
+    "command": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["command"],
+      "properties": {
+        "command": {
+          "$ref": "#/$defs/text"
+        },
+        "workingDir": {
+          "type": "string"
+        },
+        "contractVersion": {
+          "const": "1"
+        }
+      }
+    },
+    "manual": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "instructions": {
+          "type": "string",
+          "maxLength": 4000
+        }
+      }
+    },
+    "source": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "enum": ["MANUAL", "ASSET", "LEGACY"]
+        },
+        "asset": {
+          "$ref": "#/$defs/text"
+        },
+        "assetId": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "note": {
+          "type": "string",
+          "maxLength": 512
+        }
+      },
+      "not": {
+        "required": ["asset", "assetId"]
+      }
+    },
+    "case": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["caseKey", "suite", "title", "type"],
+      "properties": {
+        "caseKey": {
+          "$ref": "#/$defs/text",
+          "maxLength": 128
+        },
+        "suite": {
+          "$ref": "#/$defs/text"
+        },
+        "title": {
+          "$ref": "#/$defs/text",
+          "maxLength": 128
+        },
+        "type": {
+          "enum": ["HTTP", "COMMAND", "MANUAL"]
+        },
+        "priority": {
+          "type": "string",
+          "maxLength": 32
+        },
+        "tags": {
+          "$ref": "#/$defs/stringArray"
+        },
+        "preconditions": {
+          "$ref": "#/$defs/stringArray"
+        },
+        "steps": {
+          "$ref": "#/$defs/stringArray"
+        },
+        "assertions": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/assertion"
+          }
+        },
+        "cleanup": {
+          "$ref": "#/$defs/stringArray"
+        },
+        "executor": {
+          "$ref": "#/$defs/executor"
+        },
+        "http": {
+          "$ref": "#/$defs/http"
+        },
+        "command": {
+          "$ref": "#/$defs/command"
+        },
+        "manual": {
+          "$ref": "#/$defs/manual"
+        },
+        "source": {
+          "$ref": "#/$defs/source"
+        },
+        "review": {
+          "$ref": "#/$defs/entityReview"
+        },
+        "reviewNote": {
+          "type": "string",
+          "maxLength": 512
+        },
+        "metadata": {
+          "type": "object",
+          "additionalProperties": true
+        }
+      }
+    }
+  }
+}
