@@ -46,3 +46,6 @@ tools/laya-sidecar/models.json
 # 本机起 runner（cwd=仓库根）产生的运行产物：会话工作区与 claude 平台专属配置（红线：不纳库）
 /workspaces/
 /claude-config/
+
+# AI 协作工具的项目记忆目录（逐日工作日志/长期笔记，本机与个人视角产物，不纳库）
+.workbuddy/
