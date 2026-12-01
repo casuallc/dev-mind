@@ -196,3 +196,17 @@ export interface VulnIntelStats {
   kevSyncRunning: boolean
   nvdSyncRunning: boolean
 }
+
+/** 漏洞情报同步设置（CAP-66 FR-10-6，/security/intel/settings） */
+export interface VulnIntelSettings {
+  /** 实际生效 = configEnabled && switchEnabled；false = 定时/手动同步与按需补拉全部停止 */
+  enabled: boolean
+  /** 服务端配置 devmind.security.intel-enabled 硬开关；false 时界面不允许开启 */
+  configEnabled: boolean
+  /** 界面开关值（落库，重启后保持；无配置行默认 true） */
+  switchEnabled: boolean
+  /** 最近一次界面调整时间 */
+  updatedAt: string | null
+  /** 最近一次界面调整操作人 */
+  updatedBy: string | null
+}

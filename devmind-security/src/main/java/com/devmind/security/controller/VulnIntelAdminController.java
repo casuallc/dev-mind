@@ -1,11 +1,14 @@
 package com.devmind.security.controller;
 
+import com.devmind.auth.IdentityService;
 import com.devmind.common.dto.PageView;
 import com.devmind.common.exception.DevMindException;
 import com.devmind.common.exception.ErrorCode;
+import com.devmind.security.dto.VulnIntelSyncSettingsView;
 import com.devmind.security.model.VulnIntelEntity;
 import com.devmind.security.repo.VulnIntelRepository;
 import com.devmind.security.service.VulnIntelService;
+import com.devmind.security.service.VulnIntelSyncSettingsService;
 import jakarta.persistence.criteria.Predicate;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
@@ -30,8 +33,8 @@ import java.util.Map;
 import java.util.Set;
 
 /**
- * 漏洞情报后台管理（CAP-66 配套）：vuln_intel 表的分页浏览 + 手工增删改 + 手动触发 EPSS/KEV 同步。
- * 全局情报数据非项目维度，挂后台「项目与资源」组；读走 GET /api/** 全认证，
+ * 漏洞情报后台管理（CAP-66 配套）：vuln_intel 表的分页浏览 + 手工增删改 + 手动触发 EPSS/KEV/NVD 同步
+ * + 同步开关设置（FR-10-6）。全局情报数据非项目维度，挂后台「项目与资源」组；读走 GET /api/** 全认证，
  * 写/同步经 CAP-103 ApiPermissionCatalog 按 admin.vuln-intel.action.* 收紧。
  *
  * <p>注意：kev 标记与 EPSS 分数由每日同步覆写，手工改动仅当日有效。</p>
@@ -47,14 +50,24 @@ public class VulnIntelAdminController {
 
     private final VulnIntelRepository repo;
     private final VulnIntelService intelService;
+    private final VulnIntelSyncSettingsService settingsService;
+    private final IdentityService identityService;
 
-    public VulnIntelAdminController(VulnIntelRepository repo, VulnIntelService intelService) {
+    public VulnIntelAdminController(VulnIntelRepository repo, VulnIntelService intelService,
+                                    VulnIntelSyncSettingsService settingsService,
+                                    IdentityService identityService) {
         this.repo = repo;
         this.intelService = intelService;
+        this.settingsService = settingsService;
+        this.identityService = identityService;
     }
 
     public record VulnIntelUpsertRequest(String cve, Double epssScore, Double epssPercentile,
                                          Boolean kev, String kevDueDate) {
+    }
+
+    /** 界面同步开关请求体（FR-10-6）：enabled=true 开启、false 停止。 */
+    public record IntelSyncSettingsRequest(Boolean enabled) {
     }
 
     /** 总览统计：总量 / KEV 在榜量 / 最近更新时间 / 三路同步是否正在跑（前端轮询用） */
@@ -99,6 +112,25 @@ public class VulnIntelAdminController {
         return new IntelStats(repo.count(), repo.countByKevTrue(),
                 repo.findTopByOrderByUpdatedAtDesc().map(VulnIntelEntity::getUpdatedAt).orElse(null),
                 intelService.isEpssSyncRunning(), intelService.isKevSyncRunning(), intelService.isNvdSyncRunning());
+    }
+
+    /** FR-10-6：读同步开关（含配置文件硬开关状态与最近调整人/时间）。 */
+    @GetMapping("/settings")
+    public VulnIntelSyncSettingsView settings() {
+        return settingsService.view();
+    }
+
+    /**
+     * FR-10-6：停止/开启情报同步。停止后定时同步、手动同步与按需补拉全部不再执行，
+     * 正在运行的批次在当前检查点立即中止；设置落库，重启后保持。
+     * 配置文件 {@code devmind.security.intel-enabled=false}（离线硬关）时开启 → 409。
+     */
+    @PutMapping("/settings")
+    public VulnIntelSyncSettingsView saveSettings(@RequestBody IntelSyncSettingsRequest req) {
+        if (req == null || req.enabled() == null) {
+            throw new DevMindException(ErrorCode.BAD_REQUEST, "enabled 必填（true=开启，false=停止）");
+        }
+        return settingsService.update(req.enabled(), identityService.currentActor());
     }
 
     @PostMapping

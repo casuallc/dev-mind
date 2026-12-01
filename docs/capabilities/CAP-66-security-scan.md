@@ -52,6 +52,13 @@
 > （最近 36h 发布/修改的 CVE，幂等 upsert 无需持久水位）+ 高分缺描述行限速回灌（默认 100 条/日）；
 > ③后台页展开行按需单条补拉。不做 NVD 全量回填（30 万行 × 无 key 5 req/30s 限流 ≈ 17 天，
 > 且 95% 长尾 CVE 无人看——见否决方案）。
+>
+> **增补（2026-12-01，FR-10-6 情报同步运行期开关）**：EPSS 全量快照 40 万行 + NVD 限速回灌
+> 在资源紧张的服务器上会明显吃 CPU/内存/DB/外网，原先只能改 `intel.enabled=false` 重启才能停。
+> 后台情报页增加「情报同步设置」：一键停止/开启，设置落 `vuln_intel_sync_settings` 单行表，
+> 重启后保持；停止时**正在运行的批次按检查点协作式中止**（不是只等下一次 cron），
+> 定时同步/手动同步/按需补拉一并禁用，已落库数据保留供扫描富化只读。配置层
+> `intel-enabled=false` 仍是优先级更高的离线硬关，界面不允许放开。
 
 ## 1. 目的
 
@@ -213,10 +220,10 @@ test/provided scope 噪声、「CVE 真实存在但与本项目无关」。单�
    同一误报不用每个项目、每次扫描各点一遍。理由必填，`ACCEPTED_RISK` 类型强制过期时间，
    过期后同 fingerprint 重新按 NEW 出现。
 4. **排序·可利用性情报富化**：服务端定时同步 EPSS（FIRST.org 公开 CSV）与 CISA KEV
-   目录落 `vuln_intel` 表（离线可配关闭，`devmind.security.intel.enabled=false`），
-   归一化时按 CVE 回填 detail_json（epss 分/百分位、kev 标记/修复截止日）；发现列表支持
-   「KEV 在榜优先 / EPSS ≥ 阈值」排序过滤——误报绝对数降不完时，用真实威胁情报决定先看
-   哪几条。数据源不可达降级为字段 null，不阻塞扫描。
+   目录落 `vuln_intel` 表（离线可配关闭，`devmind.security.intel.enabled=false`；运行期
+   随时停止/开启见 FR-10-6），归一化时按 CVE 回填 detail_json（epss 分/百分位、kev 标记/
+   修复截止日）；发现列表支持「KEV 在榜优先 / EPSS ≥ 阈值」排序过滤——误报绝对数降不完时，
+   用真实威胁情报决定先看哪几条。数据源不可达降级为字段 null，不阻塞扫描。
 5. **情报元数据（NVD，2026-11-11 增补）**：`vuln_intel` 增列 `description`（varchar 2048，
    非 Lob 保模糊查询）/`published_at`/`last_modified_at`/`cvss_score`/`cvss_severity`，
    后台情报页免跳转看 CVE 详情。三段式填充：
@@ -233,6 +240,31 @@ test/provided scope 噪声、「CVE 真实存在但与本项目无关」。单�
 
 AI 复核（FR-08）是漏斗之上的兜底：人工对拿不准的条目发起复核，claude 读真实代码与
 CPE 证据链（detail_json 已透传）给真/误报判定，判定结果一键转 FR-05/FR-10-3 抑制。
+
+#### FR-10-6 情报同步运行期开关（2026-12-01 增补）
+
+EPSS 每日全量快照（约 40 万行）解压解析 + NVD 回灌按 6.5s/条限速跑满 100 条，
+在小规格服务器上会持续占用 CPU/堆/DB 连接与外网带宽。原 `devmind.security.intel-enabled=false`
+是**配置层硬开关**，改一次要重启，无法应急止血，也无法只暂停同步而保留已落库情报。
+
+- **两层开关**：生效 = `devmind.security.intel-enabled`（离线硬关，优先级最高）AND
+  界面开关（`vuln_intel_sync_settings` 单行表 id=1，无行 = 默认开启，不落库）。
+  配置文件关闭时界面「开启」返回 409，避免离线部署被误放开；界面「停止」始终允许（幂等）。
+- **即时生效，不等下一次 cron**：界面写设置时落库 + 直接改 `VulnIntelService` 内存标志
+  （`AtomicBoolean`，同步循环只读内存不查库）。定时入口、手动触发、按需补拉统一走
+  `isSyncAllowed()` 判定。
+- **在跑批次协作式中止**：EPSS 流式解析每行、KEV/NVD 分块循环、NVD 分页与回灌每条、
+  以及 `throttle()` 限速等待（分片 200ms）都设检查点 `ensureSyncAllowed()`；停止后抛
+  `IntelSyncStoppedException` 控制流信号，由 `syncEpss/syncKev/syncNvd` 单独按 INFO 捕获
+  （**不算同步失败、不进告警日志**），try-with-resources 随即关闭 EPSS 下载流。已落库部分保留，
+  开启后按增量窗口继续，不引入持久水位。
+- **停止范围**：三路定时同步（04:00/04:30/05:00）、三个手动同步端点、单 CVE 按需补拉全部禁用
+  （已有的 409 语义复用，文案区分「界面设置或离线配置」）；`vuln_intel` 表的浏览/检索/扫描富化
+  只读不受影响，前端同步按钮与「从 NVD 刷新」置灰。
+- **持久化与并发**：设置落库记录 `updated_at`/`updated_by`，`ApplicationReadyEvent` 启动时灌回
+  内存标志，GET 视图再幂等对齐一次；重启后保持界面最后一次设置。三路 `xxxRunning` 互斥旗标
+  不变，停止期间不新起虚拟线程。写接口登记 `admin.vuln-intel.action.sync`（CAP-103，
+  规则须排在 `PUT /api/security/intel/*` 通配之前）。
 
 ### 修复指导与 AI（M3）
 
@@ -300,6 +332,7 @@ devmind-security
 │               VulnIntel/SecurityProjectConfig/SecurityScanReport/SecurityUploadToken 实体
 ├── service/    SecurityScanService（触发+异步编排）/ FindingService（归一化+diff）/
 │               SuppressionService / CveSuppressionService / VulnIntelService（EPSS·KEV·NVD 同步）/
+│               VulnIntelSyncSettingsService（FR-10-6 同步开关控制面）/
 │               ExportService（CSV/SARIF）/ RemediationAdvisor / SecurityAiService（FR-08/11-4）
 └── controller/ SecurityScanController / SecurityFindingController / SecuritySuppressionController /
                 SecurityCveSuppressionController / SecurityReportUploadController（token 鉴权）/
@@ -378,6 +411,11 @@ vuln_intel（EPSS/KEV/NVD 情报快照，服务端定时同步，CVE 主键 upse
   cvss_score DOUBLE?, cvss_severity VARCHAR(16)?（v3.1 > v3.0 > v2 优先序）,
   updated_at
 
+vuln_intel_sync_settings（FR-10-6 情报同步界面开关，平台级单行 id 固定 1；ddl-auto=update 自动建表）
+  id BIGINT PK（恒为 1）, enabled BOOLEAN?（界面开关，null/无行 = 默认开启）,
+  updated_at?, updated_by VARCHAR(64)?（最近一次界面调整人与时间）
+  注：存的是界面开关值，不是最终生效值；生效 = 配置 intel-enabled AND 本行 enabled。
+
 附件（CAP-32）：每任务 N 条原始报告（security_scan_reports 关联）+ SCA 依赖树输出 + 导出文件。
 ```
 
@@ -415,6 +453,10 @@ GET    /api/security/intel                    情报分页浏览（keyword 模�
                                               sort 白名单 cve/epssScore/epssPercentile/updatedAt/kev/
                                               publishedAt/lastModifiedAt/cvssScore）
 GET    /api/security/intel/stats              总览（总量/KEV 在榜量/最近更新/三路同步 running 标志）
+GET    /api/security/intel/settings          读同步开关（enabled 生效值 / configEnabled 配置硬关 /
+                                             switchEnabled 界面值 / 最近调整人时间）
+PUT    /api/security/intel/settings          停止/开启同步（{enabled:boolean}；写库即刻生效，
+                                             在跑批次立即中止；配置硬关时 enabled=true 返回 409）
 POST   /api/security/intel                    手工新增（cve 归一化大写，重复 409）
 PUT    /api/security/intel/{cve}              编辑（不存在 404；分数/百分位限 0~1；NVD 元数据列保留不动）
 DELETE /api/security/intel/{cve}              删除（下次同步若在榜会回填）
@@ -424,6 +466,7 @@ POST   /api/security/intel/sync-nvd           手动触发 NVD 增量同步+回�
 POST   /api/security/intel/{cve}/enrich       按需补拉单条 NVD 元数据（NVD 查无 404，不可达 503）
 注：手工增改的 EPSS/KEV 字段仅当日有效——次日 04:00/04:30 同步覆写；NVD 元数据列
 （描述/发布/修改/CVSS）由 05:00 增量同步与按需补拉维护，EPSS/KEV 覆写均不动。
+同步开关停止后，三个 sync-* 端点与 /{cve}/enrich 一律 409；GET 浏览/检索与扫描富化只读不受影响。
 ```
 
 权限：菜单/页签/按钮权限码走 CAP-103（MenuCatalog + ApiPermissionCatalog 登记）；
@@ -476,8 +519,15 @@ POST   /api/security/intel/{cve}/enrich       按需补拉单条 NVD 元数据�
 - **节点引擎差异化**：dependency-check/semgrep/gitleaks 版本漂移导致输出 schema 差异——
   解析器按引擎大版本做兼容分支，工具自检回显版本便于排查；长期靠 CAP-57 pkg 帧统一分发收敛。
 - **首次 SCA 扫描慢**（NVD 拉库数十分钟）：文档与 UI 明示预期；节点本地缓存摊薄后续扫描。
-- **EPSS/KEV 数据源可用性**：外网不可达环境必须可关（`intel.enabled=false`），同步失败仅
+- **EPSS/KEV 数据源可用性**：外网不可达环境必须可关（`intel.enabled=false` 配置硬关），同步失败仅
   日志告警不阻塞扫描；内网部署可配镜像地址。
+- **同步资源占用（FR-10-6）**：EPSS 40 万行全量解析 + NVD 限速回灌在小机器上会持续吃资源，
+  应急止血走界面「停止同步」（落库、重启保持、在跑批次协作式中止），不必改配置重启；
+  代价是停止期间情报数据不再更新，扫描富化仍读存量数据。停止是协作式取消而非强杀线程，
+  单次 HTTP 请求（如正在拉一页 NVD）最多等其自身超时返回，不引入 `Thread.interrupt` 强杀
+  （会破坏 HttpClient 流与 JPA 批量写的一致性）。内存标志是**单实例内**即时生效，
+  当前平台单体部署；若未来多实例部署，各实例启动时各自从同一张 DB 表加载即可，
+  跨实例的实时广播不在本能力范围（同 CAP-114 单行策略的口径）。
 - **NVD 限流与密钥（FR-10-5）**：NVD API 2.0 无 key 5 req/30s——回灌批量默认 100 条/日
   （约 10 分钟），配 `devmind.security.nvd-api-key`（只写 application-local.yml，禁入库禁提交）
   后提速 10 倍；NVD 不可达时元数据列维持 null/旧值，不阻塞扫描与情报浏览。

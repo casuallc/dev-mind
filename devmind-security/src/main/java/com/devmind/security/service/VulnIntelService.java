@@ -51,8 +51,10 @@ import java.util.zip.GZIPInputStream;
  * （最近 N 小时发布/修改的 CVE，幂等 upsert，无需持久水位）；③回灌——每日对
  * 「EPSS 百分位最高且尚无描述」的行按限速逐个补拉，高分 CVE 覆盖率自愈收敛。</p>
  *
- * <p>红线：同步全失败仅告警日志不炸调度；{@code intel.enabled=false} 时整体跳过（离线环境）；
- * NVD 限流无 key 5 req/30s、有 key 50 req/30s——请求间固定 sleep（{@link #throttle()}）。</p>
+ * <p>红线：同步全失败仅告警日志不炸调度；{@code intel.enabled=false}（离线环境，配置硬关）
+ * 或界面「停止同步」时整体跳过，且<b>正在跑的批次也会在下一个检查点协作式中止</b>
+ * （{@link #ensureSyncAllowed()} → {@link IntelSyncStoppedException}），避免大同步继续吃服务器资源；
+ * NVD 限流无 key 5 req/30s、有 key 50 req/30s——请求间分片 sleep（{@link #throttle()}）。</p>
  */
 @Service
 public class VulnIntelService {
@@ -83,11 +85,37 @@ public class VulnIntelService {
     private final AtomicBoolean epssRunning = new AtomicBoolean();
     private final AtomicBoolean kevRunning = new AtomicBoolean();
     private final AtomicBoolean nvdRunning = new AtomicBoolean();
+    /**
+     * 界面同步开关的内存镜像（CAP-66 FR-10-6）：由 {@link VulnIntelSyncSettingsService} 在启动与
+     * 界面调整时写入。同步循环每批次只读这个 volatile 标志，不查库；关闭后正在跑的批次立即中止。
+     * 默认 true（沿用配置文件默认值），单测可直接 {@link #setSyncEnabled(boolean)} 驱动。
+     */
+    private final AtomicBoolean syncEnabled = new AtomicBoolean(true);
 
     public VulnIntelService(VulnIntelRepository repo, SecurityProperties props, ObjectMapper mapper) {
         this.repo = repo;
         this.props = props;
         this.mapper = mapper;
+    }
+
+    /** 同步是否允许执行 = 配置文件硬开关（离线环境）AND 界面开关（可随时停止/开启）。 */
+    public boolean isSyncAllowed() {
+        return props.isIntelEnabled() && syncEnabled.get();
+    }
+
+    /** 仅由 {@link VulnIntelSyncSettingsService} 调用：界面设置变更即刻生效（含中止在跑批次）。 */
+    public void setSyncEnabled(boolean enabled) {
+        syncEnabled.set(enabled);
+    }
+
+    /**
+     * 同步循环内的协作式取消检查点：界面一旦停止，最多再处理一个批次就退出，
+     * 不继续下载/解析/写库/限速等待。抛的是控制流信号，由 syncXxx 单独按 INFO 记录。
+     */
+    void ensureSyncAllowed() {
+        if (!isSyncAllowed()) {
+            throw new IntelSyncStoppedException();
+        }
     }
 
     /** 归一化富化查表：cve → intel（查无记录不出现在 map，调用方按 null 字段处理） */
@@ -101,12 +129,14 @@ public class VulnIntelService {
 
     @Scheduled(cron = "${devmind.security.intel.epss-cron:0 0 4 * * *}")
     public void syncEpss() {
-        if (!props.isIntelEnabled() || !epssRunning.compareAndSet(false, true)) {
-            return; // 已关闭或已有同步在跑（含手动触发）
+        if (!isSyncAllowed() || !epssRunning.compareAndSet(false, true)) {
+            return; // 界面已停止/离线配置关闭，或已有同步在跑（含手动触发）
         }
         try {
             int n = doSyncEpss();
             log.info("EPSS 情报同步完成，共 {} 条", n);
+        } catch (IntelSyncStoppedException stopped) {
+            log.info("EPSS 情报同步已按界面设置中止（已落库部分保留）");
         } catch (Exception e) {
             log.warn("EPSS 情报同步失败（数据源不可达则降级为空表，不阻塞扫描）: {}", e.toString());
         } finally {
@@ -116,12 +146,14 @@ public class VulnIntelService {
 
     @Scheduled(cron = "${devmind.security.intel.kev-cron:0 30 4 * * *}")
     public void syncKev() {
-        if (!props.isIntelEnabled() || !kevRunning.compareAndSet(false, true)) {
+        if (!isSyncAllowed() || !kevRunning.compareAndSet(false, true)) {
             return;
         }
         try {
             int n = doSyncKev();
             log.info("KEV 情报同步完成，在榜 {} 条", n);
+        } catch (IntelSyncStoppedException stopped) {
+            log.info("KEV 情报同步已按界面设置中止（已落库部分保留）");
         } catch (Exception e) {
             log.warn("KEV 情报同步失败（数据源不可达则降级为空表，不阻塞扫描）: {}", e.toString());
         } finally {
@@ -131,12 +163,14 @@ public class VulnIntelService {
 
     @Scheduled(cron = "${devmind.security.intel.nvd-cron:0 0 5 * * *}")
     public void syncNvd() {
-        if (!props.isIntelEnabled() || !nvdRunning.compareAndSet(false, true)) {
+        if (!isSyncAllowed() || !nvdRunning.compareAndSet(false, true)) {
             return;
         }
         try {
             int n = doSyncNvd();
             log.info("NVD 情报同步完成，共 {} 条", n);
+        } catch (IntelSyncStoppedException stopped) {
+            log.info("NVD 情报同步已按界面设置中止（已落库部分保留）");
         } catch (InterruptedException ie) {
             Thread.currentThread().interrupt();
             log.warn("NVD 情报同步被中断");
@@ -150,10 +184,10 @@ public class VulnIntelService {
     /**
      * 后台漏洞情报页手动触发：异步跑（EPSS 全量下载+增量落库可达分钟级，不同步占 HTTP 连接）。
      *
-     * @return false = 情报同步已关闭或上一轮还在跑（调用方据此回 409）
+     * @return false = 情报同步已停止（界面设置或离线配置）或上一轮还在跑（调用方据此回 409）
      */
     public boolean triggerSyncEpss() {
-        if (!props.isIntelEnabled() || epssRunning.get()) {
+        if (!isSyncAllowed() || epssRunning.get()) {
             return false;
         }
         Thread.ofVirtual().start(this::syncEpss);
@@ -161,7 +195,7 @@ public class VulnIntelService {
     }
 
     public boolean triggerSyncKev() {
-        if (!props.isIntelEnabled() || kevRunning.get()) {
+        if (!isSyncAllowed() || kevRunning.get()) {
             return false;
         }
         Thread.ofVirtual().start(this::syncKev);
@@ -169,7 +203,7 @@ public class VulnIntelService {
     }
 
     public boolean triggerSyncNvd() {
-        if (!props.isIntelEnabled() || nvdRunning.get()) {
+        if (!isSyncAllowed() || nvdRunning.get()) {
             return false;
         }
         Thread.ofVirtual().start(this::syncNvd);
@@ -204,6 +238,7 @@ public class VulnIntelService {
                 new GZIPInputStream(resp.body()), StandardCharsets.UTF_8))) {
             String line;
             while ((line = reader.readLine()) != null) {
+                ensureSyncAllowed(); // 界面停止后最多再读一行即退出，try-with-resources 随即关闭下载流
                 if (line.isBlank() || line.startsWith("#") || line.startsWith("cve,")) {
                     continue;
                 }
@@ -298,6 +333,7 @@ public class VulnIntelService {
             }
         }
         int written = upsertKevEntries(entries);
+        ensureSyncAllowed();
         Instant now = Instant.now();
         // 退榜清理：kev=true 但本次不在榜 → 清标记
         List<VulnIntelEntity> stale = repo.findAll().stream()
@@ -325,6 +361,7 @@ public class VulnIntelService {
         List<String> cves = new ArrayList<>(entries.keySet());
         int written = 0;
         for (int i = 0; i < cves.size(); i += CHUNK) {
+            ensureSyncAllowed();
             List<String> slice = cves.subList(i, Math.min(i + CHUNK, cves.size()));
             Map<String, VulnIntelEntity> existing = repo.findByCveIn(slice).stream()
                     .collect(Collectors.toMap(VulnIntelEntity::getCve, Function.identity()));
@@ -360,6 +397,7 @@ public class VulnIntelService {
         int updated = 0;
         int startIndex = 0;
         while (true) {
+            ensureSyncAllowed();
             JsonNode root = fetchNvd(window + "&resultsPerPage=" + NVD_PAGE + "&startIndex=" + startIndex);
             List<JsonNode> cveNodes = new ArrayList<>();
             for (JsonNode v : root.path("vulnerabilities")) {
@@ -383,6 +421,7 @@ public class VulnIntelService {
         Instant now = Instant.now();
         int written = 0;
         for (int i = 0; i < cveNodes.size(); i += CHUNK) {
+            ensureSyncAllowed();
             List<JsonNode> slice = cveNodes.subList(i, Math.min(i + CHUNK, cveNodes.size()));
             List<String> ids = slice.stream()
                     .map(n -> n.path("id").asText(""))
@@ -422,6 +461,7 @@ public class VulnIntelService {
                 repo.findByDescriptionIsNullOrderByEpssPercentileDesc(PageRequest.of(0, limit));
         int filled = 0;
         for (VulnIntelEntity e : missing) {
+            ensureSyncAllowed(); // 每条回灌前检查，停止后不再继续打 NVD
             try {
                 if (enrich(e.getCve()).isPresent()) {
                     filled++;
@@ -439,11 +479,12 @@ public class VulnIntelService {
 
     /**
      * 按需补拉单个 CVE 的 NVD 元数据（后台情报页展开行时触发；查无此 CVE 返回 empty）。
-     * 已存在行只覆写元数据字段，EPSS/KEV 不动；情报同步关闭（离线环境）→ 409。
+     * 已存在行只覆写元数据字段，EPSS/KEV 不动；情报同步已停止（界面设置或离线配置）→ 409。
      */
     public Optional<VulnIntelEntity> enrich(String cve) throws IOException, InterruptedException {
-        if (!props.isIntelEnabled()) {
-            throw new DevMindException(ErrorCode.CONFLICT, "情报同步已关闭（离线环境），无法补拉 NVD 元数据");
+        if (!isSyncAllowed()) {
+            throw new DevMindException(ErrorCode.CONFLICT,
+                    "情报同步已停止（界面设置或离线配置关闭），无法补拉 NVD 元数据");
         }
         JsonNode root = fetchNvd("?cveId=" + enc(cve));
         for (JsonNode v : root.path("vulnerabilities")) {
@@ -501,9 +542,18 @@ public class VulnIntelService {
         return mapper.readTree(resp.body());
     }
 
-    /** NVD 限流：无 key 5 req/30s → 6.5s 间隔；有 key 50 req/30s → 0.7s 间隔 */
-    private void throttle() throws InterruptedException {
-        Thread.sleep(StringUtils.hasText(props.getNvdApiKey()) ? 700 : 6500);
+    /**
+     * NVD 限流：无 key 5 req/30s → 6.5s 间隔；有 key 50 req/30s → 0.7s 间隔。
+     * 分片 sleep + 每片检查开关：界面停止同步后不再白等满 6.5 秒，立即中止回灌。
+     */
+    void throttle() throws InterruptedException {
+        long totalMs = StringUtils.hasText(props.getNvdApiKey()) ? 700 : 6500;
+        for (long waited = 0; waited < totalMs; ) {
+            ensureSyncAllowed();
+            long step = Math.min(200, totalMs - waited);
+            Thread.sleep(step);
+            waited += step;
+        }
     }
 
     private static JsonNode firstEntry(JsonNode array) {

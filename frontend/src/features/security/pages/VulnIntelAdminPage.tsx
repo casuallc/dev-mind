@@ -1,9 +1,11 @@
 // 漏洞情报后台页（/admin/security/intel）：vuln_intel 全表浏览（CVE/描述关键字、KEV、EPSS 过滤 + 服务端分页排序）
-// + 手工增删改 + 手动触发 EPSS/KEV/NVD 同步（异步跑，轮询 stats 的 running 标志判完成）。
+// + 手工增删改 + 手动触发 EPSS/KEV/NVD 同步（异步跑，轮询 stats 的 running 标志判完成）
+// + 同步开关设置（FR-10-6：一键停止/开启，停止后定时/手动同步与按需补拉全部暂停，在跑批次立即中止）。
 // 元数据（描述/发布时间/最后修改/CVSS）来自 NVD 每日增量 + 展开行按需补拉（FR-10-5）。
 // 布局遵循 docs/core/前端内容区布局约定.md：Card + extra 按钮 + FitTable 撑满。
 import { useCallback, useEffect, useRef, useState } from 'react'
 import {
+  Alert,
   Button,
   Card,
   Descriptions,
@@ -26,15 +28,17 @@ import {
   createIntel,
   deleteIntel,
   enrichIntel,
+  getIntelSettings,
   intelStats,
   listIntel,
+  saveIntelSettings,
   syncIntelEpss,
   syncIntelKev,
   syncIntelNvd,
   updateIntel,
 } from '../api'
 import type { IntelUpsertInput } from '../api'
-import type { VulnIntel, VulnIntelStats } from '../types'
+import type { VulnIntel, VulnIntelSettings, VulnIntelStats } from '../types'
 import FitTable from '../../../shared/components/FitTable'
 import { fmtTime } from '../../../shared/utils/format'
 import { DRAWER_DEFAULT } from '../../../shared/utils/overlay'
@@ -85,6 +89,10 @@ export default function VulnIntelAdminPage() {
   const [sort, setSort] = useState('updatedAt')
   const [loading, setLoading] = useState(false)
   const [stats, setStats] = useState<VulnIntelStats | null>(null)
+  /** 同步开关设置（null=加载中）；停止后手动同步/按需补拉一并禁用 */
+  const [settings, setSettings] = useState<VulnIntelSettings | null>(null)
+  const [settingsSaving, setSettingsSaving] = useState(false)
+  const syncEnabled = settings?.enabled === true
   /** 正在按需补拉 NVD 元数据的 CVE 集（展开行自动触发 + 手动「从 NVD 刷新」共用；ref 做重入闸门） */
   const [enriching, setEnriching] = useState<ReadonlySet<string>>(new Set())
   const enrichingRef = useRef<Set<string>>(new Set())
@@ -111,9 +119,46 @@ export default function VulnIntelAdminPage() {
       .catch(() => {})
   }, [])
 
+  const loadSettings = useCallback(() => {
+    getIntelSettings()
+      .then(setSettings)
+      .catch(() => {})
+  }, [])
+
+  const refreshStatus = useCallback(() => {
+    loadStats()
+    loadSettings()
+  }, [loadStats, loadSettings])
+
   useEffect(() => { load() }, [load])
-  useEffect(() => { loadStats() }, [loadStats])
+  useEffect(() => { refreshStatus() }, [refreshStatus])
   useEffect(() => () => { if (pollTimer.current) clearTimeout(pollTimer.current) }, [])
+
+  /** 停止/开启同步：二次确认后落库；停止后服务端立即中止正在跑的批次 */
+  const onToggleSync = (next: boolean) => {
+    Modal.confirm({
+      title: next ? '开启漏洞情报同步' : '停止漏洞情报同步',
+      content: next
+        ? '开启后每日 04:00 / 04:30 / 05:00 的定时同步与手动同步恢复执行，会重新拉取 EPSS / KEV / NVD 数据源并写库，服务器资源占用将回升。'
+        : '停止后每日定时同步、手动同步与按需补拉全部不再执行；正在运行的同步会在当前批次结束后立即中止，不再占用外网与数据库。已落库的情报数据保留，扫描富化仍可读取。此设置重启后依然生效。',
+      okText: next ? '开启' : '停止同步',
+      okButtonProps: { danger: !next },
+      cancelText: '取消',
+      onOk: async () => {
+        setSettingsSaving(true)
+        try {
+          const s = await saveIntelSettings(next)
+          setSettings(s)
+          message.success(next ? '情报同步已开启' : '情报同步已停止，正在运行的同步将立即中止')
+          loadStats()
+        } catch (e) {
+          message.error(e instanceof Error ? e.message : String(e))
+        } finally {
+          setSettingsSaving(false)
+        }
+      },
+    })
+  }
 
   /** 手动同步：启动后轮询 stats 的 running 标志，翻回 false 即完成 → 刷新列表与统计 */
   const startSync = async (kind: 'epss' | 'kev' | 'nvd') => {
@@ -125,8 +170,10 @@ export default function VulnIntelAdminPage() {
       message.success(`${label} 同步已启动（需分钟级，完成后自动刷新）`)
       const poll = async () => {
         try {
-          const s = await intelStats()
+          // 轮询同时回读开关：其他管理员在别处停止同步时本页也能及时收敛按钮状态
+          const [s, cfg] = await Promise.all([intelStats(), getIntelSettings()])
           setStats(s)
+          setSettings(cfg)
           if (s.epssSyncRunning || s.kevSyncRunning || s.nvdSyncRunning) {
             pollTimer.current = setTimeout(poll, 5000)
           } else {
@@ -266,6 +313,7 @@ export default function VulnIntelAdminPage() {
               <Button
                 icon={<SyncOutlined spin={stats?.nvdSyncRunning} />}
                 loading={stats?.nvdSyncRunning}
+                disabled={!syncEnabled}
                 onClick={() => startSync('nvd')}
               >
                 同步 NVD
@@ -273,6 +321,7 @@ export default function VulnIntelAdminPage() {
               <Button
                 icon={<SyncOutlined spin={stats?.kevSyncRunning} />}
                 loading={stats?.kevSyncRunning}
+                disabled={!syncEnabled}
                 onClick={() => startSync('kev')}
               >
                 同步 KEV
@@ -280,6 +329,7 @@ export default function VulnIntelAdminPage() {
               <Button
                 icon={<SyncOutlined spin={stats?.epssSyncRunning} />}
                 loading={stats?.epssSyncRunning}
+                disabled={!syncEnabled}
                 onClick={() => startSync('epss')}
               >
                 同步 EPSS
@@ -291,12 +341,57 @@ export default function VulnIntelAdminPage() {
               新增记录
             </Button>
           )}
-          <Button icon={<ReloadOutlined />} onClick={() => { load(); loadStats() }}>
+          <Button icon={<ReloadOutlined />} onClick={() => { load(); refreshStatus() }}>
             刷新
           </Button>
         </Space>
       }
     >
+      {/* FR-10-6 同步设置：一键停止/开启，停止后不再拉取外网/写库，在跑批次立即中止 */}
+      <Alert
+        showIcon
+        style={{ marginBottom: 12 }}
+        type={!settings || syncEnabled ? 'success' : 'warning'}
+        message={
+          <Space size={12} wrap>
+            <Typography.Text strong>情报同步设置</Typography.Text>
+            <Switch
+              checked={settings?.switchEnabled ?? true}
+              checkedChildren="开启"
+              unCheckedChildren="停止"
+              disabled={settingsSaving || !canSync || !settings || !settings.configEnabled}
+              onChange={onToggleSync}
+            />
+            <Tag color={!settings || syncEnabled ? 'success' : 'warning'}>
+              {!settings ? '加载中…' : syncEnabled ? '正在运行' : '已停止'}
+            </Tag>
+            {settings?.updatedAt && (
+              <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                最近调整 {fmtTime(settings.updatedAt)}
+                {settings.updatedBy ? ` · ${settings.updatedBy}` : ''}
+              </Typography.Text>
+            )}
+            {settings && !settings.configEnabled && (
+              <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                服务端配置 intel-enabled=false 已全局关闭，需先改服务端配置才能在界面开启
+              </Typography.Text>
+            )}
+          </Space>
+        }
+        description={
+          !settings || syncEnabled ? (
+            <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+              每日定时同步（EPSS 04:00 / KEV 04:30 / NVD 05:00）与手动同步正常执行，会拉取外网数据源并写库。
+              若服务器资源紧张，可将开关拨到「停止」——定时同步、手动同步与按需补拉立即全部暂停，正在运行的同步也会中止。
+            </Typography.Text>
+          ) : (
+            <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+              同步已停止：定时同步、手动同步与按需补拉均不再执行，正在运行的批次已在当前检查点中止，不再占用外网、CPU 与数据库。
+              已落库的情报数据保留，扫描富化仍可读取；需要恢复时把开关拨回「开启」。此设置重启后依然生效。
+            </Typography.Text>
+          )
+        }
+      />
       <Typography.Paragraph type="secondary" style={{ marginBottom: 12 }}>
         EPSS（FIRST.org 每日全量快照）、CISA KEV 在野利用目录与 NVD 元数据（描述/发布时间/最后修改/CVSS）
         的落库情报，供安全扫描富化（KEV 标/EPSS 分数/修复期限）。
@@ -308,6 +403,7 @@ export default function VulnIntelAdminPage() {
         )}
         {' '}EPSS 每天 04:00、KEV 每天 04:30、NVD 每天 05:00 自动同步（NVD 走增量窗口 + 高分缺描述行回灌；
         展开行可按需即时补拉），手工增改的 EPSS/KEV 字段仅当日有效、会被次日同步覆写。
+        {' '}同步可在上方「情报同步设置」中随时停止/开启。
       </Typography.Paragraph>
       <div style={{ display: 'flex', flexDirection: 'column', gap: 12, flex: 1, minHeight: 0 }}>
         <Space wrap>
@@ -355,11 +451,12 @@ export default function VulnIntelAdminPage() {
                 row={r}
                 enriching={enriching.has(r.cve)}
                 canSync={canSync}
+                syncEnabled={syncEnabled}
                 onEnrich={() => doEnrich(r, false)}
               />
             ),
             onExpand: (open, r) => {
-              if (open && !r.description) void doEnrich(r, true)
+              if (open && !r.description && syncEnabled) void doEnrich(r, true)
             },
             rowExpandable: () => true,
           }}
@@ -375,7 +472,9 @@ export default function VulnIntelAdminPage() {
             },
           }}
           locale={{
-            emptyText: '情报表为空。点右上「同步 EPSS」/「同步 KEV」/「同步 NVD」立即拉取，或等每日凌晨自动同步。',
+            emptyText: syncEnabled
+              ? '情报表为空。点右上「同步 EPSS」/「同步 KEV」/「同步 NVD」立即拉取，或等每日凌晨自动同步。'
+              : '情报同步已停止，不再自动拉取数据；已落库的情报仍可查询。需要更新时在上方「情报同步设置」中开启。',
           }}
         />
       </div>
@@ -398,11 +497,13 @@ function IntelDetail({
   row,
   enriching,
   canSync,
+  syncEnabled,
   onEnrich,
 }: {
   row: VulnIntel
   enriching: boolean
   canSync: boolean
+  syncEnabled: boolean
   onEnrich: () => void
 }) {
   return (
@@ -437,9 +538,11 @@ function IntelDetail({
                   </Typography.Link>
                 )}
                 {canSync && (
-                  <Typography.Link disabled={enriching} onClick={onEnrich}>
-                    {enriching ? '拉取中…' : '从 NVD 刷新元数据'}
-                  </Typography.Link>
+                  <Tooltip title={syncEnabled ? undefined : '情报同步已停止，无法补拉 NVD 元数据'}>
+                    <Typography.Link disabled={enriching || !syncEnabled} onClick={onEnrich}>
+                      {enriching ? '拉取中…' : '从 NVD 刷新元数据'}
+                    </Typography.Link>
+                  </Tooltip>
                 )}
               </Space>
             ),

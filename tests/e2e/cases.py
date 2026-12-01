@@ -1633,7 +1633,25 @@ exit 1
         self.assertIn("epssSyncRunning", stats)
         self.assertIn("nvdSyncRunning", stats)
 
-        # FR-10-5：隔离环境 intel-enabled=false，NVD 同步/补拉一律 409（外网依赖不落 E2E）
+        # FR-10-6：同步开关设置（隔离环境 intel-enabled=false = 配置层硬关，优先级高于界面开关）
+        settings = self.api.request("GET", "/security/intel/settings")
+        self.assertFalse(settings["enabled"], "配置硬关时同步不得生效")
+        self.assertFalse(settings["configEnabled"])
+        self.assertIn("switchEnabled", settings)
+        self.assertIn("updatedAt", settings)
+        # 界面不得越过配置硬关开启同步；显式停止幂等且必须落库
+        self.api.request("PUT", "/security/intel/settings", {"enabled": True}, expected=409)
+        stopped = self.api.request("PUT", "/security/intel/settings", {"enabled": False})
+        self.assertFalse(stopped["enabled"])
+        self.assertFalse(stopped["switchEnabled"])
+        self.assertIsNotNone(stopped["updatedAt"])
+        reread = self.api.request("GET", "/security/intel/settings")
+        self.assertFalse(reread["switchEnabled"], "停止设置须落库持久化（重启后保持）")
+        self.api.request("PUT", "/security/intel/settings", {"enabled": False})  # 幂等重放
+        self.api.request("PUT", "/security/intel/settings", {}, expected=400)   # 缺 enabled 400
+
+        # FR-10-5/10-6：隔离环境 intel-enabled=false（且界面已停止），NVD 同步/补拉一律 409
+        # （外网依赖不落 E2E；界面开关的停止/开启往返由 Java 单测覆盖）
         self.api.request("POST", "/security/intel/sync-nvd", expected=409)
         self.api.request("POST", f"/security/intel/{cve}/enrich", expected=409)
 

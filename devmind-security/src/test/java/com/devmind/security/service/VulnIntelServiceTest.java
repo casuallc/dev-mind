@@ -19,6 +19,7 @@ import java.util.Map;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -160,6 +161,68 @@ class VulnIntelServiceTest {
         assertFalse(service.isEpssSyncRunning());
         assertFalse(service.isKevSyncRunning());
         assertFalse(service.isNvdSyncRunning());
+    }
+
+    // ---------- FR-10-6：界面停止/开启同步（含在跑批次的协作式中止） ----------
+
+    @Test
+    void 界面停止同步后定时与手动入口均拒绝() {
+        assertTrue(service.isSyncAllowed(), "默认开启");
+        service.setSyncEnabled(false);
+
+        assertFalse(service.isSyncAllowed());
+        assertFalse(service.triggerSyncEpss());
+        assertFalse(service.triggerSyncKev());
+        assertFalse(service.triggerSyncNvd());
+        // 定时入口必须直接 return，不发 HTTP、不落库（若真跑了会打外网并在失败分支留痕）
+        service.syncEpss();
+        service.syncKev();
+        service.syncNvd();
+        assertFalse(service.isEpssSyncRunning());
+        assertFalse(service.isKevSyncRunning());
+        assertFalse(service.isNvdSyncRunning());
+        assertTrue(saveCalls.isEmpty(), "停止后不得写库");
+    }
+
+    @Test
+    void 界面重新开启后恢复允许同步() {
+        service.setSyncEnabled(false);
+        assertFalse(service.isSyncAllowed());
+
+        service.setSyncEnabled(true);
+
+        assertTrue(service.isSyncAllowed());
+    }
+
+    @Test
+    void 停止后同步批次检查点立即抛中止信号() {
+        service.setSyncEnabled(false);
+
+        assertThrows(IntelSyncStoppedException.class, service::ensureSyncAllowed);
+    }
+
+    @Test
+    void 停止时限速等待立即中断不白等() {
+        props.setNvdApiKey(""); // 无 key → 原本 6.5s 间隔
+        service.setSyncEnabled(false);
+
+        long start = System.nanoTime();
+        assertThrows(IntelSyncStoppedException.class, () -> {
+            try {
+                service.throttle();
+            } catch (InterruptedException ie) {
+                throw new AssertionError(ie);
+            }
+        });
+        assertTrue(System.nanoTime() - start < 1_000_000_000L, "停止后不应睡满 6.5 秒限流窗口");
+    }
+
+    @Test
+    void 配置硬关优先级高于界面开关() {
+        props.setIntelEnabled(false);
+        service.setSyncEnabled(true);
+
+        assertFalse(service.isSyncAllowed(), "离线配置关闭时界面开关不得放行");
     }
 
     // ---------- FR-10-5：NVD 元数据（描述/发布/修改/CVSS） ----------

@@ -12,6 +12,7 @@ import type {
   Suppression,
   ToolcheckItem,
   VulnIntel,
+  VulnIntelSettings,
   VulnIntelStats,
 } from './types'
 
@@ -146,6 +147,13 @@ export function listIntel(q: IntelQuery): Promise<PageViewResult<VulnIntel>> {
 }
 
 export const intelStats = () => api.get<VulnIntelStats>('/security/intel/stats')
+
+/** 同步开关设置：GET 读状态；PUT 停止(false)/开启(true)，配置硬关时开启返回 409 */
+export const getIntelSettings = () =>
+  api.get<VulnIntelSettings>('/security/intel/settings')
+
+export const saveIntelSettings = (enabled: boolean) =>
+  api.put<VulnIntelSettings>('/security/intel/settings', { enabled })
 
 export interface IntelUpsertInput {
   cve: string

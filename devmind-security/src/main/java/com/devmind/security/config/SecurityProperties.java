@@ -23,7 +23,11 @@ public class SecurityProperties {
     /** 平台级内部构件 groupId 前缀白名单 */
     private List<String> internalGroupPrefixes = new ArrayList<>();
 
-    /** EPSS/KEV 情报同步开关（离线环境关 false，同步失败不阻塞扫描） */
+    /**
+     * EPSS/KEV/NVD 情报同步的<b>配置层硬开关</b>（离线环境关 false，同步失败不阻塞扫描）。
+     * 优先级高于界面开关：false 时界面「开启同步」返回 409，避免离线部署被误放开。
+     * 运行期随时停止/开启走界面设置（vuln_intel_sync_settings，CAP-66 FR-10-6），无需改配置重启。
+     */
     private boolean intelEnabled = true;
 
     /** EPSS CSV 数据源（FIRST.org 公开下载；内网可换镜像） */

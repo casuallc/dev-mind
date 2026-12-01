@@ -269,10 +269,12 @@ public final class ApiPermissionCatalog {
             rule("POST", "/api/security/findings/*/review", "project.security.action.ai"),
             rule("POST", "/api/security/findings/*/fix", "project.security.action.ai"),
             rule("PUT", "/api/security/projects/*/config", "project.security.action.config"),
-            // 漏洞情报后台（vuln_intel 全表浏览/手工维护/手动同步）：sync 规则必须先于 /* 通配
+            // 漏洞情报后台（vuln_intel 全表浏览/手工维护/手动同步/同步开关）：
+            // settings 与 sync 规则必须先于 PUT/POST /* 通配（match 用 findFirst，顺序即优先级）
             rule("POST", "/api/security/intel/sync-epss", "admin.vuln-intel.action.sync"),
             rule("POST", "/api/security/intel/sync-kev", "admin.vuln-intel.action.sync"),
             rule("POST", "/api/security/intel/sync-nvd", "admin.vuln-intel.action.sync"),
+            rule("PUT", "/api/security/intel/settings", "admin.vuln-intel.action.sync"),
             rule("POST", "/api/security/intel/*/enrich", "admin.vuln-intel.action.sync"),
             rule("POST", "/api/security/intel", "admin.vuln-intel.action.manage"),
             rule("PUT", "/api/security/intel/*", "admin.vuln-intel.action.manage"),
