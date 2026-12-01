@@ -81,8 +81,13 @@ public interface SessionRepository extends JpaRepository<SessionEntity, String> 
                                                                           String workspaceOwner,
                                                                           String workspaceState);
 
-    /** CAP-114：定时清理候选扫描——某工作区状态的全部会话（活跃/超龄/scope 过滤在内存做） */
-    List<SessionEntity> findByWorkspaceStateOrderByUpdatedAtAsc(String workspaceState);
+    /**
+     * CAP-114：定时清理候选扫描——指定工作区状态的全部会话（超龄/活跃/scope 过滤在内存做）。
+     *
+     * <p>CAP-51 keyed 布局下收口（FINALIZED）不再删目录，故候选必须同时覆盖 OPEN 与 FINALIZED
+     * （见 {@code WorkspaceCleanupService}）；状态集合由调用方给定，避免把 RELEASED 之类扫进来。</p>
+     */
+    List<SessionEntity> findByWorkspaceStateInOrderByUpdatedAtAsc(java.util.Collection<String> states);
 
     /**
      * 用量账本入账：回合 result 的用量累加进会话累计列。

@@ -50,10 +50,11 @@ import java.util.Properties;
  * partialMessages=true       # CAP-50：给 claude 加 --include-partial-messages 出逐 token 打字机效果。
  *                            # 需 claude 认识该参数（2.1.250+ 实测可用）；节点上版本过旧时未知选项会让
  *                            # claude 非零退出、会话直接 FAILED，此时改 false 重启 runner 即退回整块输出
- * worktreeGcDays=30          # CAP-51：需求粒度工作树（worktrees/&lt;key&gt;）超龄回收阈值（天）。
- *                            # 比会话目录 gcDays 长——需求生命周期更长；未提交改动 / 分支未推远端永不删。
- *                            # 应与 claude 侧 transcript 保留期（cleanupPeriodDays，runner 落 180 天）
- *                            # 对齐：工作树还在而会话续不上是最难排查的半可用状态
+ * worktreeGcDays=7           # CAP-51：需求粒度工作树（worktrees/&lt;key&gt;）超龄回收阈值（天）。
+ *                            # 是磁盘占用大头（每棵含 node_modules/target 上千 MB），故收紧到 7 天：
+ *                            # 略大于服务端 CAP-114 的保留天数（默认 5 天）——正路是服务端按时 release，
+ *                            # 这里只兜底「服务端没清到」的树。未提交改动 / 分支未推远端永不删。
+ *                            # 需求生命周期确实更长的节点可自行调大
  * terminalAllowlist=         # CAP-58：终端帧（terminal_exec）命令白名单（CSV 前缀；按 |/&&/;/换行
  *                            # 切段逐段校验首 token，git 默认只放行只读子命令，条目 git:* 全放行，
  *                            # 条目 git:&lt;sub&gt;（如 git:fetch）与只读集取并集放行该子命令）。
@@ -316,7 +317,7 @@ public record RunnerConfig(String serverUrl, String token, String claudePath, St
                 p.getProperty("claudeConfigDir", "").strip(),
                 p.getProperty("worklogRoot", "").strip(),
                 !"false".equalsIgnoreCase(p.getProperty("partialMessages", "true").strip()),
-                Integer.parseInt(p.getProperty("worktreeGcDays", "30").strip()),
+                Integer.parseInt(p.getProperty("worktreeGcDays", "7").strip()),
                 // CAP-58：缺省（属性缺席）= null → TerminalHandler 用内置只读档；显式配置全覆盖
                 p.getProperty("terminalAllowlist") == null ? null
                         : parseLabels(p.getProperty("terminalAllowlist")),

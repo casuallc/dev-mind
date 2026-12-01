@@ -109,7 +109,8 @@ CAP-42 明确固定工作区「不参与 GC」，需求粒度下目录数会随�
   工作树是可回收的临时产物）。
 - **GC（WorkspaceGc）**：新增删除判定（全部满足才删）：
   1. 无存活 pid 文件（复用 `hasLivePidFile`）；
-  2. 目录 mtime 距今 > `worktreeGcDays`（**新增配置，默认 30 天**，比会话目录 `gcDays=14` 长）；
+  2. 目录 mtime 距今 > `worktreeGcDays`（**新增配置，默认 7 天**；工作树是磁盘大头，
+     且正路是服务端 CAP-114 按时 release，这里只兜底没清到的树）；
   3. `git status --porcelain` 为空（有未提交改动**永不自动删**，只告警——防吞掉 agent 的活）；
   4. 检出分支已在远端（`git ls-remote origin refs/heads/<branch>` 命中，收口会 push 需求分支，
      故收口过的需求可回收；探测失败保守保留）。

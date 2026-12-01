@@ -36,12 +36,16 @@
   `enabled=true` 且当前小时 == runHour 且 `lastRunAt` 不在今天 → 执行一轮清理并更新
   `lastRunAt/lastReport`。调度配置（cron/开关）不放 yml——策略即 DB 配置，改即生效，
   不需要重启。
-- **FR-03 清理候选筛选**：`workspace_state=OPEN` 且会话状态为终态（非
+- **FR-03 清理候选筛选**：`workspace_state IN (OPEN, FINALIZED)` 且会话状态为终态（非
   RUNNING/WAITING_INPUT/WAITING_AUTH/SUSPENDED）且 `agent_node_id` 非空
   （历史本机会话无节点可清理）且 `updated_at < now - retentionDays`；
   `scopeRequirement=false` 时排除 `req-` 键会话，`scopeSession=false` 时排除
   非 `req-` 键会话（sid- 键与 CAP-42 旧布局 work@owner）。进行中会话天然被
   状态条件排除（需求级共享工作树另有进行中占用预检兜底）。
+  **FINALIZED 再按工作区键分流**：`sid-` 收口即终态（用完即弃）→ 纳入候选；
+  `req-` 收口=合并基线而非需求关闭，需求仍可能续开 → 保留，留给工作区管理 tab
+  手动清理（报告里计入 `skippedFinalizedRequirement`）；`workspace_key` 为空的旧布局
+  收口已删目录（CAP-42）→ 无盘可清，直接跳过；`term-` 一律不碰（CAP-115）。
 - **FR-04 清理动作复用释放链路**：逐候选调用内部释放入口（自
   `SessionManagerService.releaseWorkspace` 抽出的去 actor 校验版本，占用/状态/协议
   门控全保留）：下发 `workspace_release` 帧（丢弃语义，不动远端分支）→ runner 删
@@ -81,8 +85,11 @@
 - **清理前 N 天先发预警通知再删**：多一个状态机（已预警/待删），M1 不需要——
   候选本身就是「终态 + 超龄」，误删代价是未收口改动丢失，故保留天数默认 30 天
   且**只清终态会话**，进行中工作区永不入选；有预警诉求再演进 M2。
-- **清理 FINALIZED 工作区**：FINALIZED 意味着收口已删目录（CAP-42），无盘可清，
-  不在候选内。
+- ~~**清理 FINALIZED 工作区**：FINALIZED 意味着收口已删目录（CAP-42），无盘可清，
+  不在候选内。~~ <br/>**该前提已被 CAP-51 推翻**：keyed 布局的收口只把工作树 ff 到新基线
+  并**保留目录**，于是出现「收口 → FINALIZED + 目录仍在 → 本任务只看 OPEN 看不见 →
+  runner GC 又没到阈值」的空档（实测单节点 36 棵 `sid-*` 工作树共 13 GB 长期滞留）。
+  现行口径见 FR-03：FINALIZED 的 `sid-*` 纳入候选、`req-*` 保留。
 
 ## 4. 架构与模块归属
 

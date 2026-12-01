@@ -1,6 +1,7 @@
 // 设置页「工作区清理」视图（/settings/workspace-cleanup，CAP-114）：会话工作区定时清理策略。
 // 服务端固定每小时 tick，命中「启用 + 当前小时 == 执行时间 + 今日未跑」才执行一轮；
-// 候选 = workspace_state=OPEN 且超保留天数未更新的终态会话（进行中/挂起永不自动清），
+// 候选 = workspace_state ∈ {OPEN, FINALIZED} 且超保留天数未更新的终态会话（进行中/挂起永不自动清）；
+// FINALIZED 只回收 sid-* 会话键（收口即终态），req-* 收口后需求可能续开、留给工作区管理手动清。
 // 清理动作复用 workspace_release 丢弃式释放链路（不合并不 push）。
 // 操作按钮在页面 Card extra，故以 ref 暴露 reload/save/runNow（同 WorklogSettingsPanel 模式）。
 import { Checkbox, Form, InputNumber, Select, Space, Spin, Switch, Typography, message } from 'antd'
@@ -113,7 +114,9 @@ export default function WorkspaceCleanupPanel({ ref }: { ref?: Ref<WorkspaceClea
       <Typography.Paragraph type="secondary">
         每天定时清理「超保留天数未更新的终态会话」在节点上的工作区（丢弃语义：不合并、不推送，
         直接删除工作树）；进行中与挂起的会话永不自动清理。需求级共享工作区按需求整块回收，
-        同需求下仍有进行中会话时不清。清理失败只记录不阻断，下一轮自动重试；有清理或失败时发送站内通知。
+        同需求下仍有进行中会话时不清。已收口的会话级（sid-）工作树同样按保留天数回收，
+        已收口的需求级（req-）工作树保留（需求可能续开），可在工作区管理里手动清理。
+        清理失败只记录不阻断，下一轮自动重试；有清理或失败时发送站内通知。
       </Typography.Paragraph>
       <Spin spinning={loading}>
         <Form form={form} layout="vertical">

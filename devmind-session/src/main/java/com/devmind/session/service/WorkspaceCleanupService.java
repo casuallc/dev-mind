@@ -22,9 +22,11 @@ import java.time.ZoneId;
 import java.time.ZonedDateTime;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -54,6 +56,21 @@ public class WorkspaceCleanupService {
     static final int MAX_RETENTION_DAYS = 365;
     /** 报告明细条数上限（防会话量大时 lastReport 列膨胀） */
     private static final int MAX_REPORT_DETAILS = 100;
+    /** 会话级工作区键前缀（CAP-51：{@code sid-<会话id>}，用完即弃，收口后可直接回收工作树） */
+    private static final String KEY_SESSION_PREFIX = "sid-";
+    /** 需求级工作区键前缀（CAP-51：{@code req-<需求id>}，收口后需求可能续开，自动清理不碰） */
+    private static final String KEY_REQUIREMENT_PREFIX = "req-";
+    /** 终端工作区键前缀（CAP-115 M3：{@code term-<id>}，terminal_workspaces 表自治，会话清理不得触碰） */
+    private static final String KEY_TERMINAL_PREFIX = "term-";
+    /**
+     * 候选工作区状态：OPEN（占用中）+ FINALIZED（CAP-51 收口保留树）。
+     *
+     * <p>CAP-114 原设计「FINALIZED 意味着收口已删目录（CAP-42），无盘可清」的前提在 CAP-51
+     * keyed 布局下不成立——收口只 ff 到基线并保留工作树，若不纳入候选，这些树会一直躺在盘上
+     * （runner 侧 GC 阈值 7 天、服务端只看 OPEN，中间形成空档）。</p>
+     */
+    private static final List<String> CANDIDATE_STATES =
+            List.of(SessionEntity.WORKSPACE_OPEN, SessionEntity.WORKSPACE_FINALIZED);
 
     private final WorkspaceCleanupConfigRepository configRepo;
     private final SessionRepository sessionRepo;
@@ -183,9 +200,13 @@ public class WorkspaceCleanupService {
         List<String> cleaned = new ArrayList<>();
         List<String> failed = new ArrayList<>();
         int skippedActive = 0;
+        int skippedFinalizedRequirement = 0;
+        int finalizedCleaned = 0;
         // 需求级共享工作树：同需求多会话共用一棵，按键去重避免重复下发释放帧
         Map<String, SessionEntity> candidates = new LinkedHashMap<>();
-        for (SessionEntity s : sessionRepo.findByWorkspaceStateOrderByUpdatedAtAsc(SessionEntity.WORKSPACE_OPEN)) {
+        Set<String> finalizedDedupeKeys = new HashSet<>();
+        for (SessionEntity s : sessionRepo.findByWorkspaceStateInOrderByUpdatedAtAsc(CANDIDATE_STATES)) {
+            boolean finalized = SessionEntity.WORKSPACE_FINALIZED.equals(s.getWorkspaceState());
             if (s.getUpdatedAt() != null && s.getUpdatedAt().isAfter(cutoff)) {
                 continue; // 未超龄，静默跳过（正常路径）
             }
@@ -196,13 +217,25 @@ public class WorkspaceCleanupService {
                 skippedActive++; // 进行中（含挂起）会话的工作区永不自动清
                 continue;
             }
-            boolean requirementScoped = s.getWorkspaceKey() != null && s.getWorkspaceKey().startsWith("req-");
+            String key = s.getWorkspaceKey();
+            boolean requirementScoped = key != null && key.startsWith(KEY_REQUIREMENT_PREFIX);
+            boolean sessionScoped = key != null && key.startsWith(KEY_SESSION_PREFIX);
             // CAP-115 M3：term- 键是终端工作区登记的键（terminal_workspaces 表自治，
             // 闲置由 TerminalWorkspaceReminderJob 提醒、收口/释放走专用端点）——
             // 会话行自动清理不得触碰，否则会把别人正在用的终端工作区释放掉
-            boolean terminalScoped = s.getWorkspaceKey() != null && s.getWorkspaceKey().startsWith("term-");
-            if (terminalScoped) {
+            if (key != null && key.startsWith(KEY_TERMINAL_PREFIX)) {
                 continue;
+            }
+            if (finalized) {
+                // 收口（FINALIZED）保留工作树的会话里，只有 sid-* 是「用完即弃」→ 可回收；
+                // req-* 收口后需求仍可能续开（收口=合并基线，不是需求关闭），保留给工作区管理
+                // tab 手动清理；key 为空的旧布局收口已删目录，无盘可清。
+                if (!sessionScoped) {
+                    if (requirementScoped) {
+                        skippedFinalizedRequirement++;
+                    }
+                    continue;
+                }
             }
             if (requirementScoped && !scopeRequirement) {
                 continue;
@@ -211,14 +244,21 @@ public class WorkspaceCleanupService {
                 continue;
             }
             String dedupeKey = requirementScoped ? "req:" + s.getRequirementId() : "sid:" + s.getId();
-            candidates.putIfAbsent(dedupeKey, s);
+            if (candidates.putIfAbsent(dedupeKey, s) == null && finalized) {
+                finalizedDedupeKeys.add(dedupeKey); // 收口保留树回收计数（报告用）
+            }
         }
         for (Map.Entry<String, SessionEntity> entry : candidates.entrySet()) {
             SessionEntity s = entry.getValue();
             try {
                 sessionManager.releaseWorkspaceInternal(s);
                 cleaned.add(label(s));
-                log.info("定时清理已释放工作区: session={} key={}", s.getId(), s.getWorkspaceKey());
+                boolean reclaimedFinalized = finalizedDedupeKeys.contains(entry.getKey());
+                if (reclaimedFinalized) {
+                    finalizedCleaned++;
+                }
+                log.info("定时清理已释放工作区: session={} key={} 收口树={}", s.getId(), s.getWorkspaceKey(),
+                        reclaimedFinalized);
             } catch (Exception e) {
                 failed.add(label(s) + "（" + e.getMessage() + "）");
                 log.warn("定时清理释放失败（下轮重试）: session={} err={}", s.getId(), e.getMessage());
@@ -230,7 +270,9 @@ public class WorkspaceCleanupService {
         report.put("finishedAt", Instant.now().toString());
         report.put("retentionDays", retentionDays);
         report.put("cleaned", cleaned.size());
+        report.put("finalizedCleaned", finalizedCleaned);
         report.put("skippedActive", skippedActive);
+        report.put("skippedFinalizedRequirement", skippedFinalizedRequirement);
         report.put("failed", failed.size());
         List<String> allDetails = new ArrayList<>();
         cleaned.forEach(c -> allDetails.add("已清理 " + c));

@@ -84,7 +84,7 @@ class RunnerConfigTest {
         org.junit.jupiter.api.Assertions.assertEquals(60, c.terminalTimeoutSec());
         org.junit.jupiter.api.Assertions.assertEquals(14, c.gcDays());
         org.junit.jupiter.api.Assertions.assertEquals(24, c.buildGcHours());
-        org.junit.jupiter.api.Assertions.assertEquals(30, c.worktreeGcDays());
+        org.junit.jupiter.api.Assertions.assertEquals(7, c.worktreeGcDays());
         assertTrue(c.gitProxyEnabled());
         org.junit.jupiter.api.Assertions.assertEquals(18377, c.gitProxyPort());
         assertFalse(c.insecure());

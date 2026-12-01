@@ -286,7 +286,7 @@ snapshot（`GitStatusCollector`）：
 | maxConcurrent | 4 | 会话与 exec 共享的并发许可 |
 | executor | claude | `fake`=内置假进程自测 |
 | gcDays / gcIntervalMinutes / gcInitialDelayMinutes | 14 / 360 / 10 | 会话目录 GC |
-| worktreeGcDays | 30 | 需求工作树 GC（未提交/未推送永不删） |
+| worktreeGcDays | 7 | 需求工作树 GC（未提交/未推送永不删；服务端 CAP-114 按时 release，这里兜底） |
 | buildGcHours | 24 | 构建工作区 GC |
 | labels | 空 | 节点标签 CSV（非空覆盖服务端值） |
 | execAllowlist | 空=拒绝一切 | exec 命令白名单 CSV 前缀 |

@@ -175,7 +175,8 @@ public class WorkspaceGc {
      * <p>删除判定（全部满足才删，<b>宁跳不错删</b>）：</p>
      * <ol>
      *   <li>不是 {@code sid-&lt;会话id&gt;} 且该会话仍在活跃清单；无存活 pid 文件（有 = claude 还活着）；</li>
-     *   <li>目录 mtime 距今 &gt; worktreeGcDays（默认 30 天，比会话目录 gcDays 长——需求生命周期更长）；</li>
+     *   <li>目录 mtime 距今 &gt; worktreeGcDays（默认 7 天——工作树是磁盘大头，且正路是服务端
+     *       CAP-114 按时 release，本处只兜底没清到的树）；</li>
      *   <li>每个叶子 worktree 的 {@code git status --porcelain} 为空——<b>有未提交改动永不自动删</b>
      *       （agent 的活不能吞），只跳过并记原因；</li>
      *   <li>每个叶子 worktree 的检出分支已确认推上远端（收口会 push 需求分支，故收口过的需求可回收；

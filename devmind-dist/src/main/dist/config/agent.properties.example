@@ -78,8 +78,9 @@ gcInitialDelayMinutes=10
 # 构建工作区（builds/<id>）保留时长（小时）
 buildGcHours=24
 # 需求粒度工作树（worktrees/<key>）超龄回收阈值（天）；未提交改动/分支未推远端永不删。
-# 应与 claude transcript 保留期（cleanupPeriodDays，runner 落 180 天）对齐
-worktreeGcDays=30
+# 略大于服务端 CAP-114 保留天数（默认 5 天）：正路是服务端按时 release，这里兜底没清到的树。
+# 工作树是磁盘大头（每棵含 node_modules/target 上千 MB），不要往大调。
+worktreeGcDays=7
 
 # ========== 会话内 git 凭据代理（CAP-58 FR-06：token 零落盘） ==========
 

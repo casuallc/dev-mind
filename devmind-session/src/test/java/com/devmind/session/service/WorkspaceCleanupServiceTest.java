@@ -85,11 +85,14 @@ class WorkspaceCleanupServiceTest {
 
         SessionRepository repo() {
             return proxy(SessionRepository.class, (p, m, args) -> switch (m.getName()) {
-                case "findByWorkspaceStateOrderByUpdatedAtAsc" -> store.values().stream()
-                        .filter(e -> args[0].equals(e.getWorkspaceState()))
-                        .sorted(Comparator.comparing(SessionEntity::getUpdatedAt,
-                                Comparator.nullsLast(Comparator.naturalOrder())))
-                        .toList();
+                case "findByWorkspaceStateInOrderByUpdatedAtAsc" -> {
+                    java.util.Collection<String> states = (java.util.Collection<String>) args[0];
+                    yield store.values().stream()
+                            .filter(e -> states.contains(e.getWorkspaceState()))
+                            .sorted(Comparator.comparing(SessionEntity::getUpdatedAt,
+                                    Comparator.nullsLast(Comparator.naturalOrder())))
+                            .toList();
+                }
                 case "save" -> {
                     SessionEntity e = (SessionEntity) args[0];
                     store.put(e.getId(), e);
@@ -253,6 +256,58 @@ class WorkspaceCleanupServiceTest {
         configStore.seed(true, 30, 3, false, true); // 只清会话级
         service.runOnce("manual");
         assertEquals(List.of("s-sid"), sessionManager.releasedIds);
+    }
+
+    /**
+     * CAP-51 收口（FINALIZED）保留工作树：sid-* 收口即终态，纳入自动清理（修复「收口后既不在
+     * OPEN 候选、又没到 runner GC 阈值」的空档）；req-* 收口后需求可能续开，保留不碰；
+     * key 为空的旧布局收口已删目录，不产生清理动作。
+     */
+    @Test
+    void runOnceReclaimsFinalizedSessionWorkspaceButKeepsRequirement() {
+        configStore.seed(true, 5, 3, true, true);
+        SessionEntity sid = session("s-sid-fin", "DONE", 10, "node-1", "sid-s-sid-fin", null);
+        sid.setWorkspaceState(SessionEntity.WORKSPACE_FINALIZED);
+        SessionEntity req = session("s-req-fin", "DONE", 10, "node-1", "req-r9", "r9");
+        req.setWorkspaceState(SessionEntity.WORKSPACE_FINALIZED);
+        SessionEntity legacy = session("s-legacy-fin", "DONE", 10, "node-1", null, null);
+        legacy.setWorkspaceState(SessionEntity.WORKSPACE_FINALIZED); // 旧布局：收口已删目录
+
+        service.runOnce("manual");
+
+        assertEquals(List.of("s-sid-fin"), sessionManager.releasedIds);
+        assertEquals(SessionEntity.WORKSPACE_RELEASED, sid.getWorkspaceState());
+        String report = configStore.row().getLastReport();
+        assertTrue(report.contains("\"cleaned\":1"), report);
+        assertTrue(report.contains("\"finalizedCleaned\":1"), report);
+        assertTrue(report.contains("\"skippedFinalizedRequirement\":1"), report);
+    }
+
+    @Test
+    void runOnceSkipsYoungOrOutOfScopeFinalizedSession() {
+        configStore.seed(true, 5, 3, true, true);
+        SessionEntity young = session("s-young-fin", "DONE", 2, "node-1", "sid-s-young-fin", null);
+        young.setWorkspaceState(SessionEntity.WORKSPACE_FINALIZED);
+
+        service.runOnce("manual");
+        assertTrue(sessionManager.releasedIds.isEmpty()); // 未超龄不回收（sid 同样吃保留天数）
+
+        configStore.seed(true, 5, 3, true, false); // 关掉「会话级工作区」范围
+        SessionEntity aged = session("s-aged-fin", "DONE", 10, "node-1", "sid-s-aged-fin", null);
+        aged.setWorkspaceState(SessionEntity.WORKSPACE_FINALIZED);
+
+        service.runOnce("manual");
+        assertTrue(sessionManager.releasedIds.isEmpty());
+    }
+
+    @Test
+    void runOnceNeverTouchesTerminalWorkspaceEvenWhenFinalized() {
+        configStore.seed(true, 5, 3, true, true);
+        SessionEntity term = session("s-term", "DONE", 30, "node-1", "term-t1", null);
+        term.setWorkspaceState(SessionEntity.WORKSPACE_FINALIZED);
+
+        service.runOnce("manual");
+        assertTrue(sessionManager.releasedIds.isEmpty()); // CAP-115：终端工作区自治
     }
 
     @Test
