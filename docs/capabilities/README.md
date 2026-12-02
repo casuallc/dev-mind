@@ -133,6 +133,7 @@
 | [CAP-113](CAP-113-repo-commit-file-diff.md) | 代码库提交文件 Diff 与原文查看 | 管理 | 已实现（2026-11-23） | 提交详情点击变更文件看逐行 diff（着色+行号+增删统计）与提交时完整原文（落地 CAP-111 O1） |
 | [CAP-114](CAP-114-workspace-scheduled-cleanup.md) | 会话工作区定时清理 | 会话 | 已实现（2026-11-23） | 平台级定时清理超龄终态会话工作区（复用 workspace_release 丢弃式释放链路），策略在设置页「工作区清理」tab 可视化配置 + 立即执行 + 结果通知 |
 | [CAP-115](CAP-115-worktree-terminal.md) | Worktree 终端 | 会话 | 设计定稿（2026-11-23） | 基于 bash 直接操作 git worktree 的轻量改动入口：terminal_workspaces 独立登记载体 + terminal_ws_prepare 物化帧（协议 v26）+ 写锁/占用预检，bash 终端通道（写 Profile/危险命令二次确认/文件最小读写）+ worktree 列表页与终端面板，收口复用抽取的 finalize 内核（文本短码确认）+ 定期提醒与清理纳入 |
+| [CAP-116](CAP-116-knowledge-rebuild.md) | 知识库重构：去向量化 + AI 自主知识工具层 + 统一访问网关 + 适用性模型 | 管理/底座/会话 | 定稿未实施 | 向量链路整体下线收敛纯 BM25；统一知识访问网关收敛散点过滤；工具层扩展读目录/章节/全文/版本/批量分析/草稿；实体/版本/适用条件一等模型与三级共享授权（吸收 CAP-95 规划范围） |
 
 ## 持续助手实施主线（规划，均未实施）
 
