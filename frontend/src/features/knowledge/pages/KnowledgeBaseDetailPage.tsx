@@ -1,7 +1,7 @@
 // CAP-86 v3 库详情页 /admin/knowledge/bases/:id：文档 / 手动上传 / 飞书同步 三页签（库设置在列表页「设置」抽屉）。
 // 手动上传 = 本库上传批次；飞书同步 = 同步源（Git / 飞书增量）与飞书文档手动导入。
-// 顶部状态条异常时给出下一步动作，正常态只留「添加内容」。
-import { useCallback, useEffect, useMemo, useState } from 'react'
+// 顶部状态条异常时给出下一步动作，正常态只留「添加内容」。CAP-116 起去向量化：无向量端点展示与「只重建失配」。
+import { useCallback, useEffect, useState } from 'react'
 import { Link, Navigate, useParams, useSearchParams } from 'react-router-dom'
 import {
   Alert,
@@ -39,8 +39,6 @@ import {
   reindexEntry,
   resyncEntry,
 } from '../api'
-import { listModelEndpoints } from '../../model/api'
-import type { ModelEndpoint } from '../../model/types'
 import type {
   DocType,
   FeishuImportResult,
@@ -84,7 +82,6 @@ const INDEX_OPTIONS = [
   { value: 'ready', label: '已索引' },
   { value: 'pending', label: '待索引' },
   { value: 'failed', label: '索引失败' },
-  { value: 'disabled', label: '未配置向量端点' },
 ]
 
 function sourceTag(source: string) {
@@ -103,13 +100,6 @@ function indexStatusTag(
   const status = entry.indexStatus
   if (status === 'ready') return <Tag color="green">已索引</Tag>
   if (status === 'pending') return <Tag color="gold">待索引</Tag>
-  if (status === 'disabled') {
-    return (
-      <Tooltip title="未配置向量端点：索引停用、检索走关键词降级。到「模型接入」配置端点，或回到库列表点「设置」为本库指定">
-        <Tag>未配置向量端点</Tag>
-      </Tooltip>
-    )
-  }
   return (
     <Space size={4}>
       <Tooltip title={entry.indexError ?? '索引失败'}>
@@ -159,9 +149,6 @@ export default function KnowledgeBaseDetailPage() {
   const [detailEntryId, setDetailEntryId] = useState<number | undefined>(undefined)
   const [reindexing, setReindexing] = useState(false)
   const [resyncingId, setResyncingId] = useState<number | null>(null)
-
-  // 向量端点
-  const [endpoints, setEndpoints] = useState<ModelEndpoint[]>([])
 
   // 摄入页
   const [importsRefresh, setImportsRefresh] = useState(0)
@@ -229,13 +216,8 @@ export default function KnowledgeBaseDetailPage() {
     loadEntries()
   }, [loadEntries])
 
-  useEffect(() => {
-    listModelEndpoints()
-      .then(setEndpoints)
-      .catch(() => undefined)
-  }, [])
-
   // 同步源表单需要全库列表（SyncSourcesPanel 的库名映射）
+
   useEffect(() => {
     if (tab !== 'feishu') return
     listBases()
@@ -250,15 +232,6 @@ export default function KnowledgeBaseDetailPage() {
         .catch((e) => showError(e, '加载飞书集成失败'))
     }
   }, [tab, feishuIntegrations])
-
-  const embeddingEndpoints = useMemo(
-    () => endpoints.filter((e) => e.kind === 'EMBEDDING'),
-    [endpoints],
-  )
-  const resolvedEndpoint =
-    embeddingEndpoints.find((e) => e.id === base?.modelEndpointId) ??
-    embeddingEndpoints.find((e) => e.isDefault && e.status === 'active') ??
-    null
 
   const refreshAll = () => {
     loadBase()
@@ -301,7 +274,7 @@ export default function KnowledgeBaseDetailPage() {
     Modal.confirm({
       centered: true,
       title: `重建「${entry.name}」的索引？`,
-      content: '将重新分块并向量化（异步排队）；重建期间该文档可能暂时检索不到。',
+      content: '将重新分块并重建索引（异步排队）；重建期间该文档可能暂时检索不到。',
       okText: '重建',
       cancelText: '取消',
       onOk: async () => {
@@ -350,27 +323,19 @@ export default function KnowledgeBaseDetailPage() {
     })
   }
 
-  const onReindexBase = (onlyMismatched: boolean) => {
+  const onReindexBase = () => {
     Modal.confirm({
       centered: true,
-      title: onlyMismatched
-        ? `重建 ${base?.indexStats.mismatched ?? 0} 条端点不一致的索引？`
-        : '重建全库索引？',
-      content: onlyMismatched
-        ? '只重建与当前向量端点不一致的条目（异步排队），其余文档不受影响。'
-        : `库内 ${base?.entryCount ?? 0} 条文档会全部重新分块并向量化（异步排队），换端点/换分块参数后需要执行。`,
+      title: '重建全库索引？',
+      content: `库内 ${base?.entryCount ?? 0} 条文档会全部重新分块并重建索引（异步排队），换分块参数后需要执行。`,
       okText: '重建',
       cancelText: '取消',
       onOk: async () => {
         setReindexing(true)
         try {
-          const result = await reindexBase(baseId, onlyMismatched)
+          const result = await reindexBase(baseId)
           if (result.queued === 0) {
-            message.info(
-              onlyMismatched
-                ? '没有需要重建的条目（端点未探测过维度时无法判定）'
-                : '库里没有可重建的条目',
-            )
+            message.info('库里没有可重建的条目')
           } else {
             message.success(`已入队重建 ${result.queued} 条，稍后自动刷新`)
           }
@@ -621,19 +586,6 @@ export default function KnowledgeBaseDetailPage() {
         <Space direction="vertical" size={4} style={{ marginBottom: 12, flexShrink: 0, width: '100%' }}>
           <Space size={8} wrap>
             {headerTags}
-            <Space size={4}>
-              <span>向量端点</span>
-              {base.modelEndpointName ? (
-                <Tag color="blue">
-                  {base.modelEndpointName}
-                  {resolvedEndpoint?.dimensions ? ` · ${resolvedEndpoint.dimensions} 维` : ''}
-                </Tag>
-              ) : (
-                <Tooltip title="未配置向量端点：索引停用、检索走关键词降级。到「模型接入」新建端点并设为平台默认，或回到库列表点「设置」为本库指定。">
-                  <Tag color="orange">未配置向量端点</Tag>
-                </Tooltip>
-              )}
-            </Space>
             <Typography.Text type="secondary">
               已索引 {base.indexStats.ready}/{base.entryCount}
             </Typography.Text>
@@ -644,14 +596,6 @@ export default function KnowledgeBaseDetailPage() {
               <Typography.Link onClick={showFailedEntries}>
                 失败 {base.indexStats.failed} · 去处理
               </Typography.Link>
-            )}
-            {base.indexStats.mismatched > 0 && canReindex && (
-              <Typography.Link onClick={() => onReindexBase(true)}>
-                需重建 {base.indexStats.mismatched} · 一键重建
-              </Typography.Link>
-            )}
-            {base.indexStats.disabled > 0 && (
-              <Tag>未配置端点 {base.indexStats.disabled}</Tag>
             )}
             <Link to={`/admin/knowledge/ops?tab=search&kbId=${baseId}`}>召回验证</Link>
             <Link to={`/admin/knowledge/ops?tab=tasks&kbId=${baseId}`}>库待办</Link>
@@ -736,25 +680,17 @@ export default function KnowledgeBaseDetailPage() {
               }
             />
           )}
-          {base && base.indexStats.mismatched > 0 && (
+          {base && base.indexStats.failed > 0 && canReindex && (
             <Alert
               style={{ marginBottom: 10, flexShrink: 0 }}
               type="warning"
               showIcon
-              message={`有 ${base.indexStats.mismatched} 条文档需要重建索引`}
-              description={
-                resolvedEndpoint
-                  ? `这些文档是用别的端点（或维度）建的索引，当前端点「${resolvedEndpoint.name}」${
-                      resolvedEndpoint.dimensions ? `为 ${resolvedEndpoint.dimensions} 维` : '维度未知'
-                    }，检索时会因维度不同命中不到。重建后即刻恢复。`
-                  : '当前库没有可用向量端点，历史索引无法用于检索。'
-              }
+              message={`有 ${base.indexStats.failed} 条文档索引失败`}
+              description="可在下方列表逐条重试，或重建全库索引（异步任务）。"
               action={
-                canReindex ? (
-                  <Button size="small" loading={reindexing} onClick={() => onReindexBase(true)}>
-                    一键重建
-                  </Button>
-                ) : undefined
+                <Button size="small" loading={reindexing} onClick={onReindexBase}>
+                  重建全库索引
+                </Button>
               }
             />
           )}

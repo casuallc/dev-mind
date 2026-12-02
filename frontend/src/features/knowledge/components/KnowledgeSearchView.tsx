@@ -1,4 +1,4 @@
-// CAP-86 v3 跨库检索：知识运营·召回验证视图。BM25 + 向量 RRF，文档级聚合 + 高亮片段 + 证据分块。
+// CAP-86 v3 跨库检索：知识运营·召回验证视图。CAP-116 起单路 Lucene BM25，文档级聚合 + 高亮片段 + 证据分块。
 // CAP-94：检索维度只有知识库/类型/标签，不再有项目过滤。
 import { useCallback, useEffect, useState } from 'react'
 import { Alert, Button, Empty, Input, Select, Space, Tag, Typography, message } from 'antd'
@@ -19,8 +19,6 @@ import { showError } from '../../../shared/utils/showError'
 import { LIST_PAGINATION } from '../../../shared/utils/table'
 
 const DEGRADED_TEXT: Record<string, string> = {
-  NO_EMBEDDING: '无可用向量端点，本次为 BM25 关键词检索（结果仍可用，语义相近的文档可能漏召）；到「模型接入」配置 Embedding 端点后重建索引即可走向量检索',
-  DIMENSION_MISMATCH: '向量维度与当前端点不一致，本次已降级为 BM25 关键词检索（到库详情「文档」页签一键重建需要重建的索引即可恢复）',
   INDEX_EMPTY: '索引为空：尚未建立知识索引，请先到「知识库」给对应库上传内容，或到「质量报告」检查索引健康度',
 }
 
@@ -239,7 +237,7 @@ export default function KnowledgeSearchView({
         <>
           <Space size={8} style={{ marginBottom: 8, flexShrink: 0 }}>
             <Typography.Text type="secondary">
-              命中 {result.total} 篇文档{result.vector ? '（BM25 + 向量）' : '（BM25）'}
+              命中 {result.total} 篇文档
             </Typography.Text>
           </Space>
           <FitTable

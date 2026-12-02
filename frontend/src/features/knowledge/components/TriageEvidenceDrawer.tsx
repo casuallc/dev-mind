@@ -91,7 +91,7 @@ function Body({ triage }: { triage: TriageView }) {
               {triage.duplicate.similar?.length ? (
                 <Space direction="vertical" size={4} style={{ width: '100%' }}>
                   <Typography.Text type="secondary">
-                    召回比对物（判定依据，{triage.duplicate.note || '按向量相似度召回'}）：
+                    召回比对物（判定依据，{triage.duplicate.note || '按相似度召回'}）：
                   </Typography.Text>
                   {triage.duplicate.similar.map((s, i) => (
                     <Typography.Text key={`${s.entryId ?? 'x'}-${i}`}>

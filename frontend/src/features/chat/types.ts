@@ -37,7 +37,7 @@ export interface ChatSummary {
   knowledgeMode?: string | null
   /** CAP-84：检索/方案选项 */
   knowledgeOptions?: ChatKnowledgeOptions | null
-  /** CAP-84 FR-20：检索通道降级原因（NONE/NO_EMBEDDING/DIMENSION_MISMATCH） */
+  /** CAP-84 FR-20：检索通道降级原因（CAP-116 起收敛两态：NONE/INDEX_EMPTY） */
   knowledgeDegradedReason?: string | null
   /** CAP-49：执行体，恒有值（历史行回落 AGENT） */
   executor?: ChatExecutor

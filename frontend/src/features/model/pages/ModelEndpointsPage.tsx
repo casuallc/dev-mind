@@ -1,15 +1,13 @@
 // CAP-48 模型接入管理页（仅 ADMIN）：端点登记 + 连接测试 + 平台默认 + 启停/删除。
-// 类型三种：向量化（Embedding，知识库索引/检索用）、通用模型（CHAT，问答执行体用）、
-// 决策（DECISION，CAP-55 laya 决策边车，提案分诊等 System 1 判断用）。
-// 维度是连接测试的产物而非人工输入——手填维度正是「换模型后检索静默全空」的成因，
-// 所以表单里没有这一项，只有测试结果里能看到它；对话/决策端点没有维度这回事。
+// 可新建类型两种：通用模型（CHAT，问答执行体用）、决策（DECISION，CAP-55 laya 决策边车，
+// 提案分诊等 System 1 判断用）。EMBEDDING 自 CAP-116 随知识库去向量化下线：不可新建、
+// 不可测试/设默认，存量记录保留展示并标「已停用」。
 import { useCallback, useEffect, useState } from 'react'
 import {
   Alert,
   Badge,
   Button,
   Card,
-  Collapse,
   Descriptions,
   Divider,
   Drawer,
@@ -44,19 +42,14 @@ import { LIST_PAGINATION } from '../../../shared/utils/table'
 import { fmtTime } from '../../../shared/utils/format'
 import { DRAWER_DEFAULT } from '../../../shared/utils/overlay'
 
+// 可新建类型只有 CHAT / DECISION；EMBEDDING 自 CAP-116 下线，存量记录只在列表/抽屉里展示
 const KIND_OPTIONS = [
-  { value: 'EMBEDDING', label: 'Embedding（向量化，知识库检索用）' },
   { value: 'CHAT', label: '通用模型（对话，Chat Completions）' },
   { value: 'DECISION', label: '决策（laya 决策边车，System 1 类型化判断）' },
 ]
 
-/** 提供方选项按类型走：同一个 openai-compatible，向量打 /embeddings，对话打 /chat/completions；
- *  决策端点走 laya 边车自己的 /healthz + /v1/predict */
+/** 提供方选项按类型走：对话端点打 /chat/completions；决策端点走 laya 边车自己的 /healthz + /v1/predict */
 const PROVIDER_OPTIONS: Record<string, { value: string; label: string }[]> = {
-  EMBEDDING: [
-    { value: 'openai-compatible', label: 'OpenAI 兼容 /embeddings' },
-    { value: 'mock', label: 'Mock（确定性哈希向量，测试用）' },
-  ],
   CHAT: [
     { value: 'openai-compatible', label: 'OpenAI 兼容 /chat/completions' },
     { value: 'mock', label: 'Mock（假回复，测试用）' },
@@ -68,7 +61,7 @@ const PROVIDER_OPTIONS: Record<string, { value: string; label: string }[]> = {
 }
 
 const KIND_META: Record<string, { label: string; color: string }> = {
-  EMBEDDING: { label: '向量化', color: 'blue' },
+  EMBEDDING: { label: '向量化（已停用）', color: 'default' },
   CHAT: { label: '通用模型', color: 'purple' },
   DECISION: { label: '决策', color: 'cyan' },
 }
@@ -80,53 +73,29 @@ const PROVIDER_COLOR: Record<string, string> = {
   mock: 'default',
 }
 
-const isChatKind = (kind?: string | null) => kind === 'CHAT'
 const isDecisionKind = (kind?: string | null) => kind === 'DECISION'
-/** 只有向量端点吃批量/检索参数与维度：CHAT 与 DECISION 都不吃（服务端同样按 kind 收口） */
-const isVectorKind = (kind?: string | null) => kind === 'EMBEDDING'
+/** 存量 EMBEDDING（CAP-116 已停用）：不可测试/设默认，仅供展示与删除 */
+const isLegacyEmbeddingKind = (kind?: string | null) => kind === 'EMBEDDING'
 
-/** 端点「没有维度」的说法按类型走——写成同一个词会让用户以为对话端点的维度探测坏了 */
-const noDimensionHint = (kind?: string | null) =>
-  isDecisionKind(kind) ? '决策端点没有维度这回事' : '对话端点没有维度这回事'
+/** 测试成功 toast */
+const okToast = (r: EndpointTestResult) => `连接成功（${r.latencyMs} ms）`
 
-/** 测试成功 toast：只有向量端点才有「探测维度」可说 */
-const okToast = (r: EndpointTestResult) =>
-  `连接成功（${r.latencyMs} ms${r.dimensions != null ? `，探测维度 ${r.dimensions}` : ''}）`
-
-/** 测试结果提示条：成功展示延迟与实测维度，维度变化单独告警（已有索引需重建） */
+/** 测试结果提示条：成功展示延迟与实测模型名 */
 function TestResultAlert({ result }: { result: EndpointTestResult }) {
-  const changed = result.dimensionChanged
   return (
-    <>
-      <Alert
-        type={result.ok ? 'success' : 'error'}
-        showIcon
-        message={`${result.ok ? '连接成功' : '连接失败'}：${result.message}`}
-        description={
-          result.ok ? (
-            <Space size={16} wrap>
-              <span>耗时 {result.latencyMs} ms</span>
-              {result.model && <span>模型 {result.model}</span>}
-              {/* 对话端点没有维度这回事：dimensions 为 null 时干脆不显示，别写成"未知" */}
-              {result.dimensions != null && (
-                <span>
-                  探测维度 <Typography.Text strong>{result.dimensions}</Typography.Text>
-                </span>
-              )}
-            </Space>
-          ) : undefined
-        }
-      />
-      {changed && (
-        <Alert
-          style={{ marginTop: 8 }}
-          type="warning"
-          showIcon
-          message={`维度已变化：${changed.from ?? '未探测'} → ${changed.to ?? '未知'}`}
-          description="该端点上已建索引的知识库向量维度不再匹配，需到知识库详情页执行「重建全库索引」，否则检索会返回维度失配告警。"
-        />
-      )}
-    </>
+    <Alert
+      type={result.ok ? 'success' : 'error'}
+      showIcon
+      message={`${result.ok ? '连接成功' : '连接失败'}：${result.message}`}
+      description={
+        result.ok ? (
+          <Space size={16} wrap>
+            <span>耗时 {result.latencyMs} ms</span>
+            {result.model && <span>模型 {result.model}</span>}
+          </Space>
+        ) : undefined
+      }
+    />
   )
 }
 
@@ -145,9 +114,7 @@ export default function ModelEndpointsPage() {
   const formProvider = Form.useWatch('provider', form)
   const formKind = Form.useWatch('kind', form)
   const isMock = formProvider === 'mock'
-  const isChat = isChatKind(formKind)
   const isDecision = isDecisionKind(formKind)
-  const isVector = isVectorKind(formKind)
   const { canAction } = usePermissions()
   const canManage = canAction('admin.models.action.manage')
   const canTest = canAction('admin.models.action.test')
@@ -180,19 +147,15 @@ export default function ModelEndpointsPage() {
             apiKey: '',
             model: editing.model ?? '',
             timeoutSeconds: editing.timeoutSeconds,
-            batchSize: editing.batchSize,
-            topK: editing.topK ?? undefined,
-            threshold: editing.threshold ?? undefined,
           }
         : {
-            kind: 'EMBEDDING',
+            kind: 'CHAT',
             name: '',
             provider: 'openai-compatible',
             baseUrl: '',
             apiKey: '',
             model: '',
             timeoutSeconds: 30,
-            batchSize: 32,
           },
     )
   }, [editOpen, editing, form])
@@ -207,12 +170,6 @@ export default function ModelEndpointsPage() {
         model: isMock ? undefined : values.model,
         apiKey: values.apiKey || undefined,
       }
-      if (!isVector) {
-        // 对话/决策端点不吃向量语义：表单里被隐藏的字段可能还留着切换类型前的值，别带上去
-        payload.batchSize = undefined
-        payload.topK = undefined
-        payload.threshold = undefined
-      }
       if (editing) {
         // apiKey 留空 = 保持现有凭据不变
         await updateModelEndpoint(editing.id, payload)
@@ -222,9 +179,7 @@ export default function ModelEndpointsPage() {
         message.success(
           isDecision
             ? '已创建，建议先点「测试」跑一次样例决策（会实调 /healthz 与 /v1/predict）'
-            : isChat
-              ? '已创建，建议先点「测试」发一条探针消息'
-              : '已创建，建议先点「测试」探测维度',
+            : '已创建，建议先点「测试」发一条探针消息',
         )
       }
       setEditOpen(false)
@@ -261,12 +216,6 @@ export default function ModelEndpointsPage() {
         baseUrl: isMock ? undefined : values.baseUrl,
         model: isMock ? undefined : values.model,
       }
-      if (!isVector) {
-        // 与 onSave 一致：对话/决策端点不吃向量语义，别把切类型前残留的检索参数发出去
-        base.batchSize = undefined
-        base.topK = undefined
-        base.threshold = undefined
-      }
       const r =
         editing && !values.apiKey
           ? await testModelEndpoint(editing.id)
@@ -284,7 +233,7 @@ export default function ModelEndpointsPage() {
     }
   }
 
-  /** 管理抽屉内「测试连接」：已存端点，回写 last_test_* 与实测维度 */
+  /** 管理抽屉内「测试连接」：已存端点，回写 last_test_* */
   const onTest = async (row: ModelEndpoint) => {
     setTestingId(row.id)
     setManageResult(null)
@@ -319,11 +268,9 @@ export default function ModelEndpointsPage() {
       await changeEndpointStatus(row.id, row.status === 'active' ? 'disabled' : 'active')
       message.success(
         row.status === 'active'
-          ? isVectorKind(row.kind)
-            ? '已停用（引用它的知识库自动回落到平台默认端点）'
-            : isDecisionKind(row.kind)
-              ? '已停用（决策类能力降级为人工路径，不再出建议）'
-              : '已停用'
+          ? isDecisionKind(row.kind)
+            ? '已停用（决策类能力降级为人工路径，不再出建议）'
+            : '已停用'
           : '已启用',
       )
       reload()
@@ -367,12 +314,11 @@ export default function ModelEndpointsPage() {
       }
     >
       <Typography.Paragraph type="secondary">
-        登记模型服务端点。<b>向量化（Embedding）</b>端点供知识库索引与检索使用，解析链为：知识库指定的端点 →
-        平台默认端点 → 皆无则降级（索引停用、检索退化为关键词匹配）；向量维度由「测试连接」实测探测并落库，
-        不可人工填写——维度填错会让检索静默搜不到东西。<b>通用模型（对话）</b>端点供模型问答执行体使用。
-        <b>决策（DECISION）</b>端点指向 laya 决策边车（<code>tools/laya-sidecar</code>），供提案分诊这类
-        高频低风险的判断使用；连接测试会实调 <code>/healthz</code> 与一条固定样例 <code>/v1/predict</code>，
-        探不过或端点未配置时相关能力整体降级为人工路径。密钥加密存储，不回显。
+        登记模型服务端点。<b>通用模型（对话）</b>端点供模型问答执行体使用。<b>决策（DECISION）</b>端点指向
+        laya 决策边车（<code>tools/laya-sidecar</code>），供提案分诊这类高频低风险的判断使用；连接测试会实调
+        <code>/healthz</code> 与一条固定样例 <code>/v1/predict</code>，探不过或端点未配置时相关能力整体降级为人工路径。
+        向量化（EMBEDDING）端点已随知识库去向量化下线（CAP-116），存量记录保留展示并标「已停用」，不可新建。
+        密钥加密存储，不回显。
       </Typography.Paragraph>
       <FitTable<ModelEndpoint>
         rowKey="id"
@@ -381,7 +327,7 @@ export default function ModelEndpointsPage() {
         pagination={LIST_PAGINATION}
         locale={{
           emptyText: canManage
-            ? '还没有端点，点右上角「新建端点」接入 Embedding / 对话 / 决策模型服务'
+            ? '还没有端点，点右上角「新建端点」接入对话 / 决策模型服务'
             : '还没有端点',
         }}
         columns={[
@@ -412,32 +358,10 @@ export default function ModelEndpointsPage() {
             ),
           },
           {
-            title: '维度',
-            dataIndex: 'dimensions',
-            width: 90,
-            render: (d: number | null, row) => {
-              if (!isVectorKind(row.kind)) {
-                return (
-                  <Tooltip title={noDimensionHint(row.kind)}>
-                    <Typography.Text type="secondary">—</Typography.Text>
-                  </Tooltip>
-                )
-              }
-              return d == null ? (
-                <Tooltip title={canTest ? '尚未探测：点「管理 → 测试连接」实测一次' : '尚未探测'}>
-                  <Tag>未探测</Tag>
-                </Tooltip>
-              ) : (
-                d
-              )
-            },
-          },
-          {
-            title: '超时 · 批量',
-            key: 'limits',
-            width: 110,
-            render: (_, row) =>
-              isVectorKind(row.kind) ? `${row.timeoutSeconds}s · ${row.batchSize}` : `${row.timeoutSeconds}s`,
+            title: '超时',
+            dataIndex: 'timeoutSeconds',
+            width: 80,
+            render: (t: number) => `${t}s`,
           },
           {
             title: '状态',
@@ -470,7 +394,7 @@ export default function ModelEndpointsPage() {
             width: 140,
             render: (_, row) => (
               <Space>
-                {canTest && (
+                {canTest && !isLegacyEmbeddingKind(row.kind) && (
                   <Button
                     size="small"
                     loading={testingId === row.id}
@@ -541,7 +465,7 @@ export default function ModelEndpointsPage() {
             extra={
               editing
                 ? '类型创建后不可变更，需要另一种类型请新建端点'
-                : '向量化端点用于知识库检索；通用模型端点用于问答执行体；决策端点用于提案分诊等类型化判断'
+                : '通用模型端点用于问答执行体；决策端点用于提案分诊等类型化判断'
             }
           >
             <Select
@@ -552,17 +476,11 @@ export default function ModelEndpointsPage() {
             />
           </Form.Item>
           <Form.Item label="提供方" name="provider" rules={[{ required: true, message: '请选择提供方' }]}>
-            <Select options={PROVIDER_OPTIONS[formKind ?? 'EMBEDDING'] ?? PROVIDER_OPTIONS.EMBEDDING} />
+            <Select options={PROVIDER_OPTIONS[formKind ?? 'CHAT'] ?? PROVIDER_OPTIONS.CHAT} />
           </Form.Item>
           <Form.Item label="名称" name="name" rules={[{ required: true, message: '请输入名称' }]}>
             <Input
-              placeholder={
-                isDecision
-                  ? '如 laya 决策边车（GPU 机 8377）'
-                  : isChat
-                    ? '如 公司通用模型 / 阿里云 qwen-plus'
-                    : '如 公司 BGE-M3 / 阿里云 text-embedding-v3'
-              }
+              placeholder={isDecision ? '如 laya 决策边车（GPU 机 8377）' : '如 公司通用模型 / 阿里云 qwen-plus'}
             />
           </Form.Item>
           {!isMock && (
@@ -574,9 +492,7 @@ export default function ModelEndpointsPage() {
                 extra={
                   isDecision
                     ? 'laya 边车根地址，调用时自动拼 /healthz 与 /v1/predict，如 http://127.0.0.1:8377（注意不带 /v1）'
-                    : isChat
-                      ? 'OpenAI 兼容服务根地址，调用时自动拼 /chat/completions，如 https://api.openai.com/v1'
-                      : 'OpenAI 兼容服务根地址，调用时自动拼 /embeddings，如 https://api.openai.com/v1'
+                    : 'OpenAI 兼容服务根地址，调用时自动拼 /chat/completions，如 https://api.openai.com/v1'
                 }
               >
                 <Input placeholder={isDecision ? 'http://127.0.0.1:8377' : 'https://api.openai.com/v1'} />
@@ -602,65 +518,16 @@ export default function ModelEndpointsPage() {
                 extra={
                   isDecision
                     ? '留空 = 由边车按语言/脚本自动选（english / multilingual / typed-decisions）；填了就钉死它'
-                    : isChat
-                      ? '传给 /chat/completions 的 model 字段，如 gpt-4o-mini / qwen-plus'
-                      : '传给 /embeddings 的 model 字段，如 text-embedding-3-small / bge-m3'
+                    : '传给 /chat/completions 的 model 字段，如 gpt-4o-mini / qwen-plus'
                 }
               >
-                <Input placeholder={isDecision ? '（留空即自动路由）' : isChat ? 'gpt-4o-mini' : 'bge-m3'} />
+                <Input placeholder={isDecision ? '（留空即自动路由）' : 'gpt-4o-mini'} />
               </Form.Item>
             </>
           )}
-          <Space size={16} style={{ display: 'flex' }}>
-            <Form.Item
-              label="超时（秒）"
-              name="timeoutSeconds"
-              extra="单次请求超时 1~600"
-              style={{ flex: 1 }}
-            >
-              <InputNumber min={1} max={600} style={{ width: '100%' }} />
-            </Form.Item>
-            {/* 对话/决策端点都没有分批/检索参数这回事，整块收敛掉，别让必填项看起来非填不可 */}
-            {isVector && (
-              <Form.Item
-                label="单批条数"
-                name="batchSize"
-                extra="长文档分批调用，1~256"
-                style={{ flex: 1 }}
-              >
-                <InputNumber min={1} max={256} style={{ width: '100%' }} />
-              </Form.Item>
-            )}
-          </Space>
-          {isVector && (
-            <Collapse
-              size="small"
-              items={[
-                {
-                  key: 'advanced',
-                  label: '高级：检索参数覆盖（留空 = 用平台默认）',
-                  children: (
-                    <>
-                      <Form.Item
-                        label="检索条数 topK"
-                        name="topK"
-                        extra="不同模型的合理取值差异大，一般留空即可"
-                      >
-                        <InputNumber min={1} max={100} style={{ width: '100%' }} placeholder="平台默认" />
-                      </Form.Item>
-                      <Form.Item
-                        label="余弦阈值 threshold"
-                        name="threshold"
-                        extra="0~1；哈希类模型的相似度分布与真实 embedding 不是一个量级，必要时才覆盖"
-                      >
-                        <InputNumber min={0} max={1} step={0.05} style={{ width: '100%' }} placeholder="平台默认" />
-                      </Form.Item>
-                    </>
-                  ),
-                },
-              ]}
-            />
-          )}
+          <Form.Item label="超时（秒）" name="timeoutSeconds" extra="单次请求超时 1~600">
+            <InputNumber min={1} max={600} style={{ width: 200 }} />
+          </Form.Item>
         </Form>
       </Drawer>
 
@@ -686,22 +553,7 @@ export default function ModelEndpointsPage() {
               <Descriptions.Item label="凭据">
                 {managing.hasApiKey ? <Tag color="green">已配置</Tag> : <Tag>未配置</Tag>}
               </Descriptions.Item>
-              {isVectorKind(managing.kind) && (
-                <>
-                  <Descriptions.Item label="向量维度">
-                    {managing.dimensions == null
-                      ? (canTest ? '未探测（点下方「测试连接」实测）' : '未探测')
-                      : managing.dimensions}
-                  </Descriptions.Item>
-                  <Descriptions.Item label="检索参数覆盖">
-                    topK {managing.topK ?? '平台默认'} · threshold {managing.threshold ?? '平台默认'}
-                  </Descriptions.Item>
-                </>
-              )}
-              <Descriptions.Item label={isVectorKind(managing.kind) ? '超时 · 批量' : '超时'}>
-                {managing.timeoutSeconds}s
-                {isVectorKind(managing.kind) ? ` · ${managing.batchSize}` : ''}
-              </Descriptions.Item>
+              <Descriptions.Item label="超时">{managing.timeoutSeconds}s</Descriptions.Item>
               <Descriptions.Item label="状态">
                 <Tag color={managing.status === 'active' ? 'green' : 'default'}>
                   {managing.status === 'active' ? '启用' : '停用'}
@@ -738,9 +590,19 @@ export default function ModelEndpointsPage() {
               </div>
             )}
 
+            {isLegacyEmbeddingKind(managing.kind) && (
+              <Alert
+                style={{ marginTop: 12 }}
+                type="info"
+                showIcon
+                message="EMBEDDING 端点已随知识库去向量化下线（CAP-116）"
+                description="该记录仅供查看，不再参与任何调用链，也不可测试/设默认；确认无用后可删除。"
+              />
+            )}
+
             <Divider />
             <Space wrap>
-              {canTest && (
+              {canTest && !isLegacyEmbeddingKind(managing.kind) && (
                 <Button
                   icon={<ApiOutlined />}
                   loading={testingId === managing.id}
@@ -751,40 +613,40 @@ export default function ModelEndpointsPage() {
               )}
               {canManage && (
                 <>
-                  <Button
-                    icon={<EditOutlined />}
-                    onClick={() => {
-                      setEditing(managing)
-                      setManageResult(null)
-                      setEditOpen(true)
-                    }}
-                  >
-                    编辑
-                  </Button>
-                  <Tooltip
-                    title={
-                      isDecisionKind(managing.kind)
-                        ? '设为默认后，未指定端点的决策类能力（如提案分诊）回落到它；不设则相关能力整体降级为人工路径'
-                        : isChatKind(managing.kind)
-                          ? '设为默认后，未指定端点的模型问答回落到它'
-                          : '调用解析链在「未指定端点」的知识库上回落到它'
-                    }
-                  >
-                    <Button disabled={managing.isDefault} onClick={() => onSetDefault(managing)}>
-                      设为平台默认
-                    </Button>
-                  </Tooltip>
+                  {!isLegacyEmbeddingKind(managing.kind) && (
+                    <>
+                      <Button
+                        icon={<EditOutlined />}
+                        onClick={() => {
+                          setEditing(managing)
+                          setManageResult(null)
+                          setEditOpen(true)
+                        }}
+                      >
+                        编辑
+                      </Button>
+                      <Tooltip
+                        title={
+                          isDecisionKind(managing.kind)
+                            ? '设为默认后，未指定端点的决策类能力（如提案分诊）回落到它；不设则相关能力整体降级为人工路径'
+                            : '设为默认后，未指定端点的模型问答回落到它'
+                        }
+                      >
+                        <Button disabled={managing.isDefault} onClick={() => onSetDefault(managing)}>
+                          设为平台默认
+                        </Button>
+                      </Tooltip>
+                    </>
+                  )}
                   <Button onClick={() => onToggle(managing)}>
                     {managing.status === 'active' ? '停用' : '启用'}
                   </Button>
                   <Popconfirm
                     title="删除该端点？"
                     description={
-                      isVectorKind(managing.kind)
-                        ? '被知识库引用时会被拒绝并列出引用方；索引维度不会被回写，引用它的库需重建索引。'
-                        : isDecisionKind(managing.kind)
-                          ? '被决策类能力引用时会被拒绝并列出引用方；删掉后相关能力降级为人工路径。'
-                          : '被模型问答等资源引用时会被拒绝并列出引用方。'
+                      isDecisionKind(managing.kind)
+                        ? '被决策类能力引用时会被拒绝并列出引用方；删掉后相关能力降级为人工路径。'
+                        : '被模型问答等资源引用时会被拒绝并列出引用方。'
                     }
                     okText="删除"
                     okButtonProps={{ danger: true }}

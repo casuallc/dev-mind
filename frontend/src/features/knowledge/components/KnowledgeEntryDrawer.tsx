@@ -143,7 +143,7 @@ export default function KnowledgeEntryDrawer({
     Modal.confirm({
       centered: true,
       title: `重建「${entry?.name ?? '该文档'}」的索引？`,
-      content: '将重新分块并向量化（异步排队）；重建期间该文档可能暂时检索不到。',
+      content: '将重新分块并重建索引（异步排队）；重建期间该文档可能暂时检索不到。',
       okText: '重建',
       cancelText: '取消',
       onOk: async () => {

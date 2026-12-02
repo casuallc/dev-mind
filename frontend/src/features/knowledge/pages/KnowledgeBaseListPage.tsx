@@ -46,22 +46,10 @@ function IndexHealth({
       {s.pending > 0 && <Tag color="gold">待索引 {s.pending}</Tag>}
       {s.failed > 0 && (
         <Link to={`${detailLink}&indexStatus=failed`}>
-          <Tooltip title="解析或向量化失败，进库详情筛选失败条目逐条重试">
+          <Tooltip title="解析或索引写入失败，进库详情筛选失败条目逐条重试">
             <Tag color="red">失败 {s.failed}</Tag>
           </Tooltip>
         </Link>
-      )}
-      {s.mismatched > 0 && (
-        <Link to={detailLink}>
-          <Tooltip title="这些文档的索引与当前向量端点不一致，检索命中不到；进库详情一键重建">
-            <Tag color="orange">需重建 {s.mismatched}</Tag>
-          </Tooltip>
-        </Link>
-      )}
-      {s.disabled > 0 && (
-        <Tooltip title="未配置向量端点：索引停用、检索走关键词降级。到「模型接入」配置端点">
-          <Tag>未配置向量端点 {s.disabled}</Tag>
-        </Tooltip>
       )}
       {base.entryCount === 0 && canUpload && (
         <Typography.Link style={{ fontSize: 12 }} onClick={onUpload}>

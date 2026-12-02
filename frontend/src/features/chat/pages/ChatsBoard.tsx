@@ -611,12 +611,8 @@ export default function ChatsBoard() {
                   style={{ marginBottom: 8 }}
                   type="warning"
                   showIcon
-                  message={`知识检索通道降级：${degradedReason}`}
-                  description={
-                    degradedReason === 'DIMENSION_MISMATCH'
-                      ? '向量维度与当前端点不一致，本轮及后续检索走 BM25 关键词召回；到「后台 → 知识库」重建索引后可恢复向量召回。'
-                      : '当前没有可用的向量端点，检索走 BM25 关键词召回；语义相近但字面不同的文档可能漏召。'
-                  }
+                  message="知识索引为空"
+                  description="检索索引尚未建立或正在重建，本轮未检索到内容；到「后台 → 知识库」检查索引健康度。"
                 />
               )}
               <ChatPanel

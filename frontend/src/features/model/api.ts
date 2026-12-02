@@ -27,7 +27,7 @@ export function setDefaultEndpoint(id: number): Promise<ModelEndpoint> {
   return api.put<ModelEndpoint>(`/model-endpoints/${id}/default`)
 }
 
-/** 已存端点连接测试：实调一次，回写 last_test_* 并把实测维度落库 */
+/** 已存端点连接测试：实调一次，回写 last_test_* */
 export function testModelEndpoint(id: number): Promise<EndpointTestResult> {
   return api.post<EndpointTestResult>(`/model-endpoints/${id}/test`)
 }

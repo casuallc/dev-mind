@@ -261,7 +261,7 @@ export default function App() {
           <Route path="/admin/servers" element={<Navigate to="/admin/projects?tab=templates" replace />} />
           {/* CAP-18/19 平台集成（GitLab / Jira） */}
           <Route path="/admin/integrations" element={<IntegrationsPage />} />
-          {/* CAP-48 模型接入（Embedding 端点：平台默认 + 库级覆盖） */}
+          {/* CAP-48 模型接入（CHAT 对话 / DECISION 决策端点；EMBEDDING 自 CAP-116 下线） */}
           <Route path="/admin/models" element={<ModelEndpointsPage />} />
           {/* 智能决策（laya 专属：CAP-55 决策记录 / CAP-56 决策实验室 / CAP-57 分类服务）：
               三个菜单页；决策记录↔在线试分类、服务实例↔安装包 在页内 Card 头部 Segmented 互跳（LayaViewSwitch） */}

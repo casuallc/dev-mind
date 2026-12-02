@@ -78,18 +78,16 @@ export const pageBaseEntries = (
   )
 }
 
-/** CAP-48 FR-08 全库重建索引；onlyMismatched=true 只重建血缘失配的条目（换端点后的定向修复） */
-export const reindexBase = (id: number, onlyMismatched = false) =>
-  api.post<ReindexResult>(
-    `/knowledge/bases/${id}/reindex?onlyMismatched=${onlyMismatched ? 'true' : 'false'}`,
-  )
+/** 全库重建索引（CAP-116 起去向量化，不再有「只重建失配」定向修复） */
+export const reindexBase = (id: number) =>
+  api.post<ReindexResult>(`/knowledge/bases/${id}/reindex`)
 
 export const searchChunks = (kbIds: number[], query: string, topK?: number) =>
   api.post<KnowledgeSearchResult>('/knowledge/search', { kbIds, query, topK })
 
 // ---------------- CAP-84 全局检索 / 本地上传 / 索引治理 ----------------
 
-/** 全局混合检索（BM25 + 向量 RRF，文档级聚合 + 高亮片段） */
+/** 全局检索（CAP-116 起单路 Lucene BM25，文档级聚合 + 高亮片段） */
 export const searchV2 = (input: KnowledgeSearchV2Request) =>
   api.post<KnowledgeSearchV2Result>('/knowledge/search/v2', input)
 

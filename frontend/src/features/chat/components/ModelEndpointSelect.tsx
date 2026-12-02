@@ -1,5 +1,5 @@
 // CAP-49：对话端点选择器（模型执行体专用）。
-// 只列 kind=CHAT 且 active 的端点——向量端点拿去打 /chat/completions 是必坏的组合，
+// 只列 kind=CHAT 且 active 的端点——其他类型拿去打 /chat/completions 是必坏的组合，
 // 后端也会 400，所以压根不给选。预选平台默认（同类型唯一），状态里带出来。
 import { Select, Tag } from 'antd'
 import type { ModelEndpoint } from '../../model/types'

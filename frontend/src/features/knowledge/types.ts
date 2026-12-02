@@ -6,10 +6,6 @@ export interface KnowledgeBase {
   id: number
   name: string
   description: string | null
-  /** CAP-48 库级向量端点覆盖；null = 跟随平台默认端点 */
-  modelEndpointId: number | null
-  /** 实际生效的端点名（含回落平台默认的结果）；null = 无可用端点（索引停用、检索降级） */
-  modelEndpointName: string | null
   status: BaseStatus
   entryCount: number
   chunkCount: number
@@ -18,13 +14,11 @@ export interface KnowledgeBase {
   updatedAt: string
 }
 
-/** CAP-48 FR-06 索引健康度：mismatched = 已索引但血缘维度/端点与当前端点对不上（需重建） */
+/** 索引健康度：条目索引状态分布（CAP-116 起去向量化，pending 含存量 disabled 待重排条目） */
 export interface IndexStats {
   ready: number
   pending: number
   failed: number
-  disabled: number
-  mismatched: number
 }
 
 /** 全库/失配重建索引结果 */
@@ -35,13 +29,11 @@ export interface ReindexResult {
 export interface KnowledgeBaseInput {
   name: string
   description?: string
-  /** 库级端点覆盖；传 0 或 null = 清除覆盖、跟随平台默认 */
-  modelEndpointId?: number | null
   status?: BaseStatus
 }
 
-/** 向量索引状态：pending 待索引 | ready 已索引 | failed 失败 | disabled（embedding 未配置，检索降级关键词） */
-export type IndexStatus = 'pending' | 'ready' | 'failed' | 'disabled'
+/** 索引状态：pending 待索引 | ready 已索引 | failed 失败（CAP-116 起不再依赖向量端点，无 disabled） */
+export type IndexStatus = 'pending' | 'ready' | 'failed'
 
 // ---------------- CAP-84 知识管理 v2 ----------------
 
@@ -115,8 +107,7 @@ export interface KnowledgeSearchV2Hit {
 export interface KnowledgeSearchV2Result {
   hits: KnowledgeSearchV2Hit[]
   total: number
-  vector: boolean
-  /** NONE | NO_EMBEDDING | DIMENSION_MISMATCH | INDEX_EMPTY */
+  /** NONE | INDEX_EMPTY（索引为空/重建中） */
   degradedReason: string
 }
 
@@ -168,13 +159,11 @@ export interface AdminIndexStats {
   indexedDocs: number
   indexSizeBytes: number
   schemaVersion: string | null
-  vectorDimensions: number[]
 }
 
 export interface IndexHealth {
   dbEntries: number
   indexedDocs: number
-  vectorDimensions: number[]
 }
 
 export interface AdminRebuildSubmit {
@@ -523,12 +512,10 @@ export interface RetrievedChunk {
   score: number
 }
 
-/** 检索降级原因（CAP-48 FR-06）：NONE 正常 | NO_EMBEDDING 无可用端点走关键词 | DIMENSION_MISMATCH 维度失配需重建索引 */
-export type DegradedReason = 'NONE' | 'NO_EMBEDDING' | 'DIMENSION_MISMATCH'
+/** 检索降级原因（CAP-116 起收敛两态）：NONE 正常 | INDEX_EMPTY 索引为空/重建中 */
+export type DegradedReason = 'NONE' | 'INDEX_EMPTY'
 
 export interface KnowledgeSearchResult {
-  /** false = 无可用 embedding 端点，本次走关键词 LIKE 降级 */
-  vector: boolean
   chunks: RetrievedChunk[]
   degradedReason: DegradedReason
 }

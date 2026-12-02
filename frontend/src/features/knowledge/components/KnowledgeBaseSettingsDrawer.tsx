@@ -1,12 +1,9 @@
-// CAP-86 v3 库设置抽屉：名称 / 描述 / 向量端点 / 状态 + 危险区删除。
+// CAP-86 v3 库设置抽屉：名称 / 描述 / 状态 + 危险区删除（CAP-116 起去向量化，无向量端点配置）。
 // 设置已从库详情页移出，统一从库列表「设置」打开；保存与删除均居中 Modal.confirm。
-import { useEffect, useMemo, useState } from 'react'
-import { Link } from 'react-router-dom'
-import { Button, Divider, Drawer, Form, Input, message, Modal, Select, Space, Tag, Tooltip, Typography } from 'antd'
+import { useEffect, useState } from 'react'
+import { Button, Divider, Drawer, Form, Input, message, Modal, Select, Space, Typography } from 'antd'
 import { DeleteOutlined } from '@ant-design/icons'
 import { deleteBase, updateBase } from '../api'
-import { listModelEndpoints } from '../../model/api'
-import type { ModelEndpoint } from '../../model/types'
 import type { KnowledgeBase, KnowledgeBaseInput } from '../types'
 import { showError } from '../../../shared/utils/showError'
 import { DRAWER_DEFAULT } from '../../../shared/utils/overlay'
@@ -27,7 +24,6 @@ export default function KnowledgeBaseSettingsDrawer({
 }) {
   const [form] = Form.useForm<KnowledgeBaseInput>()
   const [current, setCurrent] = useState<KnowledgeBase | null>(base)
-  const [endpoints, setEndpoints] = useState<ModelEndpoint[]>([])
   const [saving, setSaving] = useState(false)
   const [deleting, setDeleting] = useState(false)
   const { canAction } = usePermissions()
@@ -42,27 +38,10 @@ export default function KnowledgeBaseSettingsDrawer({
       form.setFieldsValue({
         name: base.name,
         description: base.description ?? undefined,
-        modelEndpointId: base.modelEndpointId ?? undefined,
         status: base.status,
       })
     }
   }, [open, base, form])
-
-  useEffect(() => {
-    if (!open) return
-    listModelEndpoints()
-      .then(setEndpoints)
-      .catch(() => undefined)
-  }, [open])
-
-  const embeddingEndpoints = useMemo(
-    () => endpoints.filter((e) => e.kind === 'EMBEDDING'),
-    [endpoints],
-  )
-  const resolvedEndpoint =
-    embeddingEndpoints.find((e) => e.id === current?.modelEndpointId) ??
-    embeddingEndpoints.find((e) => e.isDefault && e.status === 'active') ??
-    null
 
   const onSave = async () => {
     if (!current) return
@@ -73,7 +52,7 @@ export default function KnowledgeBaseSettingsDrawer({
       title: `保存知识库「${current.name}」的设置？`,
       content: archiving
         ? '状态将改为「归档停用」：该库会退出检索，已入库文档保留。'
-        : '保存后立即生效；向量端点变更后可能需要重建索引。',
+        : '保存后立即生效。',
       okText: '保存',
       cancelText: '取消',
       onOk: async () => {
@@ -148,37 +127,6 @@ export default function KnowledgeBaseSettingsDrawer({
               </Form.Item>
               <Form.Item name="description" label="描述">
                 <Input.TextArea rows={2} placeholder="库的用途、覆盖范围（可选）" />
-              </Form.Item>
-              <Form.Item
-                name="modelEndpointId"
-                label="向量端点"
-                extra="留空 = 跟随平台默认端点；指定后本库索引与检索按该端点走（不同模型/维度不能混用同一份索引）"
-              >
-                <Select
-                  allowClear
-                  placeholder="跟随平台默认端点"
-                  options={embeddingEndpoints.map((e) => ({
-                    value: e.id,
-                    label: `${e.name}（${e.model ?? e.provider}${e.dimensions ? ` · ${e.dimensions} 维` : ' · 未探测维度'}${e.status === 'disabled' ? ' · 已停用' : ''}）`,
-                  }))}
-                />
-              </Form.Item>
-              <Form.Item label="当前生效">
-                <Space>
-                  {current.modelEndpointName ? (
-                    <Tag color="blue">{current.modelEndpointName}</Tag>
-                  ) : (
-                    <Tooltip title="无可用向量端点：索引停用、检索走关键词降级">
-                      <Tag color="orange">未配置向量端点</Tag>
-                    </Tooltip>
-                  )}
-                  <Typography.Text type="secondary">
-                    {resolvedEndpoint?.dimensions
-                      ? `维度 ${resolvedEndpoint.dimensions}`
-                      : '维度未探测（可在「模型接入」对该端点做一次连接测试）'}
-                  </Typography.Text>
-                  <Link to="/admin/models">模型接入</Link>
-                </Space>
               </Form.Item>
               <Form.Item name="status" label="状态">
                 <Select
