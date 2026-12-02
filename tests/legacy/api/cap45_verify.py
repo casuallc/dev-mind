@@ -1,13 +1,12 @@
 # -*- coding: utf-8 -*-
-"""CAP-45 飞书文档对接 E2E（feishu-mock + mock embedding，无需外部服务）。
+"""CAP-45 飞书文档对接 E2E（feishu-mock；CAP-116 起检索为单路 BM25，无需模型端点）。
 
 运行前提：
-1. app 已起且配了 devmind.knowledge.embedding.provider=mock
-   （建议独立实例：--server.port=18090 --spring.datasource.url=jdbc:h2:file:<tmp路径> --devmind.knowledge.embedding.provider=mock）。
+1. app 已起（建议独立实例：--server.port=18090 --spring.datasource.url=jdbc:h2:file:<tmp路径>）。
 2. 本机有 node（tests/fixtures/feishu-mock.js 由脚本自起，端口 FEISHU_MOCK_PORT，默认 18191）。
 
 覆盖：FEISHU 集成创建+连接测试、知识集成清单、docx/wiki/doc 三形态导入（created）、
-重复导入 unchanged、失败 URL 隔离、条目 source/externalId/path 落库、索引 ready + 向量检索命中、
+重复导入 unchanged、失败 URL 隔离、条目 source/externalId/path 落库、索引 ready + BM25 检索命中、
 内容变更重同步 updated、同内容重同步 unchanged、飞书侧失败重同步 failed 保留旧内容。
 """
 import json
@@ -153,7 +152,7 @@ try:
           f"{e1_ready}")
     st, s = call("POST", "/knowledge/search", {"kbIds": [kb_id], "query": "前端构建产物目录", "topK": 5})
     hits = (s or {}).get("chunks") or []
-    check("飞书条目可被向量检索命中",
+    check("飞书条目可被 BM25 检索命中",
           st == 200 and any(h.get("entryName") == "E2E 飞书前端规范" for h in hits),
           f"{[h.get('entryName') for h in hits]}")
 

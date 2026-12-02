@@ -1,11 +1,10 @@
 # -*- coding: utf-8 -*-
-"""CAP-44 知识库容器化与向量检索 E2E（mock embedding，无需外部服务）。
+"""CAP-44 知识库容器化与检索 E2E（CAP-116 起单路 Lucene BM25，无需任何外部服务/模型端点）。
 
-运行前提：app 已起且配了 devmind.knowledge.embedding.provider=mock
-（建议独立实例：--server.port=18090 --spring.datasource.url=jdbc:h2:file:<tmp路径> --devmind.knowledge.embedding.provider=mock）。
+运行前提：app 已起（建议独立实例：--server.port=18090 --spring.datasource.url=jdbc:h2:file:<tmp路径>）。
 
 覆盖：库 CRUD/级联删除、legacy scope 建条目兜底解析经验库、条目索引状态机
-（pending→ready）、向量检索命中与排序、内容更新自动重索引、手动 reindex。
+（pending→ready）、BM25 检索命中与排序、内容更新自动重索引、手动 reindex。
 """
 import json
 import os
@@ -99,15 +98,15 @@ check("RAG 库建条目", st == 200 and e1.get("kbId") == kb_id, f"{st} {e1}")
 e1_id = e1.get("id") if e1 else None
 
 e1_ready = wait_index_ready(e1_id)
-check("条目索引状态 ready（mock embedding）",
+check("条目索引状态 ready（BM25 索引）",
       e1_ready is not None and e1_ready.get("indexStatus") == "ready",
       f"{e1_ready}")
 st, kb_after = call("GET", f"/knowledge/bases/{kb_id}")
 check("库分块数 > 0", st == 200 and kb_after.get("chunkCount", 0) > 0, f"{st} {kb_after}")
 
-# ---------- 4. 向量检索命中与排序 ----------
+# ---------- 4. BM25 检索命中与排序 ----------
 st, s1 = call("POST", "/knowledge/search", {"kbIds": [kb_id], "query": "前端构建产物目录", "topK": 5})
-check("检索走向量通道", st == 200 and s1.get("vector") is True, f"{st} {s1}")
+check("检索无降级（degradedReason=NONE）", st == 200 and s1.get("degradedReason") == "NONE", f"{st} {s1}")
 hits = (s1 or {}).get("chunks") or []
 check("检索命中条目", len(hits) > 0 and hits[0].get("entryName") == "前端构建规范", f"{hits[:1]}")
 check("命中带相关度分", len(hits) > 0 and hits[0].get("score", 0) > 0, f"{hits[:1]}")

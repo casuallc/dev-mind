@@ -17,7 +17,7 @@
   A 自动分诊——新提案入库后异步出徽标（层级/置信度/重复/质量分 + 模型与 routing.reason）；
   B 发出去的题面与 state——三题类型（choice/noul/score）、题里回引 state 键、不放"提案人自称去向"、
     超长正文按 1500 字截断、召回 query 用标题（LIKE 兜底才有命中）；
-  C 重复判定两段式——无 embedding 时走关键词召回，把撞上的条目带进徽标；
+  C 重复判定两段式——关键词召回（CAP-116 去向量化后唯一路径），把撞上的条目带进徽标；
   D 手动重新分诊——换 mock 答案后徽标跟着变（证明它真来自模型，不是硬编码）；
   E 降级链（FR-06）——端点删掉后：状态端点报不可用（按钮置灰）、提案照建不报错、
     分诊落 triage_degraded=true 且无徽标、知识库其余接口零影响；
@@ -269,11 +269,11 @@ try:
           ((p_long or {}).get("triage") or {}).get("degraded") is False, f"{p_long}")
 
     # ---------- C. 重复判定两段式（关键词召回） ----------
-    print("\n[C] 重复判定两段式：先召回相似条目（无 embedding 走关键词），再交给模型判")
+    print("\n[C] 重复判定两段式：先关键词召回相似条目（CAP-116 后唯一路径），再交给模型判")
     similar = dup.get("similar") or []
     check("召回把撞上的条目带进徽标（LIKE 兜底命中）",
           any(s.get("entryName") == "构建排错心得" for s in similar), f"{similar}")
-    check("召回依据带降级说明（没配 embedding → 结论仅供参考）",
+    check("召回依据带降级说明（关键词召回 → 结论仅供参考）",
           "关键词" in (dup.get("note") or ""), f"{dup.get('note')}")
     check("召回 query 是标题而非全文（否则 LIKE 恒零命中）",
           PROPOSAL_TITLE in (predict_calls()[0]["state"]["similar_entries"] or ""), "")

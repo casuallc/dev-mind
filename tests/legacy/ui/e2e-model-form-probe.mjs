@@ -295,8 +295,8 @@ async function main() {
     await evaluate(ws, INJECT)
     await waitFor(() => evaluate(ws, `window.__t.ready()`), '抽屉表单就绪', 10000)
 
-    // ── 3. 选「通用模型」（默认是 Embedding，真机反馈的场景就是对话模型）──
-    let kind = 'EMBEDDING'
+    // ── 3. 选「通用模型」（CAP-116 起 EMBEDDING 下线，新建默认已是 CHAT，这里只是兜底确认）──
+    let kind = 'CHAT'
     const openedSel = await evaluate(ws, `window.__t.openSelect('类型')`)
     if (openedSel.ok) {
       await sleep(350)
@@ -308,7 +308,7 @@ async function main() {
     } else {
       log(`    （${openedSel.why}，按 ${kind} 分支断言）`)
     }
-    const expectPath = kind === 'CHAT' ? '/v1/chat/completions' : '/v1/embeddings'
+    const expectPath = '/v1/chat/completions' // CAP-116 起新建只有 CHAT/DECISION，探针恒走 chat 路径
     log(`[3] 类型 = ${kind}，预期探针打到 ${expectPath}`)
 
     // ── 4. 填表：凭据是这次回归的主角 ───────────────────────────
@@ -335,7 +335,7 @@ async function main() {
     check('提示条显示连接成功', alert.type === 'success' && alert.text.includes('连接成功'), `提示条：${alert.type} ${alert.text}`)
 
     // ── 6. 断言二：同样是「表单里填了才生效」的超时，也必须带上 ──
-    // 假端点改成拖 5 秒：表单填 2 秒 → 必须在 2 秒（embedding 还会重试一次）内失败；
+    // 假端点改成拖 5 秒：表单填 2 秒 → 必须在 2 秒（探针可能重试一次）内失败；
     // 若超时被丢掉（退回默认 30 秒），5 秒的响应会成功——那就是没带上。
     mock.delayMs = 5000
     const t = await evaluate(ws, `window.__t.set('超时（秒）', '2')`)

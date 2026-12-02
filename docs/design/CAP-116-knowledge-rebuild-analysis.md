@@ -4,6 +4,9 @@
 > 下称「方案文档」）＋ 当前实现（devmind-knowledge，CAP-04/44/45/84/85/86/92/94 演进结果）
 > 性质：CAP-116 的现状盘点与方案分析附件（调研视角，记录取舍依据）；正式能力需求与决策
 > 以 [CAP-116](../capabilities/CAP-116-knowledge-rebuild.md) 为准。
+> 进展：**M1 去向量瘦身已交付（2026-12-02）**——本文 §1「向量链路现状」清单中的代码均已
+> 删除或停写（embedding 整包、Lucene `vec_*` 与 RRF、维度血缘、EMBEDDING 端点、embedding-mock），
+> 检索收敛为单路 BM25，Lucene schema 已升 v4。清单保留作拆除范围的核对留痕。
 
 ---
 

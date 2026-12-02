@@ -48,7 +48,7 @@ const OUT = join(TMP, 'cap55-ui')
 const DOWNLOADS = join(OUT, 'downloads')
 const PROFILE = join(TMP, 'chrome-cap55-ui')
 
-// 提案标题 / 库条目：条目内容里**必须出现标题原文**——没配 embedding 时召回退化 LIKE 整串匹配，
+// 提案标题 / 库条目：条目内容里**必须出现标题原文**——CAP-116 起召回为关键词 LIKE 整串匹配，
 // 而 query 用的就是标题（KnowledgeTriageService.collectEvidence）。这样"召回比对物"那一段才有东西可看。
 const PROPOSAL_TITLE = 'CAP55-UI 构建失败先看日志末尾'
 const ENTRY_NAME = '构建排错心得'

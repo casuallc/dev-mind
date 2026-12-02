@@ -1,7 +1,7 @@
 {
   "name": "devmind-baseline",
   "topK": 10,
-  "description": "检索评测基线（CAP-85 FR-30）。expectedEntryNames 按部署实际导入的文档标题调整；每次改分块/换 embedding/调阈值后跑同一份对比。",
+  "description": "检索评测基线（CAP-85 FR-30）。expectedEntryNames 按部署实际导入的文档标题调整；每次改分块/索引结构/调阈值后跑同一份对比。",
   "cases": [
     {
       "id": "q01",

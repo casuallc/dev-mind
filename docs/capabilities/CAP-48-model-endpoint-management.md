@@ -1,6 +1,11 @@
 # CAP-48 模型接入管理（向量化 / 通用对话端点）
 
-> 能力 ID：CAP-48 ｜ 分类：底座 ｜ 状态：草案 ｜ 日期：2026-09-20
+> 能力 ID：CAP-48 ｜ 分类：底座 ｜ 状态：草案（**EMBEDDING 侧已被 CAP-116 取代下线**）｜ 日期：2026-09-20
+> **修订（2026-12-02，CAP-116 M1）**：知识库去向量化——`kind=EMBEDDING` 端点整体下线（新建/草稿预检 400、
+> 存量仅保留记录标「已停用」、不可测试/设默认），embedding 客户端、库级端点覆盖、维度血缘与失配防护、
+> `devmind.knowledge.embedding.*` 配置组随之删除，检索改为单路 Lucene BM25。
+> 本文档中 EMBEDDING 相关的 FR 仅作历史留痕；**CHAT/DECISION 端点的登记、连接测试、平台默认仍然有效**。
+> 现行行为以 [CAP-116](CAP-116-knowledge-rebuild.md) 与重写后的 `tests/legacy/api/cap48_verify.py` 为准。
 > 缘起：CAP-44 FR-05 把 embedding 做成 `application-local.yml` 里的 `devmind.knowledge.embedding.*`，
 > 并明确把「embedding 模型管理 UI」列为非目标。落地后实测发现这层配置已成为多个缺陷的**共同瓶颈**，
 > 本能力把「模型接入」提升为一等平台资源，并把 CAP-44 的索引/检索改为按端点解析 + 索引血缘落库。
@@ -279,7 +284,10 @@ kind=RERANK 仍 400。绑定守卫（FR-11）落在 knowledge 侧，不新增 HT
 | HTTP 协议版本 | 未提（JDK 默认，先发 h2c 升级提议） | `OpenAiCompatHttp` 钉死 `HTTP_1_1`，chat/embedding 共用 | **vLLM 0.28 的 uvicorn 见到 `Upgrade: h2c` 会把 POST body 丢掉**，回 400「body Field required, input None」（2026-09-20 真机逐字节对照实锤：同一请求去掉升级头即 200）。这些端点本来就是 HTTP/1.1 服务，升级永远协商不上。回归断言：请求不得带 `Upgrade` 头 |
 
 **验收证据**：`tests/legacy/api/cap48_verify.py` **79 项全绿**（含 `tests/fixtures/embedding-mock.py` 假 embedding 端
-与 `tests/fixtures/chat-mock.py` 假对话端；FR-11 段（23 项）插在 F 与 G 之间，因为 G 会停用向量默认端点），
+与 `tests/fixtures/chat-mock.py` 假对话端；FR-11 段（23 项）插在 F 与 G 之间，因为 G 会停用向量默认端点）。
+**CAP-116 M1（2026-12-02）后**：embedding-mock 已删除、cap48_verify.py 按去向量化重写（EMBEDDING 下线 400 +
+CHAT 端点全链 + 知识库纯 BM25），上述 79 项数字仅作历史留痕。
+原始验收留痕：
 `tests/legacy/ui/e2e-model-form-probe.mjs` **5 项全绿**（表单内「测试连接」真的把 apiKey 与超时发出去；修前同一脚本 4 项红）；
 单测 `devmind-model` 53 项、
 `devmind-knowledge` 解析链守卫、`devmind-common` 对话客户端全绿；

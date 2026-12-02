@@ -1,10 +1,10 @@
 # -*- coding: utf-8 -*-
-"""CAP-46 知识库 AI 会话 E2E（fake runner + mock embedding，无需外部服务）。
+"""CAP-46 知识库 AI 会话 E2E（fake runner；CAP-116 起检索为单路 BM25，无需模型端点）。
 
 运行前提：
 1. 依赖已构建：`mvn -q install -DskipTests`（需要 devmind-agent-runner.jar）。
-2. app 独立实例已起（18090 + 独立 H2 + mock embedding），例如：
-     mvn -pl devmind-app spring-boot:run -Dspring-boot.run.arguments="--server.port=18090 --spring.datasource.url=jdbc:h2:file:./tmp/cap46-db/devmind --devmind.knowledge.embedding.provider=mock"
+2. app 独立实例已起（18090 + 独立 H2），例如：
+     mvn -pl devmind-app spring-boot:run -Dspring-boot.run.arguments="--server.port=18090 --spring.datasource.url=jdbc:h2:file:./tmp/cap46-db/devmind"
 3. 本机有 node（fake 执行器内置 fake-agent.js）。runner 由本脚本自起（executor=fake，连 18090）。
 
 覆盖：建 RAG 库+条目等索引 ready → 绑库起问答（ChatView 回传 knowledgeBaseId、库不存在 400）

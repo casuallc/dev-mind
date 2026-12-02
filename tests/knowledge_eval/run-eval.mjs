@@ -8,7 +8,7 @@
 //   DEVMIND_BASE=http://localhost:18090
 //   DEVMIND_USER=admin  DEVMIND_PASS=admin123
 //
-// 改动索引/embedding/阈值前后各跑一次、保存两份 JSON，即可做指标差异对比。
+// 改动索引结构/分块/阈值前后各跑一次、保存两份 JSON，即可做指标差异对比。
 
 const args = process.argv.slice(2)
 const opt = (name, fallback) => {

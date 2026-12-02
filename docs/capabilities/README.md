@@ -21,7 +21,7 @@
 | [CAP-01](CAP-01-auth.md) | 用户认证与权限 | 管理 | 已实现 | 登录鉴权与角色，所有操作的 actor 基础 |
 | [CAP-02](CAP-02-project-management.md) | 项目管理 | 管理 | 已实现 | 注册项目与服务器，其余能力的挂载点 |
 | [CAP-03](CAP-03-document-management.md) | 文档管理 | 管理 | 已实现 | 版本化文档库（DB），需求/方案/报告跟需求走 |
-| [CAP-04](CAP-04-knowledge-base.md) | 知识库管理 | 管理 | 已实现（经 CAP-44 容器化/RAG 化、CAP-84 升级混合检索、CAP-92 收敛为检索注入） | 经验分层（global/projects/inbox）+ 捕获；消费统一为检索命中注入 |
+| [CAP-04](CAP-04-knowledge-base.md) | 知识库管理 | 管理 | 已实现（经 CAP-44 容器化/RAG 化、CAP-92 收敛为检索注入、CAP-116 去向量化收敛纯 BM25） | 经验分层（global/projects/inbox）+ 捕获；消费统一为检索命中注入 |
 | [CAP-05](CAP-05-agent-session.md) | Agent 会话管理 | 底座 | 已实现（经 CAP-31/34/42/50/51/53/54 多轮演进） | 起/管/收 headless agent 会话，worktree 隔离，看板 |
 | [CAP-06](CAP-06-notification.md) | 通知中心 | 底座 | 已实现 | 事件分级路由，多通道推送，远程快捷动作 |
 | [CAP-07](CAP-07-server-adapter.md) | 服务器适配器 | 底座 | 已废弃 → CAP-36（模块已删除） | 原 SSH/HTTP 插件化服务器控制，远程执行统一切 runner exec 帧 |
@@ -61,11 +61,11 @@
 | [CAP-41](CAP-41-worklog-workspace.md) | 工作日志空间 | 组装层 | 已实现（存储随 CAP-89 回 DB；远程备份退役） | WORKLOG 特殊项目 + 按用户持久工作区，报告走真实会话写文件 |
 | [CAP-42](CAP-42-per-user-workspace.md) | 每用户固定工作区与手动收口 | 底座 | 已实现（粒度经 CAP-51 重构） | runner 工作区固定 {项目}/{用户}，页面手动收口合并+push+删 worktree |
 | [CAP-43](CAP-43-agent-node-proxy.md) | Agent 节点外网代理 | 底座 | 已实现 | 节点级 HTTP 代理按功能勾选 scope，随帧下发 runner 进程级注入 |
-| [CAP-44](CAP-44-knowledge-base-rag.md) | 知识库容器化与向量检索 | 管理 | 已实现（检索链路经 CAP-84 升级为 Lucene 混合检索；CAP-92 下线 FULL 注入） | 知识库一等容器（scope 分层），条目分块向量化，检索 SPI |
+| [CAP-44](CAP-44-knowledge-base-rag.md) | 知识库容器化与向量检索 | 管理 | 已实现（向量链路经 CAP-116 下线，检索收敛为单路 Lucene BM25；CAP-92 下线 FULL 注入） | 知识库一等容器（scope 分层），条目分块索引，检索 SPI |
 | [CAP-45](CAP-45-feishu-knowledge-import.md) | 飞书文档对接 | 管理 | 已实现（CAP-85 补增量同步） | wiki/docx 拉取转 markdown 导入知识库，变更检测+手动重同步 |
 | [CAP-46](CAP-46-kb-chat.md) | 知识库 AI 会话 | 会话 | 已实现（CAP-84 扩多库/引用快照；检索口径经 CAP-92 统一） | 通用问答绑定知识库，每轮检索包注入，无命中降级 |
 | [CAP-47](CAP-47-requirement-push-to-jira.md) | 自建需求手动推送到 Jira | 底座 | 已实现 | LOCAL 需求手动推送建 Jira issue，createmeta 动态渲染必填字段 |
-| [CAP-48](CAP-48-model-endpoint-management.md) | 模型接入管理 | 底座 | 已实现 | 模型端点一等资源（密文凭据+连接测试+平台默认+库级覆盖+索引血缘） |
+| [CAP-48](CAP-48-model-endpoint-management.md) | 模型接入管理 | 底座 | 已实现（EMBEDDING 侧经 CAP-116 下线，CHAT/DECISION 端点仍有效） | 模型端点一等资源（密文凭据+连接测试+平台默认） |
 | [CAP-49](CAP-49-chat-model-executor.md) | 问答模型执行体 | 底座 | 已实现 | 问答 MODEL 执行体：服务端直连 CHAT 端点流式 SSE，零节点依赖 |
 | [CAP-50](CAP-50-session-streaming.md) | CLI 会话流式输出 | 底座 | 已实现 | stream_event 增量解析+节流保序聚合，前端零改动 |
 | [CAP-51](CAP-51-requirement-scoped-workspace.md) | 需求粒度工作区与并行开发 | 底座 | 已实现（cwd 口径经 CAP-53 修订） | 一需求一工作树一分支，跨需求零冲突并行，需求级收口 |
@@ -112,7 +112,7 @@
 | [CAP-92](CAP-92-knowledge-injection-retrieval.md) | 知识注入收敛为检索 | 管理/底座 | 已实现（M1+M2+M3，2026-10-26） | 下线 FULL 全量注入与注入预览；场景改绑知识库，装配时按任务检索命中片段 |
 | [CAP-93](CAP-93-worklog-okr-suggest.md) | 工作日志 OKR AI 生成 | 组装层 | 已实现 | 会话链路生成年度/季度 OKR 草稿（worklog_okr_drafts），人工勾选编辑后采纳批量建目标 |
 | [CAP-94](CAP-94-knowledge-project-decoupling.md) | 知识库去项目化 | 管理/底座 | 已实现（2026-10-27；权限边界后续由 CAP-95 演进） | 废除 scope/project 归属，库完全独立；检索/注入/工具/沉淀一律显式绑定 kbIds |
-| [CAP-95](CAP-95-trusted-knowledge-solutions.md) | 可信知识问答与完整解决方案 | 管理/底座/会话 | 部分交付（M1-A 用户/库/文档授权基础；M1 未完整验收） | 默认私有与检索授权基础已落地；来源/出口/流式撤权、版本适用性和完整方案闭环继续实施 |
+| CAP-95 | 可信知识问答与完整解决方案 | 管理/底座/会话 | **文档文件不在仓库中**（全分支历史均无），其声称的交付内容在代码中无痕迹；规划范围（版本适用性、授权）已由 CAP-116 吸收 | 索引条目仅为留痕，勿再引用 |
 | [CAP-96](CAP-96-assistant-task-runtime.md) | 目标驱动的持续助手任务内核 | 底座/会话 | 定稿未实施 | 持久目标、动态推进、作业唤醒与重启对账，首个场景为受控构建失败修复 |
 | [CAP-97](CAP-97-assistant-controlled-execution.md) | 助手任务授权、可靠动作与证据验收 | 底座/治理 | 定稿未实施 | 有限可撤销授权、工具适配与受理幂等、证据绑定和目标验收；CAP-96 首批前置 |
 | [CAP-98](CAP-98-standing-missions-upstream-watch.md) | 长期委托与主动跟踪 | 组装层/流程层 | 定稿未实施 | 周期委托、观察台账和安静提醒，上游只读跟踪试点，漏洞闭环消费 CAP-66 |
@@ -133,7 +133,7 @@
 | [CAP-113](CAP-113-repo-commit-file-diff.md) | 代码库提交文件 Diff 与原文查看 | 管理 | 已实现（2026-11-23） | 提交详情点击变更文件看逐行 diff（着色+行号+增删统计）与提交时完整原文（落地 CAP-111 O1） |
 | [CAP-114](CAP-114-workspace-scheduled-cleanup.md) | 会话工作区定时清理 | 会话 | 已实现（2026-11-23） | 平台级定时清理超龄终态会话工作区（复用 workspace_release 丢弃式释放链路），策略在设置页「工作区清理」tab 可视化配置 + 立即执行 + 结果通知 |
 | [CAP-115](CAP-115-worktree-terminal.md) | Worktree 终端 | 会话 | 设计定稿（2026-11-23） | 基于 bash 直接操作 git worktree 的轻量改动入口：terminal_workspaces 独立登记载体 + terminal_ws_prepare 物化帧（协议 v26）+ 写锁/占用预检，bash 终端通道（写 Profile/危险命令二次确认/文件最小读写）+ worktree 列表页与终端面板，收口复用抽取的 finalize 内核（文本短码确认）+ 定期提醒与清理纳入 |
-| [CAP-116](CAP-116-knowledge-rebuild.md) | 知识库重构：去向量化 + AI 自主知识工具层 + 统一访问网关 + 适用性模型 | 管理/底座/会话 | 定稿未实施 | 向量链路整体下线收敛纯 BM25；统一知识访问网关收敛散点过滤；工具层扩展读目录/章节/全文/版本/批量分析/草稿；实体/版本/适用条件一等模型与三级共享授权（吸收 CAP-95 规划范围） |
+| [CAP-116](CAP-116-knowledge-rebuild.md) | 知识库重构：去向量化 + AI 自主知识工具层 + 统一访问网关 + 适用性模型 | 管理/底座/会话 | M1 去向量瘦身已交付（2026-12-02）；M2~M5 未实施 | 向量链路整体下线收敛纯 BM25；统一知识访问网关收敛散点过滤；工具层扩展读目录/章节/全文/版本/批量分析/草稿；实体/版本/适用条件一等模型与三级共享授权（吸收 CAP-95 规划范围） |
 
 ## 持续助手实施主线（规划，均未实施）
 

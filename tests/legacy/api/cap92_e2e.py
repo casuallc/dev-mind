@@ -1,10 +1,10 @@
 # -*- coding: utf-8 -*-
-"""CAP-92 场景绑定知识库 + 装配时检索 E2E（mock embedding，无需外部服务）。
+"""CAP-92 场景绑定知识库 + 装配时检索 E2E（CAP-116 起检索为单路 BM25，无需模型端点）。
 
 运行前提：
 1. 依赖已构建：`mvn -q install -DskipTests`。
-2. app 独立实例已起（18090 + 独立 H2 + mock embedding），例如：
-     mvn -pl devmind-app spring-boot:run -Dspring-boot.run.arguments="--server.port=18090 --spring.datasource.url=jdbc:h2:file:./tmp/cap92-db/devmind --devmind.knowledge.embedding.provider=mock"
+2. app 独立实例已起（18090 + 独立 H2），例如：
+     mvn -pl devmind-app spring-boot:run -Dspring-boot.run.arguments="--server.port=18090 --spring.datasource.url=jdbc:h2:file:./tmp/cap92-db/devmind"
 
 覆盖：
  1. 知识库 API 不再暴露注入方式（injectMode 字段下线）

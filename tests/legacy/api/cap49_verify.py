@@ -1,15 +1,14 @@
 # -*- coding: utf-8 -*-
-"""CAP-49 问答模型执行体 E2E（chat-mock 流式 SSE + mock embedding，**全程无 runner 节点**）。
+"""CAP-49 问答模型执行体 E2E（chat-mock 流式 SSE，**全程无 runner 节点**；
+CAP-116 起知识检索为单路 BM25，绑库用例不再需要任何向量端点）。
 
 运行前提：
 1. 依赖已构建：`mvn -q install -DskipTests`。
-2. app 独立实例已起（独立 H2 空库 + mock embedding：迁移会种下平台默认向量端点，绑库用例靠它）：
+2. app 独立实例已起（独立 H2 空库）：
      mvn -pl devmind-app spring-boot:run -Dspring-boot.run.arguments="--server.port=18090 \
        --spring.profiles.active=e2e \
-       --spring.datasource.url=jdbc:h2:file:./tmp/cap49-e2e/devmind;AUTO_SERVER=TRUE \
-       --devmind.knowledge.embedding.provider=mock --devmind.knowledge.embedding.dimensions=64"
+       --spring.datasource.url=jdbc:h2:file:./tmp/cap49-e2e/devmind;AUTO_SERVER=TRUE"
    `--spring.profiles.active=e2e` 必须带：默认 local profile 指向共享 MySQL。
-   也不要拿 cap48 跑过的库来跑本脚本——cap48 会删掉迁移种子的向量端点，绑库索引会 disabled。
 3. 本机有 node（WS 侧断言交给 tests/legacy/ws/cap49-ws-test.mjs，与 cap23 同姿势）。
 4. **不需要 runner jar**：本脚本一个节点都不注册——"无节点也能问答"本身就是被测行为。
 
@@ -336,7 +335,7 @@ try:
             ready = e
             break
         time.sleep(1)
-    check("条目索引 ready（实例需带 --devmind.knowledge.embedding.provider=mock）",
+    check("条目索引 ready（CAP-116 起纯 BM25，无需模型端点）",
           (ready or {}).get("indexStatus") == "ready", f"{ready}")
     if (ready or {}).get("indexStatus") != "ready":
         sys.exit(1)

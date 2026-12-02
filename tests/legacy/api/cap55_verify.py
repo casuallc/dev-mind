@@ -207,7 +207,7 @@ try:
     check("mock 决策端点测试成功且自报", (t5 or {}).get("ok") is True
           and "假决策" in ((t5 or {}).get("message") or ""), f"{t5}")
     check("mock 分支零网络请求", len(sidecar("/__state")["requests"]) == before, f"{st}")
-    check("mock 沿用 checkpoint 别名而非 mock-embedding",
+    check("mock 沿用 checkpoint 别名",
           (t5 or {}).get("model") == "multilingual", f"{t5}")
 
     # ---------- F. kind-provider 配对校验 ----------
@@ -230,7 +230,7 @@ try:
           f"{st} {r}")
 
     # ---------- G. 平台默认（同类型唯一） ----------
-    print("\n[G] 平台默认决策端点：同类型唯一，不劫持向量/对话默认")
+    print("\n[G] 平台默认决策端点：同类型唯一，不劫持对话默认")
     st, d1 = call("PUT", f"/model-endpoints/{E1}/default")
     check("设为平台默认决策端点", st == 200 and (d1 or {}).get("isDefault") is True, f"{st} {d1}")
     st, d2 = call("PUT", f"/model-endpoints/{E3}/default")

@@ -5,8 +5,8 @@
 CAP-49 增补流式：请求体 stream=true 时按 SSE 分段下发（text/event-stream + chunked）。
 控制面 /__* 供 E2E 改回复文本、注入故障、改分片、回看收到的请求。
 
-**刻意不实现 /v1/embeddings**：对话端点被误当成向量端点（探针没按 kind 分派）时会拿到 404，
-测试当场就红，而不是悄悄拿对话模型的名字去要向量。
+**刻意不实现 /v1/embeddings**（CAP-116 起向量端点已整体下线）：若探针没按 kind 分派、
+把对话端点误打到 embedding 路径，会拿到 404，测试当场就红。
 
 用法：python tests/fixtures/chat-mock.py [port]（默认 18194）
 
