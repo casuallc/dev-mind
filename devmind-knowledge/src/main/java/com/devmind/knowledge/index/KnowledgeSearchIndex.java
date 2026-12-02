@@ -2,16 +2,15 @@ package com.devmind.knowledge.index;
 
 import java.time.Instant;
 import java.util.List;
-import java.util.Set;
 
 /**
- * CAP-84 FR-09 检索索引 SPI：默认 Lucene 实现；未来可加 pgvector/独立检索服务实现，
- * 消费方只依赖本接口。
+ * CAP-84 FR-09 检索索引 SPI：默认 Lucene 实现；未来可加独立检索服务实现，
+ * 消费方只依赖本接口。CAP-116 起收敛为纯 BM25（向量通道随 schema v4 删除）。
  */
 public interface KnowledgeSearchIndex {
 
-    /** 覆盖写入一个条目的全部分块（先删旧文档再写新）。vectors 可为 null 或含 null 元素。 */
-    void upsert(EntryMeta entry, List<Chunk> chunks, List<float[]> vectors);
+    /** 覆盖写入一个条目的全部分块（先删旧文档再写新）。 */
+    void upsert(EntryMeta entry, List<Chunk> chunks);
 
     void deleteEntry(long entryId);
 
@@ -22,19 +21,14 @@ public interface KnowledgeSearchIndex {
 
     List<RankedHit> searchText(Filter filter, String query, int topK);
 
-    List<RankedHit> searchVector(Filter filter, float[] queryVector, int topK);
-
-    /** 索引中实际存在的向量维度（Lucene 字段 vec_<dim>）。 */
-    Set<Integer> vectorDimensions();
-
     long numDocs();
 
-    /** 索引体积与 schema（运维统计用）；默认实现只给文档数与维度，老实现无需改动。 */
+    /** 索引体积与 schema（运维统计用）；默认实现只给文档数，老实现无需改动。 */
     default IndexStats stats() {
-        return new IndexStats(numDocs(), -1L, null, vectorDimensions());
+        return new IndexStats(numDocs(), -1L, null);
     }
 
-    record IndexStats(long docs, long sizeBytes, String schemaVersion, Set<Integer> vectorDimensions) {
+    record IndexStats(long docs, long sizeBytes, String schemaVersion) {
     }
 
     record EntryMeta(long entryId, long kbId, String docType, String status,

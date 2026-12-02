@@ -117,15 +117,10 @@ public class KnowledgeController {
         return service.pageByBase(id, keyword, docType, source, indexStatus, status, page, size);
     }
 
-    /**
-     * CAP-48 FR-08 重建索引（换端点/换模型后的修复入口）。
-     *
-     * @param onlyMismatched true = 只重建血缘失配的条目（维度/端点对不上的那些）
-     */
+    /** CAP-48 FR-08 重建索引：全库条目重跑摄入管线（异步任务）。 */
     @PostMapping("/bases/{id}/reindex")
-    public ReindexResult reindexBase(@PathVariable Long id,
-                                     @RequestParam(defaultValue = "false") boolean onlyMismatched) {
-        return service.reindexBase(id, onlyMismatched);
+    public ReindexResult reindexBase(@PathVariable Long id) {
+        return service.reindexBase(id);
     }
 
     // ---------------- 条目 ----------------
@@ -262,7 +257,7 @@ public class KnowledgeController {
         return service.submitRebuildAll();
     }
 
-    /** CAP-84 M2：索引统计（文档/分块数、体积、schema 版本、维度分布）。 */
+    /** CAP-84 M2：索引统计（文档/分块数、体积、schema 版本）。 */
     @GetMapping("/admin/index/stats")
     public KnowledgeIndexService.AdminIndexStats adminIndexStats() {
         return indexService.adminStats();
@@ -275,10 +270,10 @@ public class KnowledgeController {
             @RequestBody KnowledgeSearchResponse.KnowledgeSearchRequest req) {
         KnowledgeRetriever.Detailed result =
                 retriever.retrieveDetailed(req.kbIds(), req.query(), req.topK() == null ? 0 : req.topK());
-        return new KnowledgeSearchResponse(result.vector(), result.chunks(), result.degradedReason());
+        return new KnowledgeSearchResponse(result.chunks(), result.degradedReason());
     }
 
-    /** CAP-84 FR-13 全局混合检索：BM25 + 向量 RRF、文档级聚合、高亮片段。 */
+    /** CAP-84 FR-13 全局检索：单路 BM25（CAP-116 去向量化）、文档级聚合、高亮片段。 */
     @PostMapping("/search/v2")
     public KnowledgeSearchV2Response searchV2(@RequestBody KnowledgeSearchV2Request req) {
         return searchService.searchDocuments(req);

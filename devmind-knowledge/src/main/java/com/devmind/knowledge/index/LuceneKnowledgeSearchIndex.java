@@ -9,25 +9,20 @@ import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.time.Instant;
 import java.util.ArrayList;
-import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
-import java.util.Set;
 import org.apache.lucene.analysis.Analyzer;
 import org.apache.lucene.analysis.cjk.CJKAnalyzer;
 import org.apache.lucene.document.Document;
 import org.apache.lucene.document.Field;
-import org.apache.lucene.document.KnnFloatVectorField;
 import org.apache.lucene.document.LongPoint;
 import org.apache.lucene.document.StoredField;
 import org.apache.lucene.document.StringField;
 import org.apache.lucene.document.TextField;
 import org.apache.lucene.index.DirectoryReader;
-import org.apache.lucene.index.FieldInfo;
 import org.apache.lucene.index.IndexWriter;
 import org.apache.lucene.index.IndexWriterConfig;
-import org.apache.lucene.index.LeafReaderContext;
 import org.apache.lucene.index.StoredFields;
 import org.apache.lucene.index.Term;
 import org.apache.lucene.queryparser.classic.MultiFieldQueryParser;
@@ -36,8 +31,6 @@ import org.apache.lucene.queryparser.classic.QueryParser;
 import org.apache.lucene.search.BooleanClause;
 import org.apache.lucene.search.BooleanQuery;
 import org.apache.lucene.search.IndexSearcher;
-import org.apache.lucene.search.KnnFloatVectorQuery;
-import org.apache.lucene.search.MatchAllDocsQuery;
 import org.apache.lucene.search.Query;
 import org.apache.lucene.search.ScoreDoc;
 import org.apache.lucene.search.SearcherFactory;
@@ -45,7 +38,6 @@ import org.apache.lucene.search.SearcherManager;
 import org.apache.lucene.search.TermInSetQuery;
 import org.apache.lucene.search.TermQuery;
 import org.apache.lucene.search.TopDocs;
-import org.apache.lucene.index.VectorSimilarityFunction;
 import org.apache.lucene.store.Directory;
 import org.apache.lucene.store.MMapDirectory;
 import org.apache.lucene.util.BytesRef;
@@ -54,16 +46,17 @@ import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Component;
 
 /**
- * CAP-84 FR-09 嵌入式 Lucene 索引：BM25 文本 + HNSW 向量同索引，单写者 + SearcherManager
- * 近实时刷新。索引是派生数据：损坏/版本不匹配时可直接清空，由 DB 重建任务恢复。
+ * CAP-84 FR-09 嵌入式 Lucene 索引：单写者 + SearcherManager 近实时刷新。
+ * 索引是派生数据：损坏/版本不匹配时可直接清空，由 DB 重建任务恢复。
  *
- * <p>向量字段按维度命名（vec_768/vec_1024），同一索引容纳多端点；查询只打当前维度字段。</p>
+ * <p>CAP-116 起去向量化：检索收敛为纯 BM25，vec_* 向量字段随 schema v4 一并删除，
+ * 存量 v3 索引启动时自动清空重建。</p>
  */
 @Component
 public class LuceneKnowledgeSearchIndex implements KnowledgeSearchIndex {
 
     private static final Logger log = LoggerFactory.getLogger(LuceneKnowledgeSearchIndex.class);
-    static final String SCHEMA_VERSION = "3"; // CAP-94：去掉 projectId 字段（知识库去项目化）
+    static final String SCHEMA_VERSION = "4"; // CAP-116：去向量化（删除 vec_* 字段，收敛纯 BM25）
     private static final String F_ENTRY_KEY = "entryKey";
     private static final String F_ENTRY_ID = "entryId";
     private static final String F_CHUNK_ID = "chunkId";
@@ -80,7 +73,6 @@ public class LuceneKnowledgeSearchIndex implements KnowledgeSearchIndex {
 
     private final KnowledgeProperties props;
     private final Object mutex = new Object();
-    private final Set<Integer> vectorDims = new HashSet<>();
 
     private Path indexPath;
     private Directory directory;
@@ -108,7 +100,7 @@ public class LuceneKnowledgeSearchIndex implements KnowledgeSearchIndex {
                 throw new IllegalStateException("无法初始化知识库 Lucene 索引: " + path, ex);
             }
         }
-        log.info("知识库 Lucene 索引已就绪: path={} docs={} dims={}", path, numDocs(), vectorDims);
+        log.info("知识库 Lucene 索引已就绪: path={} docs={}", path, numDocs());
     }
 
     private void open(Path path) throws IOException {
@@ -134,7 +126,6 @@ public class LuceneKnowledgeSearchIndex implements KnowledgeSearchIndex {
         writer.setLiveCommitData(Map.of("schemaVersion", SCHEMA_VERSION).entrySet());
         writer.commit();
         searcherManager = new SearcherManager(writer, new SearcherFactory());
-        refreshVectorDims();
     }
 
     @PreDestroy
@@ -184,7 +175,7 @@ public class LuceneKnowledgeSearchIndex implements KnowledgeSearchIndex {
     }
 
     @Override
-    public void upsert(EntryMeta entry, List<Chunk> chunks, List<float[]> vectors) {
+    public void upsert(EntryMeta entry, List<Chunk> chunks) {
         synchronized (mutex) {
             try {
                 writer.deleteDocuments(new Term(F_ENTRY_KEY, Long.toString(entry.entryId())));
@@ -196,9 +187,7 @@ public class LuceneKnowledgeSearchIndex implements KnowledgeSearchIndex {
                 long validFrom = entry.validFrom() == null ? 0L : entry.validFrom().toEpochMilli();
                 long updatedAt = entry.updatedAt() == null ? 0L : entry.updatedAt().toEpochMilli();
                 List<Document> docs = new ArrayList<>(chunks.size());
-                for (int i = 0; i < chunks.size(); i++) {
-                    Chunk chunk = chunks.get(i);
-                    float[] vector = vectors != null && i < vectors.size() ? vectors.get(i) : null;
+                for (Chunk chunk : chunks) {
                     Document doc = new Document();
                     doc.add(new StringField(F_ENTRY_KEY, Long.toString(entry.entryId()), Field.Store.NO));
                     doc.add(new LongPoint(F_ENTRY_ID, entry.entryId()));
@@ -221,11 +210,6 @@ public class LuceneKnowledgeSearchIndex implements KnowledgeSearchIndex {
                     doc.add(new LongPoint(F_VALID_TO, validTo));
                     doc.add(new LongPoint(F_VALID_FROM, validFrom));
                     doc.add(new LongPoint(F_UPDATED_AT, updatedAt));
-                    if (vector != null && vector.length > 0) {
-                        doc.add(new KnnFloatVectorField(vectorField(vector.length), vector,
-                                VectorSimilarityFunction.COSINE));
-                        vectorDims.add(vector.length);
-                    }
                     docs.add(doc);
                 }
                 writer.addDocuments(docs);
@@ -257,7 +241,6 @@ public class LuceneKnowledgeSearchIndex implements KnowledgeSearchIndex {
                 writer.deleteAll();
                 writer.commit();
                 searcherManager.maybeRefresh();
-                vectorDims.clear();
                 pendingDocs = 0;
             } catch (IOException e) {
                 throw new IllegalStateException("清空知识库索引失败", e);
@@ -317,29 +300,9 @@ public class LuceneKnowledgeSearchIndex implements KnowledgeSearchIndex {
         }
         Query q = new BooleanQuery.Builder()
                 .add(textQuery, BooleanClause.Occur.MUST)
-                .add(filterQuery(filter, false), BooleanClause.Occur.FILTER)
+                .add(filterQuery(filter), BooleanClause.Occur.FILTER)
                 .build();
         return search(q, topK);
-    }
-
-    @Override
-    public List<RankedHit> searchVector(Filter filter, float[] queryVector, int topK) {
-        if (queryVector == null || queryVector.length == 0) {
-            return List.of();
-        }
-        refreshIfPending();
-        String field = vectorField(queryVector.length);
-        if (!vectorDims.contains(queryVector.length)) {
-            return List.of();
-        }
-        try {
-            Query q = new KnnFloatVectorQuery(field, queryVector, Math.max(1, topK),
-                    filterQuery(filter, true));
-            return search(q, topK);
-        } catch (Exception e) {
-            log.warn("知识库向量检索失败（按无命中降级）: dim={} err={}", queryVector.length, e.toString());
-            return List.of();
-        }
     }
 
     private List<RankedHit> search(Query query, int topK) {
@@ -387,11 +350,8 @@ public class LuceneKnowledgeSearchIndex implements KnowledgeSearchIndex {
         }
     }
 
-    private Query filterQuery(Filter filter, boolean withMatchAll) {
+    private Query filterQuery(Filter filter) {
         BooleanQuery.Builder builder = new BooleanQuery.Builder();
-        if (withMatchAll) {
-            builder.add(new MatchAllDocsQuery(), BooleanClause.Occur.MUST);
-        }
         if (filter != null) {
             if (filter.kbIds() != null && !filter.kbIds().isEmpty()) {
                 builder.add(new TermInSetQuery(F_KB_ID, refs(filter.kbIds())), BooleanClause.Occur.FILTER);
@@ -431,40 +391,6 @@ public class LuceneKnowledgeSearchIndex implements KnowledgeSearchIndex {
     private static List<BytesRef> refs(List<Long> ids) {
         return ids.stream().filter(java.util.Objects::nonNull)
                 .map(id -> new BytesRef(Long.toString(id))).toList();
-    }
-
-    private void refreshVectorDims() {
-        IndexSearcher searcher = null;
-        try {
-            searcher = searcherManager.acquire();
-            vectorDims.clear();
-            for (LeafReaderContext ctx : searcher.getIndexReader().leaves()) {
-                for (FieldInfo fi : ctx.reader().getFieldInfos()) {
-                    if (fi.name.startsWith("vec_")) {
-                        try {
-                            vectorDims.add(Integer.parseInt(fi.name.substring(4)));
-                        } catch (NumberFormatException ignored) {
-                            // ignore unknown field
-                        }
-                    }
-                }
-            }
-        } catch (IOException e) {
-            log.warn("读取知识库索引向量维度失败: {}", e.toString());
-        } finally {
-            if (searcher != null) {
-                try {
-                    searcherManager.release(searcher);
-                } catch (IOException ignored) {
-                    // ignore
-                }
-            }
-        }
-    }
-
-    @Override
-    public Set<Integer> vectorDimensions() {
-        return Set.copyOf(vectorDims);
     }
 
     @Override
@@ -509,10 +435,9 @@ public class LuceneKnowledgeSearchIndex implements KnowledgeSearchIndex {
             searcher = searcherManager.acquire();
             String version = searcher.getIndexReader() instanceof DirectoryReader dr
                     ? dr.getIndexCommit().getUserData().get("schemaVersion") : null;
-            return new IndexStats(searcher.getIndexReader().numDocs(), size, version,
-                    Set.copyOf(vectorDims));
+            return new IndexStats(searcher.getIndexReader().numDocs(), size, version);
         } catch (IOException e) {
-            return new IndexStats(0L, size, null, Set.copyOf(vectorDims));
+            return new IndexStats(0L, size, null);
         } finally {
             if (searcher != null) {
                 try {
@@ -522,10 +447,6 @@ public class LuceneKnowledgeSearchIndex implements KnowledgeSearchIndex {
                 }
             }
         }
-    }
-
-    private static String vectorField(int dim) {
-        return "vec_" + dim;
     }
 
     private static String safe(String s) {

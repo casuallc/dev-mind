@@ -609,7 +609,7 @@ public class ChatManagerService {
      *   <li>CAP-84 知识会话：检索 query 追加最近 2 轮用户提问（截断 600 字）；命中编号 [S1]…并带
      *       引用要求；无命中时显式注入「证据不足」指令，避免模型编造。</li>
      * </ul>
-     * 本路径是 REST 线程（非 WS 事件链），同步远程 embedding 调用安全。
+     * 本路径是 REST 线程（非 WS 事件链）；CAP-116 起检索为本地 Lucene BM25，无远程模型调用。
      */
     private PreparedKnowledge prepareKnowledge(ChatSessionEntity ent, KnowledgeBinding binding,
                                                String text, List<SessionEvent> replay) {

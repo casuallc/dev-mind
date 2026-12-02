@@ -2,8 +2,6 @@ package com.devmind.knowledge;
 
 import com.devmind.common.dto.PageView;
 import com.devmind.common.exception.DevMindException;
-import com.devmind.common.model.ModelEndpointProvider;
-import com.devmind.common.model.ModelEndpointView;
 import com.devmind.knowledge.dto.EntryRequest;
 import com.devmind.knowledge.dto.EntrySummaryView;
 import com.devmind.knowledge.dto.EntryView;
@@ -11,8 +9,6 @@ import com.devmind.knowledge.dto.KnowledgeBaseRequest;
 import com.devmind.knowledge.dto.ProposalRequest;
 import com.devmind.knowledge.dto.ProposalView;
 import com.devmind.knowledge.dto.ReindexResult;
-import com.devmind.knowledge.embedding.EmbeddingClient;
-import com.devmind.knowledge.embedding.EmbeddingResolver;
 import com.devmind.knowledge.index.KnowledgeIndexService;
 import com.devmind.knowledge.model.KnowledgeBaseEntity;
 import com.devmind.knowledge.model.KnowledgeEntryEntity;
@@ -29,7 +25,6 @@ import java.util.List;
 import java.util.Optional;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.data.domain.PageImpl;
 import org.springframework.data.domain.Pageable;
@@ -44,13 +39,13 @@ import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /**
  * KnowledgeBaseService 库模型（CAP-44 库容器；CAP-94 去项目化：kbId 必填、采纳显式选库，
- * mock repo 不拉起 Spring）：CAP-48 库级端点绑定 / 失配重建；检索命中计数；提案采纳。
+ * mock repo 不拉起 Spring）：检索命中计数；提案采纳。CAP-116 起去向量化——库级向量端点绑定
+ * 与「只重建失配」路径已删，重建一律全量任务。
  */
 class KnowledgeBaseServiceTest {
 
@@ -60,8 +55,6 @@ class KnowledgeBaseServiceTest {
     private KnowledgeBaseRepository kbRepo;
     private KnowledgeEntryRepository entryRepo;
     private KnowledgeProposalRepository proposalRepo;
-    private EmbeddingResolver resolver;
-    private ObjectProvider<ModelEndpointProvider> endpointProviders;
     private ApplicationEventPublisher eventPublisher;
     private KnowledgeVersionService versionService;
     private KnowledgeIndexService indexService;
@@ -70,7 +63,6 @@ class KnowledgeBaseServiceTest {
     private long entrySeq = 0;
 
     @BeforeEach
-    @SuppressWarnings("unchecked")
     void setUp() {
         kbs.clear();
         entries.clear();
@@ -80,11 +72,6 @@ class KnowledgeBaseServiceTest {
         proposalRepo = mock(KnowledgeProposalRepository.class);
         NotificationPublisher notificationPublisher = mock(NotificationPublisher.class);
         eventPublisher = mock(ApplicationEventPublisher.class);
-        resolver = mock(EmbeddingResolver.class);
-        // 默认无可用端点：库视图端点名 null、失配数 0（CAP-48 前的行为）
-        lenient().when(resolver.resolve(any())).thenReturn(EmbeddingResolver.Resolution.unavailable());
-        endpointProviders = mock(ObjectProvider.class);
-        lenient().when(endpointProviders.getIfAvailable()).thenReturn(null);
         versionService = mock(KnowledgeVersionService.class);
         indexService = mock(KnowledgeIndexService.class);
         taskService = mock(AsyncTaskService.class);
@@ -125,7 +112,7 @@ class KnowledgeBaseServiceTest {
         });
         service = new KnowledgeBaseService(kbRepo, entryRepo, chunkRepo, proposalRepo,
                 mock(com.devmind.knowledge.repo.KnowledgeImportFileRepository.class),
-                notificationPublisher, eventPublisher, resolver, endpointProviders,
+                notificationPublisher, eventPublisher,
                 versionService, indexService, mock(com.devmind.knowledge.retrieve.KnowledgeSearchService.class),
                 taskService);
     }
@@ -193,45 +180,21 @@ class KnowledgeBaseServiceTest {
         assertEquals(1, entries.size());
     }
 
-    // ---------------- CAP-48 库级端点绑定 / 失配重建 ----------------
+    // ---------------- 库 CRUD（CAP-116：端点绑定已删，只剩名称/描述/状态） ----------------
 
     @Test
-    void createBaseBindsKbLevelEndpointOverride() {
-        service.createBase(new KnowledgeBaseRequest("研发库", "d", 11L, null));
-        assertEquals(11L, kbs.get(0).getModelEndpointId(), "显式传端点 → 库级覆盖");
+    void createAndUpdateBase() {
+        service.createBase(new KnowledgeBaseRequest("研发库", "d", null));
+        assertEquals("研发库", kbs.get(0).getName());
 
-        service.createBase(new KnowledgeBaseRequest("归档库", "d", 0L, null));
-        assertNull(kbs.get(1).getModelEndpointId(), "0 = 清除覆盖，回落平台默认端点");
-    }
-
-    @Test
-    void updateBaseWithoutEndpointKeepsExistingOverride() {
-        service.createBase(new KnowledgeBaseRequest("研发库", "d", 11L, null));
         Long id = kbs.get(0).getId();
         when(kbRepo.findById(id)).thenAnswer(inv -> kbs.stream()
                 .filter(k -> k.getId().equals(inv.getArgument(0))).findFirst());
 
-        // 只改描述（modelEndpointId 缺省 null）：其他表单字段的"未传=不改"语义要一致
-        service.updateBase(id, new KnowledgeBaseRequest(null, "新描述", null, null));
+        service.updateBase(id, new KnowledgeBaseRequest(null, "新描述", null));
 
-        assertEquals(11L, kbs.get(0).getModelEndpointId(), "缺省不传端点不得清掉已有覆盖");
+        assertEquals("研发库", kbs.get(0).getName(), "缺省字段不改");
         assertEquals("新描述", kbs.get(0).getDescription());
-    }
-
-    /** FR-11 守卫：端点表里还有对话端点，知识库只能绑向量端点——绑定时就拒绝，别等索引阶段才炸 */
-    @Test
-    void rejectsBindingChatEndpointAsVectorEndpoint() {
-        ModelEndpointProvider provider = mock(ModelEndpointProvider.class);
-        when(endpointProviders.getIfAvailable()).thenReturn(provider);
-        when(provider.activeEndpoint(7L)).thenReturn(java.util.Optional.of(new ModelEndpointView(
-                7L, "CHAT", ModelEndpointView.PROVIDER_OPENAI, "公司通用模型", "https://api.example.com/v1",
-                null, "gpt-4o-mini", null, 30, 32, null, null)));
-
-        DevMindException ex = assertThrows(DevMindException.class, () -> service.createBase(
-                new KnowledgeBaseRequest("研发库", "d", 7L, null)));
-
-        assertTrue(ex.getMessage().contains("EMBEDDING"), ex.getMessage());
-        assertTrue(ex.getMessage().contains("公司通用模型"), "错误消息要点名是哪个端点: " + ex.getMessage());
     }
 
     @Test
@@ -241,10 +204,8 @@ class KnowledgeBaseServiceTest {
         when(entryRepo.countByKbId(kb.getId())).thenReturn(2L);
         KnowledgeEntryEntity ready = addEntry(kb, "已索引", null, "active");
         ready.setIndexStatus(KnowledgeEntryEntity.INDEX_READY);
-        KnowledgeEntryEntity failed = addEntry(kb, "失败条目", null, "active");
-        failed.setIndexStatus(KnowledgeEntryEntity.INDEX_FAILED);
 
-        ReindexResult result = service.reindexBase(kb.getId(), false);
+        ReindexResult result = service.reindexBase(kb.getId());
 
         assertEquals(2, result.queued(), "全量重建返回库内条目数");
         verify(taskService).submit(org.mockito.ArgumentMatchers.eq("knowledge.rebuild"),
@@ -335,36 +296,6 @@ class KnowledgeBaseServiceTest {
         service.deleteProposal(p.getId());
 
         verify(proposalRepo).delete(p);
-    }
-
-    @Test
-    void reindexBaseOnlyMismatchedSkipsWithoutProbedDimensions() {
-        KnowledgeBaseEntity kb = addKb("kb");
-        when(kbRepo.findById(kb.getId())).thenReturn(java.util.Optional.of(kb));
-
-        ReindexResult result = service.reindexBase(kb.getId(), true);
-
-        assertEquals(0, result.queued(), "端点未探测过维度时算不出失配，宁可不重建");
-        verify(entryRepo, never()).findMismatched(anyLong(), anyLong(), anyInt());
-    }
-
-    @Test
-    void reindexBaseOnlyMismatchedUsesResolvedEndpointLineage() {
-        KnowledgeBaseEntity kb = addKb("kb");
-        when(kbRepo.findById(kb.getId())).thenReturn(java.util.Optional.of(kb));
-        when(resolver.resolve(any())).thenReturn(new EmbeddingResolver.Resolution(
-                11L, "bge-m3", 1024, 0.15, 8, mock(EmbeddingClient.class)));
-        KnowledgeEntryEntity stale = addEntry(kb, "旧端点建的", null, "active");
-        stale.setIndexStatus(KnowledgeEntryEntity.INDEX_READY);
-        KnowledgeEntryEntity current = addEntry(kb, "当前端点建的", null, "active");
-        current.setIndexStatus(KnowledgeEntryEntity.INDEX_READY);
-        when(entryRepo.findMismatched(kb.getId(), 11L, 1024)).thenReturn(List.of(stale));
-
-        ReindexResult result = service.reindexBase(kb.getId(), true);
-
-        assertEquals(1, result.queued(), "只重建当前端点+维度对不上的条目");
-        assertEquals(KnowledgeEntryEntity.INDEX_PENDING, stale.getIndexStatus());
-        assertEquals(KnowledgeEntryEntity.INDEX_READY, current.getIndexStatus(), "未失配的条目不动");
     }
 
     @Test

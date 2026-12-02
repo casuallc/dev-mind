@@ -30,7 +30,7 @@ public class KnowledgeRebuildTaskHandler implements AsyncTaskHandler {
 
     @Override
     public String description() {
-        return "知识库重建检索索引（结构化分块 + BM25/向量）";
+        return "知识库重建检索索引（结构化分块 + Lucene BM25）";
     }
 
     @Override

@@ -1,18 +1,10 @@
 package com.devmind.knowledge.index;
 
 import com.devmind.knowledge.config.KnowledgeProperties;
-import com.devmind.knowledge.embedding.EmbeddingClient;
-import com.devmind.knowledge.embedding.EmbeddingConfig;
-import com.devmind.knowledge.embedding.EmbeddingException;
-import com.devmind.knowledge.embedding.EmbeddingResolver;
-import com.devmind.knowledge.embedding.MockEmbeddingClient;
-import com.devmind.knowledge.model.KnowledgeBaseEntity;
 import com.devmind.knowledge.model.KnowledgeChunkEntity;
 import com.devmind.knowledge.model.KnowledgeEntryEntity;
-import com.devmind.knowledge.repo.KnowledgeBaseRepository;
 import com.devmind.knowledge.repo.KnowledgeChunkRepository;
 import com.devmind.knowledge.repo.KnowledgeEntryRepository;
-import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicLong;
@@ -26,7 +18,6 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
-import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
@@ -35,8 +26,8 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /**
- * CAP-84 摄入管线：结构化分块落 DB、向量可选、Lucene upsert 始终发生。
- * 无端点/embedding 失败只降级向量（disabled），文本仍可 BM25 检索。
+ * CAP-84 摄入管线：结构化分块落 DB、Lucene upsert 始终发生。CAP-116 起去向量化——
+ * 无任何 embedding 端点参与（索引不依赖外部模型），分块/写库/Lucene 写失败才标 failed。
  */
 class KnowledgeIndexServiceTest {
 
@@ -50,10 +41,7 @@ class KnowledgeIndexServiceTest {
             """ + "回滚时先摘流量，再切换到上一个稳定版本，确认健康检查通过后再恢复流量。".repeat(4);
 
     private KnowledgeEntryRepository entryRepo;
-    private KnowledgeBaseRepository kbRepo;
     private KnowledgeChunkRepository chunkRepo;
-    private EmbeddingClient embeddingClient;
-    private EmbeddingResolver resolver;
     private KnowledgeSearchIndex searchIndex;
     private KnowledgeIndexService service;
     private KnowledgeEntryEntity entry;
@@ -62,15 +50,12 @@ class KnowledgeIndexServiceTest {
     @BeforeEach
     void setUp() {
         entryRepo = mock(KnowledgeEntryRepository.class);
-        kbRepo = mock(KnowledgeBaseRepository.class);
         chunkRepo = mock(KnowledgeChunkRepository.class);
-        embeddingClient = mock(EmbeddingClient.class);
-        resolver = mock(EmbeddingResolver.class);
         searchIndex = mock(KnowledgeSearchIndex.class);
         KnowledgeProperties props = new KnowledgeProperties();
-        props.getEmbedding().setChunkSize(160);
-        props.getEmbedding().setChunkOverlap(20);
-        service = new KnowledgeIndexService(entryRepo, kbRepo, chunkRepo, resolver,
+        props.getIndex().setChunkSize(160);
+        props.getIndex().setChunkOverlap(20);
+        service = new KnowledgeIndexService(entryRepo, chunkRepo,
                 new KnowledgeIndexWriter(entryRepo, chunkRepo), searchIndex, props);
 
         entry = new KnowledgeEntryEntity();
@@ -88,15 +73,6 @@ class KnowledgeIndexServiceTest {
             list.forEach(c -> c.setId(chunkSeq.incrementAndGet()));
             return list;
         });
-        lenient().when(embeddingClient.available()).thenReturn(true);
-        lenient().when(embeddingClient.embed(anyList())).thenAnswer(inv -> {
-            MockEmbeddingClient mock = new MockEmbeddingClient(16);
-            return mock.embed(inv.getArgument(0));
-        });
-        lenient().when(embeddingClient.model()).thenReturn("mock-embedding");
-        lenient().when(resolver.anyConfigured()).thenReturn(true);
-        lenient().when(resolver.resolve(any())).thenReturn(
-                new EmbeddingResolver.Resolution(11L, "mock-embedding", 16, 0.15, 8, embeddingClient));
     }
 
     @Test
@@ -113,7 +89,7 @@ class KnowledgeIndexServiceTest {
             assertEquals(3L, c.getKbId());
             assertEquals(7L, c.getEntryId());
             assertEquals(i, c.getChunkIndex());
-            assertNull(c.getEmbedding(), "CAP-84 起向量不再写 DB CLOB");
+            assertNull(c.getEmbedding(), "向量列自 CAP-84 起停写、CAP-116 起彻底无写入方");
             assertNotNull(c.getChunkHash());
             assertNotNull(c.getHeadingPath());
             assertEquals(c.getContent().length(), c.getTokenCount());
@@ -121,64 +97,28 @@ class KnowledgeIndexServiceTest {
         assertEquals(KnowledgeEntryEntity.INDEX_READY, entry.getIndexStatus());
         assertNull(entry.getIndexError());
 
-        ArgumentCaptor<List<float[]>> vectors = ArgumentCaptor.forClass(List.class);
-        verify(searchIndex).upsert(any(), anyList(), vectors.capture());
-        assertEquals(chunks.size(), vectors.getValue().size(), "每个块都有对应向量");
-        assertEquals(16, vectors.getValue().get(0).length);
+        ArgumentCaptor<List<KnowledgeSearchIndex.Chunk>> luceneChunks = ArgumentCaptor.forClass(List.class);
+        verify(searchIndex).upsert(any(), luceneChunks.capture());
+        assertEquals(chunks.size(), luceneChunks.getValue().size(), "每个分块都要进 Lucene");
     }
 
     @Test
-    void recordsIndexLineageForMismatchDiagnosis() {
-        service.indexEntry(7L);
-
-        assertEquals(11L, entry.getIndexedEndpointId(), "血缘要记是哪个端点建的索引");
-        assertEquals("mock-embedding", entry.getIndexedModel());
-        assertEquals(16, entry.getIndexedDimensions(), "维度记实测向量长度");
-    }
-
-    @Test
-    void resolvesKbLevelEndpointOverride() {
-        KnowledgeBaseEntity kb = new KnowledgeBaseEntity();
-        kb.setId(3L);
-        kb.setModelEndpointId(11L);
-        when(kbRepo.findById(3L)).thenReturn(Optional.of(kb));
+    void doesNotWriteLegacyLineageColumns() {
+        // CAP-116：indexed_endpoint_id / indexed_model / indexed_dimensions 停写保留
+        entry.setIndexedEndpointId(11L);
+        entry.setIndexedModel("bge-m3");
+        entry.setIndexedDimensions(1024);
 
         service.indexEntry(7L);
 
-        verify(resolver).resolve(11L);
-    }
-
-    @Test
-    void noEndpointStillIndexesBm25() {
-        when(resolver.resolve(any())).thenReturn(EmbeddingResolver.Resolution.unavailable());
-
-        service.indexEntry(7L);
-
-        assertEquals(KnowledgeEntryEntity.INDEX_DISABLED, entry.getIndexStatus(), "向量不可用标 disabled");
-        verify(chunkRepo).deleteByEntryId(7L);
-        ArgumentCaptor<List<float[]>> vectors = ArgumentCaptor.forClass(List.class);
-        verify(searchIndex).upsert(any(), anyList(), vectors.capture());
-        assertTrue(vectors.getValue().isEmpty(), "无端点时 Lucene 只写 BM25 文档");
-        verify(embeddingClient, never()).embed(anyList());
-    }
-
-    @Test
-    void embeddingFailureDegradesToBm25InsteadOfFailing() {
-        when(embeddingClient.embed(anyList()))
-                .thenThrow(new EmbeddingException("embedding 端点返回 500: boom"));
-
-        service.indexEntry(7L);
-
-        assertEquals(KnowledgeEntryEntity.INDEX_DISABLED, entry.getIndexStatus());
-        assertTrue(entry.getIndexError().contains("500"), "降级原因落 index_error");
-        verify(chunkRepo).saveAll(anyList());
-        verify(searchIndex).upsert(any(), anyList(), anyList());
+        assertEquals(11L, entry.getIndexedEndpointId(), "历史血缘值保留不动（防 rollback 丢数据），但不再重写");
+        assertEquals(KnowledgeEntryEntity.INDEX_READY, entry.getIndexStatus());
     }
 
     @Test
     void luceneWriteFailureMarksFailed() {
         org.mockito.Mockito.doThrow(new IllegalStateException("index dir locked"))
-                .when(searchIndex).upsert(any(), anyList(), anyList());
+                .when(searchIndex).upsert(any(), anyList());
 
         service.indexEntry(7L);
 
@@ -195,23 +135,23 @@ class KnowledgeIndexServiceTest {
         assertEquals(KnowledgeEntryEntity.INDEX_READY, entry.getIndexStatus());
         verify(chunkRepo).deleteByEntryId(7L);
         verify(chunkRepo, never()).saveAll(anyList());
-        assertNull(entry.getIndexedDimensions(), "无分块时没有可记的维度");
         ArgumentCaptor<List<KnowledgeSearchIndex.Chunk>> chunks = ArgumentCaptor.forClass(List.class);
-        verify(searchIndex).upsert(any(), chunks.capture(), anyList());
+        verify(searchIndex).upsert(any(), chunks.capture());
         assertTrue(chunks.getValue().isEmpty(), "空正文要删掉旧 Lucene 文档");
     }
 
     @Test
-    void sweepOnlyWhenEndpointAvailable() {
+    void sweepReindexesPendingAndLegacyDisabledEntries() {
         when(entryRepo.findByIndexStatusIn(anyList())).thenReturn(List.of(entry));
 
-        when(resolver.anyConfigured()).thenReturn(false);
         service.sweepPending();
-        verify(entryRepo, never()).findByIndexStatusIn(anyList());
 
-        when(resolver.anyConfigured()).thenReturn(true);
-        service.sweepPending();
-        assertEquals(KnowledgeEntryEntity.INDEX_READY, entry.getIndexStatus(), "清扫应索引 pending 条目");
+        ArgumentCaptor<List<String>> statuses = ArgumentCaptor.forClass(List.class);
+        verify(entryRepo).findByIndexStatusIn(statuses.capture());
+        assertTrue(statuses.getValue().contains(KnowledgeEntryEntity.INDEX_PENDING));
+        assertTrue(statuses.getValue().contains(KnowledgeIndexService.LEGACY_INDEX_DISABLED),
+                "CAP-116 前的历史 disabled 行也要一并清扫重排");
+        assertEquals(KnowledgeEntryEntity.INDEX_READY, entry.getIndexStatus(), "清扫应索引存量条目");
         verify(searchIndex, atLeastOnce()).flush();
     }
 
@@ -233,14 +173,5 @@ class KnowledgeIndexServiceTest {
         verify(searchIndex).flush();
         assertEquals(KnowledgeEntryEntity.INDEX_READY, entry.getIndexStatus());
         assertEquals(KnowledgeEntryEntity.INDEX_READY, second.getIndexStatus());
-    }
-
-    @Test
-    void unavailableClientBean() {
-        EmbeddingClient none = new EmbeddingConfig().embeddingClient(new KnowledgeProperties());
-        org.junit.jupiter.api.Assertions.assertFalse(none.available());
-        assertEquals("", none.model());
-        org.junit.jupiter.api.Assertions.assertThrows(EmbeddingException.class,
-                () -> none.embed(List.of("x")));
     }
 }

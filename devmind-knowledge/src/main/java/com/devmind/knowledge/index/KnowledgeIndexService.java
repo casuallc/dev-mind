@@ -2,12 +2,9 @@ package com.devmind.knowledge.index;
 
 import com.devmind.knowledge.chunk.TextChunker;
 import com.devmind.knowledge.config.KnowledgeProperties;
-import com.devmind.knowledge.embedding.EmbeddingResolver;
 import com.devmind.knowledge.governance.SimHash;
-import com.devmind.knowledge.model.KnowledgeBaseEntity;
 import com.devmind.knowledge.model.KnowledgeChunkEntity;
 import com.devmind.knowledge.model.KnowledgeEntryEntity;
-import com.devmind.knowledge.repo.KnowledgeBaseRepository;
 import com.devmind.knowledge.repo.KnowledgeChunkRepository;
 import com.devmind.knowledge.repo.KnowledgeEntryRepository;
 import com.devmind.task.api.TaskContext;
@@ -21,12 +18,11 @@ import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 
 /**
- * CAP-84 摄入管线：条目 → 结构化分块 → 按库解析端点 embedding（可选）→ 分块落 DB →
- * Lucene BM25 + 向量同索引。
+ * CAP-84 摄入管线：条目 → 结构化分块 → 分块落 DB → Lucene BM25 索引。
  *
- * <p>embedding 不可用或失败只降级向量通道（index_status=disabled），文本仍进 BM25；
- * 只有分块/写库/Lucene 写失败才标 failed。本类<b>不带事务</b>：网络 IO 必须发生在
- * {@link KnowledgeIndexWriter} 的短事务之外。</p>
+ * <p>CAP-116 起去向量化：不再调用任何 embedding 端点，index_status 收敛
+ * pending/ready/failed 三态；只有分块/写库/Lucene 写失败才标 failed。
+ * 本类<b>不带事务</b>：事务边界收在 {@link KnowledgeIndexWriter} 的短事务里。</p>
  */
 @Service
 public class KnowledgeIndexService {
@@ -34,34 +30,25 @@ public class KnowledgeIndexService {
     private static final Logger log = LoggerFactory.getLogger(KnowledgeIndexService.class);
     /** 启动清扫单批上限，防存量大爆炸拖垮启动 */
     static final int SWEEP_LIMIT = 500;
+    /** CAP-116 前的历史状态值（向量通道未配置）：启动清扫一并重排索引，语义已消亡 */
+    static final String LEGACY_INDEX_DISABLED = "disabled";
 
     private final KnowledgeEntryRepository entryRepo;
-    private final KnowledgeBaseRepository kbRepo;
     private final KnowledgeChunkRepository chunkRepo;
-    private final EmbeddingResolver resolver;
     private final KnowledgeIndexWriter writer;
     private final KnowledgeSearchIndex searchIndex;
     private final KnowledgeProperties props;
 
     public KnowledgeIndexService(KnowledgeEntryRepository entryRepo,
-                                 KnowledgeBaseRepository kbRepo,
                                  KnowledgeChunkRepository chunkRepo,
-                                 EmbeddingResolver resolver,
                                  KnowledgeIndexWriter writer,
                                  KnowledgeSearchIndex searchIndex,
                                  KnowledgeProperties props) {
         this.entryRepo = entryRepo;
-        this.kbRepo = kbRepo;
         this.chunkRepo = chunkRepo;
-        this.resolver = resolver;
         this.writer = writer;
         this.searchIndex = searchIndex;
         this.props = props;
-    }
-
-    /** 是否配了可用端点（启动清扫是否值得跑的判据） */
-    public boolean embeddingAvailable() {
-        return resolver.anyConfigured();
     }
 
     public void indexEntry(long entryId) {
@@ -70,43 +57,19 @@ public class KnowledgeIndexService {
             searchIndex.deleteEntry(entryId);
             return;
         }
-        KnowledgeBaseEntity kb = entry.getKbId() == null ? null : kbRepo.findById(entry.getKbId()).orElse(null);
         // CAP-85 FR-29：索引时维护 SimHash（重复检测用；纯元数据，不改变 updatedAt）
         String simHash = SimHash.of(entry.getContentMd());
         if (simHash != null && !simHash.equals(entry.getSimHash())) {
             entry.setSimHash(simHash);
             entry = entryRepo.save(entry);
         }
-        EmbeddingResolver.Resolution resolution = resolver.resolve(kb == null ? null : kb.getModelEndpointId());
-
-        KnowledgeProperties.Embedding cfg = props.getEmbedding();
+        KnowledgeProperties.Index cfg = props.getIndex();
         List<TextChunker.Chunk> pieces = TextChunker.chunkStructured(
                 entry.getContentMd(), cfg.getChunkSize(), cfg.getChunkOverlap());
-        List<float[]> vectors = List.of();
-        String degradedReason = null;
-        if (resolution.available() && !pieces.isEmpty()) {
-            try {
-                String title = entry.getName() == null ? "" : entry.getName();
-                vectors = resolution.client().embed(pieces.stream()
-                        .map(p -> title + "\n" + p.text())
-                        .toList());
-                if (vectors == null || vectors.size() != pieces.size()) {
-                    degradedReason = "向量生成结果数量与分块不一致，已降级文本索引";
-                    vectors = List.of();
-                }
-            } catch (Exception e) {
-                degradedReason = "向量生成失败，已降级文本索引: " + e.getMessage();
-                vectors = List.of();
-                log.warn("知识条目向量生成失败，降级 BM25: entry={} err={}", entryId, e.toString());
-            }
-        }
         try {
-            List<KnowledgeChunkEntity> saved = writer.writeChunks(
-                    entryId, pieces, vectors, resolution, degradedReason);
-            searchIndex.upsert(meta(entry), toChunks(saved), vectors);
-            log.info("知识条目索引完成: entry={} chunks={} vectors={} endpoint={}",
-                    entryId, saved.size(), vectors.isEmpty() ? 0 : vectors.size(),
-                    vectors.isEmpty() ? "-" : resolution.endpointId());
+            List<KnowledgeChunkEntity> saved = writer.writeChunks(entryId, pieces);
+            searchIndex.upsert(meta(entry), toChunks(saved));
+            log.info("知识条目索引完成: entry={} chunks={}", entryId, saved.size());
         } catch (Exception e) {
             writer.markFailed(entryId, String.valueOf(e.getMessage()));
             log.warn("知识条目索引失败: entry={} err={}", entryId, e.toString());
@@ -133,9 +96,7 @@ public class KnowledgeIndexService {
         int failed = 0;
         while (true) {
             if (ctx != null && ctx.isCancelled()) {
-                if (ctx != null) {
-                    ctx.log("重建索引已取消，已完成 " + done + " 条");
-                }
+                ctx.log("重建索引已取消，已完成 " + done + " 条");
                 break;
             }
             List<KnowledgeEntryEntity> batch = kbId == null
@@ -167,13 +128,10 @@ public class KnowledgeIndexService {
         }
     }
 
-    /** 启动清扫：pending + disabled（曾无端点/端点停用的条目在端点补齐后自愈）；failed 留人工重试 */
+    /** 启动清扫：pending + 存量 disabled（CAP-116 去向量化后重排为纯 BM25 索引）；failed 留人工重试 */
     public void sweepPending() {
-        if (!embeddingAvailable()) {
-            return;
-        }
         List<KnowledgeEntryEntity> stale = entryRepo.findByIndexStatusIn(List.of(
-                KnowledgeEntryEntity.INDEX_PENDING, KnowledgeEntryEntity.INDEX_DISABLED));
+                KnowledgeEntryEntity.INDEX_PENDING, LEGACY_INDEX_DISABLED));
         int done = 0;
         for (KnowledgeEntryEntity e : stale) {
             if (done >= SWEEP_LIMIT) {
@@ -193,18 +151,18 @@ public class KnowledgeIndexService {
     public IndexHealth health() {
         long dbEntries = entryRepo.count();
         long indexedDocs = searchIndex.numDocs();
-        return new IndexHealth(dbEntries, indexedDocs, searchIndex.vectorDimensions());
+        return new IndexHealth(dbEntries, indexedDocs);
     }
 
-    /** CAP-84 M2：管理端索引统计（文档/分块、索引体积、schema 版本、维度分布）。 */
+    /** CAP-84 M2：管理端索引统计（文档/分块、索引体积、schema 版本）。 */
     public AdminIndexStats adminStats() {
         KnowledgeSearchIndex.IndexStats stats = searchIndex.stats();
         return new AdminIndexStats(entryRepo.count(), chunkRepo.count(), stats.docs(),
-                stats.sizeBytes(), stats.schemaVersion(), stats.vectorDimensions());
+                stats.sizeBytes(), stats.schemaVersion());
     }
 
     public record AdminIndexStats(long entries, long chunks, long indexedDocs, long indexSizeBytes,
-                                  String schemaVersion, java.util.Set<Integer> vectorDimensions) {
+                                  String schemaVersion) {
     }
 
     private KnowledgeSearchIndex.EntryMeta meta(KnowledgeEntryEntity entry) {
@@ -237,6 +195,6 @@ public class KnowledgeIndexService {
                 .toList();
     }
 
-    public record IndexHealth(long dbEntries, long indexedDocs, java.util.Set<Integer> vectorDimensions) {
+    public record IndexHealth(long dbEntries, long indexedDocs) {
     }
 }

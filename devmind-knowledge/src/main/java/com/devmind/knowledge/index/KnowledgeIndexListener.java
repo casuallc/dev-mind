@@ -16,7 +16,8 @@ import org.springframework.transaction.event.TransactionalEventListener;
 /**
  * CAP-44 FR-04 索引触发器（异步，单线程执行器仿 RequirementFlowService.flowExecutor 先例）。
  * 条目内容变更事件 AFTER_COMMIT 后才投递（防异步线程读不到未提交行——红线场景）；
- * 无事务上下文（fallbackExecution）立即投递。启动后清扫 pending/disabled 存量。
+ * 无事务上下文（fallbackExecution）立即投递。启动后清扫 pending 存量（含 CAP-116
+ * 去向量化前的历史 disabled 行，一并置 pending 重排索引）。
  */
 @Component
 public class KnowledgeIndexListener {
@@ -54,8 +55,7 @@ public class KnowledgeIndexListener {
             try {
                 indexService.sweepPending();
                 KnowledgeIndexService.IndexHealth health = indexService.health();
-                log.info("知识索引健康度: DB 条目 {} / 索引块 {} / 向量维度 {}",
-                        health.dbEntries(), health.indexedDocs(), health.vectorDimensions());
+                log.info("知识索引健康度: DB 条目 {} / 索引块 {}", health.dbEntries(), health.indexedDocs());
                 if (health.dbEntries() > 0 && health.indexedDocs() == 0) {
                     // 索引目录被清空/损坏或 schema 升级后自动重建（FR-09），无需人工点重建
                     String taskId = taskService.submit(KnowledgeRebuildTaskHandler.TASK_TYPE, "{}",

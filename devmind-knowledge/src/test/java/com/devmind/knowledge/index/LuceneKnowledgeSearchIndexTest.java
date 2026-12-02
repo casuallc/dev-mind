@@ -16,12 +16,11 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * 真实 Lucene 索引集成测试（临时目录）：BM25 中文检索、组合过滤、过期/废弃排除、
- * 向量 kNN、覆盖写与删除、重启保留、schema 版本失配自动清空。
+ * 覆盖写与删除、重启保留、schema 版本失配自动清空（CAP-116 起纯 BM25，向量通道已删）。
  */
 class LuceneKnowledgeSearchIndexTest {
 
@@ -49,11 +48,11 @@ class LuceneKnowledgeSearchIndexTest {
     @Test
     void textSearchMatchesChineseContentAndRespectsFilters() {
         index.upsert(meta(1, 1, "MAINT", List.of("ops", "deploy"), "部署手册"),
-                List.of(chunk(101, "部署", "发布前检查环境变量与磁盘余量，然后执行发布脚本。")), null);
+                List.of(chunk(101, "部署", "发布前检查环境变量与磁盘余量，然后执行发布脚本。")));
         index.upsert(meta(2, 1, "TECH", List.of("db"), "数据库备份"),
-                List.of(chunk(102, "备份", "每日凌晨执行 pg_dump 备份，保留七天。")), null);
+                List.of(chunk(102, "备份", "每日凌晨执行 pg_dump 备份，保留七天。")));
         index.upsert(meta(3, 2, "FAQ", List.of("deploy"), "FAQ 回滚"),
-                List.of(chunk(103, "回滚", "回滚失败怎么办？先摘流量再切换版本。")), null);
+                List.of(chunk(103, "回滚", "回滚失败怎么办？先摘流量再切换版本。")));
         index.flush();
 
         assertEquals(1L, only(index.searchText(null, "部署", 10)).entryId(), "CJK 大词匹配标题");
@@ -77,7 +76,7 @@ class LuceneKnowledgeSearchIndexTest {
     @Test
     void pendingWritesAreVisibleWithoutExplicitFlush() {
         index.upsert(meta(1, 1, "TECH", null, "集群部署"),
-                List.of(chunk(101, "节点", "RabbitMQ 集群建议至少三个节点。")), null);
+                List.of(chunk(101, "节点", "RabbitMQ 集群建议至少三个节点。")));
 
         assertEquals(1, index.numDocs(), "少量写入未达 commit 阈值时，读前刷新也应看到新文档");
         assertEquals(1L, only(index.searchText(null, "集群", 10)).entryId());
@@ -89,18 +88,18 @@ class LuceneKnowledgeSearchIndexTest {
     @Test
     void excludesDeprecatedAndExpiredEntries() {
         index.upsert(meta(1, 1, "TECH", null, "回滚方案"),
-                List.of(chunk(101, "回滚", "回滚时先摘流量，再切到上一个稳定版本。")), null);
+                List.of(chunk(101, "回滚", "回滚时先摘流量，再切到上一个稳定版本。")));
         KnowledgeSearchIndex.EntryMeta deprecated = new KnowledgeSearchIndex.EntryMeta(
                 2, 1, "TECH", "deprecated", null, "旧回滚方案", null, null, null, Instant.now());
-        index.upsert(deprecated, List.of(chunk(102, "回滚", "回滚时直接重启。")), null);
+        index.upsert(deprecated, List.of(chunk(102, "回滚", "回滚时直接重启。")));
         KnowledgeSearchIndex.EntryMeta expired = new KnowledgeSearchIndex.EntryMeta(
                 3, 1, "TECH", "active", null, "过期回滚方案", null, null,
                 Instant.now().minusSeconds(3600), Instant.now());
-        index.upsert(expired, List.of(chunk(103, "回滚", "回滚时删库重建。")), null);
+        index.upsert(expired, List.of(chunk(103, "回滚", "回滚时删库重建。")));
         KnowledgeSearchIndex.EntryMeta notYetValid = new KnowledgeSearchIndex.EntryMeta(
                 4, 1, "TECH", "active", null, "未生效回滚方案", null,
                 Instant.now().plusSeconds(3600), null, Instant.now());
-        index.upsert(notYetValid, List.of(chunk(104, "回滚", "回滚时先演练。")), null);
+        index.upsert(notYetValid, List.of(chunk(104, "回滚", "回滚时先演练。")));
         index.flush();
 
         List<KnowledgeSearchIndex.RankedHit> hits = index.searchText(null, "回滚", 10);
@@ -109,39 +108,14 @@ class LuceneKnowledgeSearchIndexTest {
     }
 
     @Test
-    void vectorSearchRanksByCosineSimilarityAndTracksDimensions() {
-        index.upsert(meta(1, 1, "TECH", null, "缓存设计"),
-                List.of(chunk(101, "缓存", "使用本地缓存减少数据库压力。")),
-                List.of(new float[]{1f, 0f, 0f, 0f}));
-        index.upsert(meta(2, 1, "TECH", null, "消息队列"),
-                List.of(chunk(102, "队列", "异步任务通过消息队列削峰。")),
-                List.of(new float[]{0f, 1f, 0f, 0f}));
-        index.flush();
-
-        assertEquals(Set.of(4), index.vectorDimensions());
-
-        List<KnowledgeSearchIndex.RankedHit> hits = index.searchVector(null, new float[]{0.9f, 0.1f, 0f, 0f}, 5);
-        assertEquals(1L, hits.get(0).entryId(), "最相近的向量排第一");
-        assertEquals(101L, hits.get(0).chunkId());
-
-        List<KnowledgeSearchIndex.RankedHit> filtered = index.searchVector(
-                new KnowledgeSearchIndex.Filter(List.of(1L), List.of("TECH"), null),
-                new float[]{0.9f, 0.1f, 0f, 0f}, 5);
-        assertEquals(1L, filtered.get(0).entryId());
-
-        assertTrue(index.searchVector(null, new float[]{1f, 0f, 0f}, 5).isEmpty(),
-                "未建索引的维度直接返回空，避免 Lucene 维度异常");
-    }
-
-    @Test
     void upsertReplacesAllPreviousChunksAndDeleteRemovesEntry() {
         index.upsert(meta(1, 1, "TECH", null, "构建规范"),
-                List.of(chunk(101, "旧一", "旧版本缓存预热说明"), chunk(102, "旧二", "旧版本日志轮转说明")), null);
+                List.of(chunk(101, "旧一", "旧版本缓存预热说明"), chunk(102, "旧二", "旧版本日志轮转说明")));
         index.flush();
         assertEquals(2, index.numDocs());
 
         index.upsert(meta(1, 1, "TECH", null, "构建规范"),
-                List.of(chunk(103, "新一", "新版本队列削峰说明")), null);
+                List.of(chunk(103, "新一", "新版本队列削峰说明")));
         index.flush();
 
         assertEquals(1, index.numDocs(), "同一 entry 重复 upsert 先删旧文档");
@@ -149,15 +123,13 @@ class LuceneKnowledgeSearchIndexTest {
         assertEquals(1L, only(index.searchText(null, "队列削峰", 10)).entryId());
 
         index.deleteEntry(1);
-        index.flush();
         assertEquals(0, index.numDocs());
     }
 
     @Test
-    void reopenKeepsCommittedDocsAndVectorDimensions() {
+    void reopenKeepsCommittedDocs() {
         index.upsert(meta(1, 1, "TECH", null, "部署手册"),
-                List.of(chunk(101, "部署", "发布前检查环境变量。")),
-                List.of(new float[]{1f, 0f, 0f, 0f}));
+                List.of(chunk(101, "部署", "发布前检查环境变量。")));
         index.flush();
         index.close();
 
@@ -165,14 +137,13 @@ class LuceneKnowledgeSearchIndexTest {
         index.init();
 
         assertEquals(1, index.numDocs());
-        assertTrue(index.vectorDimensions().contains(4), "重启后从字段信息恢复向量维度");
         assertEquals(1L, only(index.searchText(null, "部署", 10)).entryId());
     }
 
     @Test
     void reopenClearsIndexWhenSchemaVersionMismatches() throws Exception {
         index.upsert(meta(1, 1, "TECH", null, "部署手册"),
-                List.of(chunk(101, "部署", "发布前检查环境变量。")), null);
+                List.of(chunk(101, "部署", "发布前检查环境变量。")));
         index.flush();
         index.close();
 
@@ -187,7 +158,6 @@ class LuceneKnowledgeSearchIndexTest {
 
         assertEquals(0, index.numDocs(), "schema 版本不匹配时清空旧索引，等待 DB 重建");
         assertTrue(index.searchText(null, "部署", 10).isEmpty());
-        assertFalse(index.vectorDimensions().contains(4));
     }
 
     private static KnowledgeSearchIndex.EntryMeta meta(long entryId, long kbId,

@@ -77,7 +77,7 @@ public class ChatSessionEntity {
     @Column(name = "knowledge_options", length = 16_777_216)
     private String knowledgeOptions;
 
-    /** CAP-84 FR-20：最近一轮向量通道降级原因（NONE/NO_EMBEDDING/DIMENSION_MISMATCH），供会话顶部提示 */
+    /** CAP-84 FR-20：最近一轮知识检索降级原因（CAP-116 起收敛两态：NONE/INDEX_EMPTY），供会话顶部提示 */
     @Column(name = "knowledge_degraded_reason", length = 32)
     private String knowledgeDegradedReason;
 

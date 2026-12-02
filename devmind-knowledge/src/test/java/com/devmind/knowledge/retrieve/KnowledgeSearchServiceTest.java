@@ -4,8 +4,6 @@ import com.devmind.common.knowledge.KnowledgeRetriever.DegradedReason;
 import com.devmind.knowledge.config.KnowledgeProperties;
 import com.devmind.knowledge.dto.KnowledgeSearchV2Request;
 import com.devmind.knowledge.dto.KnowledgeSearchV2Response;
-import com.devmind.knowledge.embedding.EmbeddingClient;
-import com.devmind.knowledge.embedding.EmbeddingResolver;
 import com.devmind.knowledge.index.KnowledgeSearchIndex;
 import com.devmind.knowledge.index.KnowledgeSearchIndex.Filter;
 import com.devmind.knowledge.index.KnowledgeSearchIndex.RankedHit;
@@ -17,9 +15,7 @@ import com.devmind.knowledge.repo.KnowledgeChunkRepository;
 import com.devmind.knowledge.repo.KnowledgeEntryRepository;
 import java.time.Instant;
 import java.util.ArrayList;
-import java.util.HashSet;
 import java.util.List;
-import java.util.Set;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
@@ -36,7 +32,8 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /**
- * CAP-84 混合检索：BM25 单独可用、向量与 BM25 RRF 融合、文档级聚合、高亮片段与降级诊断。
+ * CAP-116 起检索收敛为单路 Lucene BM25（向量通道与 RRF 融合已删）：
+ * 文档级聚合、高亮片段、过滤透传与「索引为空」降级诊断。
  */
 class KnowledgeSearchServiceTest {
 
@@ -44,9 +41,6 @@ class KnowledgeSearchServiceTest {
     private KnowledgeChunkRepository chunkRepo;
     private KnowledgeEntryRepository entryRepo;
     private KnowledgeBaseRepository kbRepo;
-    private EmbeddingResolver resolver;
-    private EmbeddingClient embeddingClient;
-    private KnowledgeProperties props;
     private KnowledgeSearchService service;
 
     private final List<KnowledgeChunkEntity> chunks = new ArrayList<>();
@@ -58,21 +52,15 @@ class KnowledgeSearchServiceTest {
         chunkRepo = mock(KnowledgeChunkRepository.class);
         entryRepo = mock(KnowledgeEntryRepository.class);
         kbRepo = mock(KnowledgeBaseRepository.class);
-        resolver = mock(EmbeddingResolver.class);
-        embeddingClient = mock(EmbeddingClient.class);
-        props = new KnowledgeProperties();
-        service = new KnowledgeSearchService(searchIndex, chunkRepo, entryRepo, kbRepo, resolver, props);
+        KnowledgeProperties props = new KnowledgeProperties();
+        service = new KnowledgeSearchService(searchIndex, chunkRepo, entryRepo, kbRepo, props);
 
         KnowledgeBaseEntity kb = new KnowledgeBaseEntity();
         kb.setId(10L);
         kb.setName("运维库");
         kb.setStatus(KnowledgeBaseEntity.STATUS_ACTIVE);
         lenient().when(kbRepo.findAllById(anyList())).thenReturn(List.of(kb));
-        lenient().when(resolver.anyConfigured()).thenReturn(false);
-        lenient().when(resolver.resolve(any())).thenReturn(EmbeddingResolver.Resolution.unavailable());
-        lenient().when(searchIndex.vectorDimensions()).thenReturn(Set.of());
         lenient().when(searchIndex.searchText(any(), any(), anyInt())).thenReturn(List.of());
-        lenient().when(searchIndex.searchVector(any(), any(), anyInt())).thenReturn(List.of());
         lenient().when(chunkRepo.findAllById(anyList())).thenAnswer(inv -> {
             List<Long> ids = inv.getArgument(0);
             return chunks.stream().filter(c -> ids.contains(c.getId())).toList();
@@ -130,8 +118,7 @@ class KnowledgeSearchServiceTest {
         assertEquals(2, top.chunkCount(), "命中两个块");
         assertTrue(top.snippet().contains("<mark>回滚</mark>"), "片段高亮命中词: " + top.snippet());
         assertTrue(top.score() > result.hits().get(1).score(), "块分累加后排序");
-        assertFalse(result.vector());
-        assertEquals(DegradedReason.NO_EMBEDDING.name(), result.degradedReason());
+        assertEquals(DegradedReason.NONE.name(), result.degradedReason());
     }
 
     @Test
@@ -156,68 +143,22 @@ class KnowledgeSearchServiceTest {
     }
 
     @Test
-    void fusesBm25AndVectorWithRrf() {
-        entry(1, "BM25 命中", "active");
-        entry(2, "向量命中", "active");
-        chunk(101, 1, "回滚手册");
-        chunk(201, 2, "恢复流程");
-        when(searchIndex.searchText(any(), eq("回滚"), anyInt()))
-                .thenReturn(List.of(new RankedHit(101, 1, 10L, 8.0)));
-        when(resolver.anyConfigured()).thenReturn(true);
-        when(resolver.resolve(any())).thenReturn(new EmbeddingResolver.Resolution(
-                11L, "mock-embedding", 16, 0.15, 8, embeddingClient));
-        when(embeddingClient.embed(anyList()))
-                .thenReturn(List.of(new float[16]));
-        when(searchIndex.vectorDimensions()).thenReturn(Set.of(16));
-        when(searchIndex.searchVector(any(), any(), anyInt()))
-                .thenReturn(List.of(new RankedHit(201, 2, 10L, 0.82)));
-
-        KnowledgeSearchService.Fused fused = service.fusedChunks(
-                "回滚", List.of(10L), null, null, 10);
-
-        assertEquals(2, fused.chunks().size(), "两路召回都保留");
-        assertTrue(fused.vector());
-        assertEquals(DegradedReason.NONE, fused.reason());
-        verify(searchIndex).searchVector(any(), any(), anyInt());
-    }
-
-    @Test
-    void reportsDimensionMismatchButStillReturnsBm25Hits() {
+    void emptyIndexWithDbEntriesReportsIndexEmpty() {
+        // DB 有文档但检索索引为空（尚未建立/正在重建）：报 INDEX_EMPTY 提示重建，而非「没有答案」
         entry(1, "发布手册", "active");
         chunk(101, 1, "回滚手册");
-        when(searchIndex.searchText(any(), eq("回滚"), anyInt()))
-                .thenReturn(List.of(new RankedHit(101, 1, 10L, 8.0)));
-        when(resolver.anyConfigured()).thenReturn(true);
-        when(resolver.resolve(any())).thenReturn(new EmbeddingResolver.Resolution(
-                11L, "new-model", 16, 0.15, 8, embeddingClient));
-        when(embeddingClient.embed(anyList())).thenReturn(List.of(new float[16]));
-        when(searchIndex.vectorDimensions()).thenReturn(Set.of(8));
+        when(entryRepo.count()).thenReturn(1L);
 
         KnowledgeSearchService.Fused fused = service.fusedChunks(
                 "回滚", List.of(10L), null, null, 10);
 
-        assertEquals(1, fused.chunks().size(), "BM25 命中不受向量维度影响");
-        assertEquals(DegradedReason.DIMENSION_MISMATCH, fused.reason());
-        assertFalse(fused.vector());
-    }
+        assertTrue(fused.chunks().isEmpty());
+        assertEquals(DegradedReason.INDEX_EMPTY, fused.reason());
 
-    @Test
-    void noIndexedVectorsReportsNoEmbedding() {
-        entry(1, "发布手册", "active");
-        chunk(101, 1, "回滚手册");
-        when(searchIndex.searchText(any(), eq("回滚"), anyInt()))
-                .thenReturn(List.of(new RankedHit(101, 1, 10L, 8.0)));
-        when(resolver.anyConfigured()).thenReturn(true);
-        when(resolver.resolve(any())).thenReturn(new EmbeddingResolver.Resolution(
-                11L, "mock", 16, 0.15, 8, embeddingClient));
-        when(embeddingClient.embed(anyList())).thenReturn(List.of(new float[16]));
-        when(searchIndex.vectorDimensions()).thenReturn(Set.of());
-
-        KnowledgeSearchService.Fused fused = service.fusedChunks(
-                "回滚", List.of(10L), null, null, 10);
-
-        assertEquals(DegradedReason.NO_EMBEDDING, fused.reason());
-        assertFalse(fused.vector());
+        KnowledgeSearchV2Response result = service.searchDocuments(
+                new KnowledgeSearchV2Request(List.of(10L), "回滚", null, null, 10));
+        assertEquals(DegradedReason.INDEX_EMPTY.name(), result.degradedReason());
+        assertTrue(result.hits().isEmpty());
     }
 
     @Test

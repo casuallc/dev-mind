@@ -262,16 +262,6 @@ class ChatManagerServiceTest {
         }
 
         @Override
-        public Optional<ModelEndpointView> resolve(Long kbEndpointId) {
-            return Optional.empty();
-        }
-
-        @Override
-        public Optional<ModelEndpointView> defaultEndpoint() {
-            return Optional.empty();
-        }
-
-        @Override
         public Optional<ModelEndpointView> defaultEndpoint(String kind) {
             ModelEndpointView d = defaultChat;
             return d != null && d.kind().equals(kind) ? Optional.of(d) : Optional.empty();
@@ -873,11 +863,6 @@ class ChatManagerServiceTest {
         volatile List<String> lastTags;
 
         @Override
-        public boolean vectorAvailable() {
-            return true;
-        }
-
-        @Override
         public List<RetrievedChunk> retrieve(List<Long> kbIds, String query, int topK) {
             retrieveCalls.incrementAndGet();
             if (fail) {
@@ -895,7 +880,7 @@ class ChatManagerServiceTest {
             if (fail) {
                 throw new RuntimeException("检索炸了");
             }
-            return new Detailed(hits, reason == DegradedReason.NONE, reason);
+            return new Detailed(hits, reason);
         }
 
         @Override
@@ -931,7 +916,7 @@ class ChatManagerServiceTest {
                         "回滚步骤：先摘流量。", "回滚步骤：先摘流量。", 0.9),
                 new RetrievedChunk(12L, "构建规范", 8L, 102L, "tech/build.md", "构建 > 单测",
                         "构建前必须先跑单测。", "构建前必须先跑单测。", 0.8));
-        retriever.reason = DegradedReason.NO_EMBEDDING;
+        retriever.reason = DegradedReason.INDEX_EMPTY;
         rebuildWith(retriever);
         endpoints.defaultChat = endpoints.add(21L, "CHAT", "本地 vLLM", "qwen2.5", serveSse("答", 0));
 
@@ -947,7 +932,7 @@ class ChatManagerServiceTest {
         assertEquals(7L, ent.getKnowledgeBaseId(), "兼容字段取第一个库");
         assertEquals(List.of("MAINT"), retriever.lastDocTypes, "docTypes 过滤透传检索");
         assertEquals(List.of("部署"), retriever.lastTags, "tags 过滤透传检索");
-        assertEquals("NO_EMBEDDING", ent.getKnowledgeDegradedReason());
+        assertEquals("INDEX_EMPTY", ent.getKnowledgeDegradedReason());
 
         await("首轮完成", () -> hasEvent("assistant", "答"));
         String body = sseRequests.get(0);

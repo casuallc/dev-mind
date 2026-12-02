@@ -19,7 +19,7 @@ import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 
 /**
- * CAP-76 §6.6 / CAP-84 FR-14 知识库工具：Lucene BM25 + 向量 RRF 混合检索。
+ * CAP-76 §6.6 / CAP-84 FR-14 知识库工具：Lucene BM25 检索（CAP-116 起去向量化，单路 BM25）。
  * CAP-94 起检索范围一律显式绑定：kbIds 必填（可选，≤5）；未提供不检索，
  * 返回「请指定知识库」提示 + 当前可用库清单，由模型选库后重试。
  */

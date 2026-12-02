@@ -28,10 +28,9 @@ public final class EntryViews {
 
     public static KnowledgeBaseView base(KnowledgeBaseEntity kb,
                                          long entryCount, long chunkCount,
-                                         String modelEndpointName, KnowledgeBaseView.IndexStats indexStats) {
+                                         KnowledgeBaseView.IndexStats indexStats) {
         return new KnowledgeBaseView(
-                kb.getId(), kb.getName(), kb.getDescription(),
-                kb.getModelEndpointId(), modelEndpointName, kb.getStatus(),
+                kb.getId(), kb.getName(), kb.getDescription(), kb.getStatus(),
                 entryCount, chunkCount, indexStats, kb.getCreatedAt(), kb.getUpdatedAt());
     }
 

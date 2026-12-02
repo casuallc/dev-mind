@@ -49,8 +49,8 @@ public class KnowledgeBaseEntity {
     private String injectMode = "RAG";
 
     /**
-     * CAP-48 FR-04：库级覆盖的 embedding 端点（空 = 平台默认端点）。
-     * 取代 CAP-44 的 embedding_model（那是个从未被任何链路读取的死字段，本列已停写）。
+     * CAP-48 FR-04 库级覆盖的向量端点。<b>CAP-116 停写，仅为兼容存量表结构保留</b>：
+     * 去向量化后知识库不再绑定任何模型端点（历史值保留，防 rollback 丢数据）。
      */
     @Column(name = "model_endpoint_id")
     private Long modelEndpointId;

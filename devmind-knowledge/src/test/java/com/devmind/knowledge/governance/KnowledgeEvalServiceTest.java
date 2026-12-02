@@ -147,7 +147,7 @@ class KnowledgeEvalServiceTest {
     }
 
     private static KnowledgeSearchV2Response response(List<KnowledgeSearchV2Response.Hit> hits) {
-        return new KnowledgeSearchV2Response(hits, hits.size(), false, "NONE");
+        return new KnowledgeSearchV2Response(hits, hits.size(), "NONE");
     }
 
     private static KnowledgeSearchV2Response.Hit hit(String title, String snippet) {

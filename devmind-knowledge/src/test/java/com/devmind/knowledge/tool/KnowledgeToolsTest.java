@@ -102,7 +102,7 @@ class KnowledgeToolsTest {
     @Test
     void boundKbIdsDriveSearch() {
         when(searchService.searchDocuments(any())).thenReturn(new KnowledgeSearchV2Response(
-                List.of(), 0, false, null));
+                List.of(), 0, null));
 
         ToolResult result = call(Map.of("query", "回滚", "kbIds", List.of(1, 1, 2)));
 

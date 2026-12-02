@@ -62,7 +62,7 @@ public record TriageView(
                                   Map<String, Double> probabilities) {
     }
 
-    /** @param score 向量余弦（LIKE 降级时为 0，此时 only 名字有意义） */
+    /** @param score 历史行为向量余弦（CAP-116 去向量化；LIKE 降级时为 0，此时 only 名字有意义） */
     public record SimilarEntry(Long entryId, String entryName, Double score) {
     }
 

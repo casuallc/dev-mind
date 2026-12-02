@@ -4,15 +4,14 @@ import java.time.Instant;
 import java.util.List;
 
 /**
- * CAP-84 FR-13 全局检索响应：BM25 + 向量 RRF 融合后按文档聚合，附高亮片段与原文定位。
+ * CAP-84 FR-13 全局检索响应：BM25 命中按文档聚合，附高亮片段与原文定位。
+ * CAP-116 起去向量化（单路 BM25，无向量通道）。
  *
- * @param vector         本次是否实际走了向量通道
- * @param degradedReason NONE | NO_EMBEDDING | DIMENSION_MISMATCH | INDEX_EMPTY
+ * @param degradedReason NONE | INDEX_EMPTY
  */
 public record KnowledgeSearchV2Response(
         List<Hit> hits,
         int total,
-        boolean vector,
         String degradedReason) {
 
     /**

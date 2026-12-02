@@ -4,7 +4,6 @@ import com.devmind.common.knowledge.KnowledgeRetriever.DegradedReason;
 import com.devmind.common.knowledge.KnowledgeRetriever.Detailed;
 import com.devmind.common.knowledge.KnowledgeRetriever.KbOverview;
 import com.devmind.common.knowledge.KnowledgeRetriever.RetrievedChunk;
-import com.devmind.knowledge.embedding.EmbeddingResolver;
 import com.devmind.knowledge.model.KnowledgeBaseEntity;
 import com.devmind.knowledge.model.KnowledgeEntryEntity;
 import com.devmind.knowledge.repo.KnowledgeBaseRepository;
@@ -22,21 +21,20 @@ import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.eq;
-import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /**
- * CAP-84 检索 SPI：委托混合检索服务，保留块级返回形状；overview 行为不变。
+ * CAP-84 检索 SPI：委托 BM25 检索服务，保留块级返回形状；overview 行为不变。
+ * CAP-116 起单路 Lucene BM25，不依赖任何外部模型端点。
  */
 class KnowledgeRetrieverImplTest {
 
     private KnowledgeSearchService searchService;
     private KnowledgeEntryRepository entryRepo;
     private KnowledgeBaseRepository kbRepo;
-    private EmbeddingResolver resolver;
     private KnowledgeRetrieverImpl retriever;
 
     @BeforeEach
@@ -44,9 +42,7 @@ class KnowledgeRetrieverImplTest {
         searchService = mock(KnowledgeSearchService.class);
         entryRepo = mock(KnowledgeEntryRepository.class);
         kbRepo = mock(KnowledgeBaseRepository.class);
-        resolver = mock(EmbeddingResolver.class);
-        lenient().when(resolver.anyConfigured()).thenReturn(true);
-        retriever = new KnowledgeRetrieverImpl(searchService, entryRepo, kbRepo, resolver);
+        retriever = new KnowledgeRetrieverImpl(searchService, entryRepo, kbRepo);
     }
 
     private KnowledgeSearchService.ChunkHit hit(long entryId, long kbId, String name,
@@ -61,7 +57,7 @@ class KnowledgeRetrieverImplTest {
         when(searchService.fusedChunks("回滚", List.of(10L), null, null, 8))
                 .thenReturn(new KnowledgeSearchService.Fused(
                         List.of(hit(1, 10, "发布手册", "回滚步骤：先摘流量", 0.03)),
-                        true, DegradedReason.NONE));
+                        DegradedReason.NONE));
 
         List<RetrievedChunk> hits = retriever.retrieve(List.of(10L), "回滚", 8);
 
@@ -87,30 +83,13 @@ class KnowledgeRetrieverImplTest {
     }
 
     @Test
-    void bm25OnlySearchStillReturnsHitsWithoutEmbedding() {
-        when(searchService.fusedChunks(any(), anyList(), any(), any(), eq(8)))
-                .thenReturn(new KnowledgeSearchService.Fused(
-                        List.of(hit(1, 10, "发布手册", "回滚步骤", 0.016)),
-                        false, DegradedReason.NO_EMBEDDING));
-        when(resolver.anyConfigured()).thenReturn(false);
-
-        Detailed result = retriever.retrieveDetailed(List.of(10L), "回滚", 8);
-
-        assertEquals(1, result.chunks().size(), "BM25 不依赖向量端点");
-        assertEquals(DegradedReason.NO_EMBEDDING, result.degradedReason());
-        assertTrue(!result.vector());
-    }
-
-    @Test
-    void dimensionMismatchIsExposedForRebuildGuidance() {
+    void indexEmptyReasonPropagatesForRebuildGuidance() {
         when(searchService.fusedChunks(any(), anyList(), any(), any(), anyInt()))
-                .thenReturn(new KnowledgeSearchService.Fused(List.of(), true,
-                        DegradedReason.DIMENSION_MISMATCH));
+                .thenReturn(new KnowledgeSearchService.Fused(List.of(), DegradedReason.INDEX_EMPTY));
 
         Detailed result = retriever.retrieveDetailed(List.of(10L), "回滚", 8);
 
-        assertEquals(DegradedReason.DIMENSION_MISMATCH, result.degradedReason());
-        assertTrue(result.vector(), "仍然走了向量通道");
+        assertEquals(DegradedReason.INDEX_EMPTY, result.degradedReason());
     }
 
     @Test
@@ -118,7 +97,7 @@ class KnowledgeRetrieverImplTest {
         when(searchService.fusedChunks(eq("回滚"), eq(List.of(10L)), eq(List.of("MAINT")),
                 eq(List.of("部署", "运维")), eq(5)))
                 .thenReturn(new KnowledgeSearchService.Fused(
-                        List.of(hit(1, 10, "发布手册", "回滚步骤", 0.03)), false, DegradedReason.NONE));
+                        List.of(hit(1, 10, "发布手册", "回滚步骤", 0.03)), DegradedReason.NONE));
 
         Detailed result = retriever.retrieveDetailed(List.of(10L), "回滚", 5,
                 List.of("MAINT"), List.of("部署", "运维"));

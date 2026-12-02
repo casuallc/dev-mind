@@ -32,7 +32,8 @@ public record TriageSnapshot(
     /**
      * 当时喂给模型的检索依据：重复判定的判据。
      *
-     * @param retrieval      {@code vector}（向量通道）| {@code like}（无 embedding 的关键词降级）| {@code none}
+     * @param retrieval      历史行为 {@code vector}（向量通道，CAP-116 去向量化后不再产生）|
+     *                       {@code like}（关键词降级）| {@code none}
      * @param similarEntries 召回到的相似条目（含分数，抽屉里回答"跟谁撞了"）
      * @param note           召回不可用/失败时的说明（有值时徽标上的重复结论要打问号）
      */

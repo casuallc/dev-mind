@@ -83,7 +83,7 @@ public class KnowledgeContextProvider implements ContextProvider {
         List<RetrievedChunk> hits;
         try {
             KnowledgeRetriever.Detailed detailed = retriever.retrieveDetailed(
-                    kbIds, truncateQuery(query), props.getEmbedding().getTopK());
+                    kbIds, truncateQuery(query), props.getIndex().getTopK());
             hits = detailed.chunks() == null ? List.of() : detailed.chunks();
         } catch (Exception e) {
             log.warn("知识检索失败，按无命中降级: project={} kbs={} err={}",

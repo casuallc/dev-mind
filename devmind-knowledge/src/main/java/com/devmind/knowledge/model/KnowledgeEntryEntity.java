@@ -32,8 +32,6 @@ public class KnowledgeEntryEntity {
     public static final String INDEX_PENDING = "pending";
     public static final String INDEX_READY = "ready";
     public static final String INDEX_FAILED = "failed";
-    /** 向量通道未配置；CAP-84 起文本仍进 Lucene BM25，检索可用 */
-    public static final String INDEX_DISABLED = "disabled";
 
     @Id
     @GeneratedValue(strategy = GenerationType.IDENTITY)
@@ -130,7 +128,7 @@ public class KnowledgeEntryEntity {
     @Column(length = 64)
     private String contentHash;
 
-    /** 向量索引状态：pending | ready | failed | disabled（embedding 未配置） */
+    /** 检索索引状态：pending | ready | failed（CAP-116 起收敛三态，存量 disabled 由启动清扫置 pending） */
     @Column(length = 16)
     private String indexStatus = INDEX_PENDING;
 
@@ -156,16 +154,18 @@ public class KnowledgeEntryEntity {
     private String enrichError;
 
     /**
-     * CAP-48 FR-06 索引血缘：本条目的向量是用哪个端点、哪个模型、多少维建的。
-     * 三者对齐才说明索引仍有效——换模型/换维度后旧向量与新查询向量维度不等，
-     * 余弦恒 0 被阈值全部过滤，旧行为只表现为"搜不到"（静默空结果）。
+     * CAP-48 FR-06 索引血缘（向量时代）。<b>CAP-116 停写，仅为兼容存量表结构保留</b>：
+     * 去向量化后检索为单路 Lucene BM25，索引不再绑定任何模型端点/模型/维度，
+     * 血缘三列不再有写入方（历史值保留，防 rollback 丢数据）。
      */
     @Column(name = "indexed_endpoint_id")
     private Long indexedEndpointId;
 
+    /** CAP-116 停写，仅为兼容存量表结构保留（见 indexedEndpointId） */
     @Column(name = "indexed_model", length = 128)
     private String indexedModel;
 
+    /** CAP-116 停写，仅为兼容存量表结构保留（见 indexedEndpointId） */
     @Column(name = "indexed_dimensions")
     private Integer indexedDimensions;
 

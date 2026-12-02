@@ -3,8 +3,6 @@ package com.devmind.knowledge;
 import com.devmind.common.dto.PageView;
 import com.devmind.common.exception.DevMindException;
 import com.devmind.common.exception.ErrorCode;
-import com.devmind.common.model.ModelEndpointProvider;
-import com.devmind.common.model.ModelEndpointView;
 import com.devmind.common.notification.NotificationEvent;
 import com.devmind.knowledge.dto.EntryRequest;
 import com.devmind.knowledge.dto.EntrySummaryView;
@@ -17,7 +15,6 @@ import com.devmind.knowledge.dto.KnowledgeVersionView;
 import com.devmind.knowledge.dto.ProposalRequest;
 import com.devmind.knowledge.dto.ProposalView;
 import com.devmind.knowledge.dto.ReindexResult;
-import com.devmind.knowledge.embedding.EmbeddingResolver;
 import com.devmind.knowledge.index.KnowledgeIndexService;
 import com.devmind.knowledge.index.KnowledgeRebuildTaskHandler;
 import com.devmind.knowledge.model.KnowledgeBaseEntity;
@@ -51,7 +48,6 @@ import java.util.Objects;
 import java.util.Set;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.context.annotation.Lazy;
 import org.springframework.data.domain.Page;
@@ -78,8 +74,6 @@ public class KnowledgeBaseService {
     private final KnowledgeImportFileRepository importFileRepo;
     private final NotificationPublisher notificationPublisher;
     private final ApplicationEventPublisher eventPublisher;
-    private final EmbeddingResolver resolver;
-    private final ObjectProvider<ModelEndpointProvider> endpointProviders;
     private final KnowledgeVersionService versionService;
     private final KnowledgeIndexService indexService;
     private final com.devmind.knowledge.retrieve.KnowledgeSearchService searchService;
@@ -92,8 +86,6 @@ public class KnowledgeBaseService {
                                 KnowledgeImportFileRepository importFileRepo,
                                 NotificationPublisher notificationPublisher,
                                 ApplicationEventPublisher eventPublisher,
-                                EmbeddingResolver resolver,
-                                ObjectProvider<ModelEndpointProvider> endpointProviders,
                                 KnowledgeVersionService versionService,
                                 KnowledgeIndexService indexService,
                                 com.devmind.knowledge.retrieve.KnowledgeSearchService searchService,
@@ -105,8 +97,6 @@ public class KnowledgeBaseService {
         this.importFileRepo = importFileRepo;
         this.notificationPublisher = notificationPublisher;
         this.eventPublisher = eventPublisher;
-        this.resolver = resolver;
-        this.endpointProviders = endpointProviders;
         this.versionService = versionService;
         this.indexService = indexService;
         this.searchService = searchService;
@@ -168,26 +158,6 @@ public class KnowledgeBaseService {
         if (create && (req.name() == null || req.name().isBlank())) {
             throw new DevMindException(ErrorCode.BAD_REQUEST, "知识库名称必填");
         }
-        if (req.modelEndpointId() != null && req.modelEndpointId() > 0) {
-            requireEmbeddingEndpoint(req.modelEndpointId());
-        }
-    }
-
-    /**
-     * CAP-48 FR-11 守卫：向量解析链只认 EMBEDDING 端点。绑定时就拒绝，别等索引阶段拿对话模型名
-     * 去打 {@code /embeddings} 才以 {@code index_error} 的形式暴露（那时血缘里已经落进脏模型名）。
-     *
-     * <p>端点为"不存在/已停用"时不在此判断——那是既有的「解析时回落平台默认端点」路径，不新增失败面。</p>
-     */
-    private void requireEmbeddingEndpoint(long endpointId) {
-        ModelEndpointProvider provider = endpointProviders.getIfAvailable();
-        if (provider == null) {
-            return; // devmind-model 未装配：无端点资源可校验（走 CAP-44 配置化路径）
-        }
-        provider.activeEndpoint(endpointId).filter(v -> !v.embedding()).ifPresent(v -> {
-            throw new DevMindException(ErrorCode.BAD_REQUEST,
-                    "知识库只能绑定向量（EMBEDDING）端点，「" + v.name() + "」是 " + v.kind() + " 类型");
-        });
     }
 
     private void applyBase(KnowledgeBaseEntity kb, KnowledgeBaseRequest req, boolean create) {
@@ -197,10 +167,6 @@ public class KnowledgeBaseService {
         if (req.description() != null) {
             kb.setDescription(req.description());
         }
-        // CAP-48 FR-04 库级端点覆盖：显式传 null 或缺省 = 平台默认端点
-        if (req.modelEndpointId() != null) {
-            kb.setModelEndpointId(req.modelEndpointId() > 0 ? req.modelEndpointId() : null);
-        }
         if (req.status() != null && !req.status().isBlank()) {
             kb.setStatus(req.status());
         }
@@ -208,91 +174,43 @@ public class KnowledgeBaseService {
 
     private KnowledgeBaseView baseView(KnowledgeBaseEntity kb) {
         return EntryViews.base(kb, entryRepo.countByKbId(kb.getId()),
-                chunkRepo.countByKbId(kb.getId()), endpointNameOf(kb), indexStatsOf(kb));
-    }
-
-    /** 实际生效的端点名（含回落平台默认的结果）；无可用端点 → null，UI 据此显示"未配置向量端点" */
-    private String endpointNameOf(KnowledgeBaseEntity kb) {
-        ModelEndpointProvider provider = endpointProviders.getIfAvailable();
-        if (provider == null) {
-            // CAP-44 旧全局配置路径：没有端点资源，展示配置来源即可
-            return resolver.resolve(kb.getModelEndpointId()).available()
-                    ? "devmind.knowledge.embedding.*（配置）" : null;
-        }
-        // FR-11：只认向量端点——否则知识库页会把一个对话端点显示成"当前生效向量端点"，
-        // 与实际解析结果（后端拿的是平台默认向量端点）不符
-        return provider.resolve(kb.getModelEndpointId())
-                .filter(ModelEndpointView::embedding)
-                .map(ModelEndpointView::name).orElse(null);
+                chunkRepo.countByKbId(kb.getId()), indexStatsOf(kb));
     }
 
     /**
-     * CAP-48 FR-06 索引健康度：状态分布 + 失配数。
-     * 失配判定需要"端点声明的维度"，所以只有端点存在、且探测过维度时才算得出来；
-     * 算不出来时返回 0（宁可不报警，也不要误报把用户引向无意义的重建）。
+     * 索引健康度：状态分布（ready/pending/failed 三态；CAP-116 前存量的 disabled 由启动清扫
+     * 重排索引，清扫完成前计入 pending 展示）。
      */
     private KnowledgeBaseView.IndexStats indexStatsOf(KnowledgeBaseEntity kb) {
         long ready = 0;
         long pending = 0;
         long failed = 0;
-        long disabled = 0;
         for (Object[] row : entryRepo.countByIndexStatus(kb.getId())) {
             String status = row[0] == null ? "" : String.valueOf(row[0]);
             long n = row[1] instanceof Number num ? num.longValue() : 0L;
             switch (status) {
                 case KnowledgeEntryEntity.INDEX_READY -> ready = n;
-                case KnowledgeEntryEntity.INDEX_PENDING -> pending = n;
                 case KnowledgeEntryEntity.INDEX_FAILED -> failed = n;
-                case KnowledgeEntryEntity.INDEX_DISABLED -> disabled = n;
-                default -> { }
+                default -> pending += n; // pending 及历史 disabled 等待（重）排索引
             }
         }
-        EmbeddingResolver.Resolution r = resolver.resolve(kb.getModelEndpointId());
-        long mismatched = 0;
-        if (r.available() && r.endpointId() != null && r.dimensions() != null) {
-            mismatched = entryRepo.countMismatched(kb.getId(), r.endpointId(), r.dimensions());
-        }
-        return new KnowledgeBaseView.IndexStats(ready, pending, failed, disabled, mismatched);
+        return new KnowledgeBaseView.IndexStats(ready, pending, failed);
     }
 
-    /**
-     * CAP-48 FR-08 重建索引：把库里条目重新置 pending 并投递索引事件（异步）。
-     *
-     * @param onlyMismatched true = 只重建血缘失配的条目（换端点/换模型后的修复入口，
-     *                       避免为了修几十条失配把全库几千条重跑一遍）
-     */
+    /** 重建索引（CAP-48 FR-08）：全库条目重跑摄入管线（异步任务）。 */
     @Transactional
-    public ReindexResult reindexBase(Long id, boolean onlyMismatched) {
+    public ReindexResult reindexBase(Long id) {
         KnowledgeBaseEntity kb = requireBase(id);
-        if (!onlyMismatched) {
-            long total = entryRepo.countByKbId(id);
-            String taskId = taskService.submit(KnowledgeRebuildTaskHandler.TASK_TYPE,
-                    "{\"kbId\":" + id + "}",
-                    TaskOptions.builder()
-                            .name("重建知识库索引 " + kb.getName())
-                            .retryMaxAttempts(1)
-                            .timeoutMs(6 * 60 * 60_000L)
-                            .build());
-            log.info("知识库 {} 全量重建已提交任务: task={} entries={}", id, taskId, total);
-            return new ReindexResult(total);
-        }
-        EmbeddingResolver.Resolution r = resolver.resolve(kb.getModelEndpointId());
-        if (!r.available() || r.endpointId() == null || r.dimensions() == null) {
-            log.info("全库失配重建跳过：知识库 {} 无可用端点或端点未探测过维度", id);
-            return new ReindexResult(0);
-        }
-        List<KnowledgeEntryEntity> targets = entryRepo.findMismatched(id, r.endpointId(), r.dimensions());
-        Instant now = Instant.now();
-        for (KnowledgeEntryEntity e : targets) {
-            e.setIndexStatus(KnowledgeEntryEntity.INDEX_PENDING);
-            e.setIndexError(null);
-            e.setUpdatedAt(now);
-            entryRepo.save(e);
-        }
-        // 事件在事务提交后投递（KnowledgeIndexListener 是 AFTER_COMMIT），异步线程才读得到上面这些写
-        targets.forEach(this::publishContentChanged);
-        log.info("知识库 {} 失配重建已入队: {} 条", id, targets.size());
-        return new ReindexResult(targets.size());
+        long total = entryRepo.countByKbId(id);
+        String taskId = taskService.submit(KnowledgeRebuildTaskHandler.TASK_TYPE,
+                "{\"kbId\":" + id + "}",
+                TaskOptions.builder()
+                        .name("重建知识库索引 " + kb.getName())
+                        .retryMaxAttempts(1)
+                        .timeoutMs(6 * 60 * 60_000L)
+                        .build());
+        log.info("知识库 {} 全量重建已提交任务: task={} entries={}", id, taskId, total);
+        return new ReindexResult(total);
     }
 
     /** CAP-84 M2：管理端全量重建所有知识库索引（异步任务，万级条目可取消）。 */
@@ -579,7 +497,7 @@ public class KnowledgeBaseService {
         }
     }
 
-    /** 全文检索（FR-08/FR-14）：范围 = 全部 active 库，统一走 Lucene 混合检索（不再 LIKE 全表）。 */
+    /** 全文检索（FR-08/FR-14）：范围 = 全部 active 库，统一走 Lucene BM25（不再 LIKE 全表）。 */
     public List<EntryView> search(String q) {
         if (q == null || q.isBlank()) {
             return List.of();

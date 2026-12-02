@@ -70,7 +70,7 @@ class KnowledgeContextProviderTest {
 
     private void stubHits(List<RetrievedChunk> chunks) {
         when(retriever.retrieveDetailed(List.of(10L), "修构建", 8))
-                .thenReturn(new Detailed(chunks, true, DegradedReason.NONE));
+                .thenReturn(new Detailed(chunks, DegradedReason.NONE));
     }
 
     @Test

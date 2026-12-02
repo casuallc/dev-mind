@@ -4,7 +4,6 @@ import com.devmind.common.knowledge.KnowledgeRetriever.DegradedReason;
 import com.devmind.knowledge.config.KnowledgeProperties;
 import com.devmind.knowledge.dto.KnowledgeSearchV2Request;
 import com.devmind.knowledge.dto.KnowledgeSearchV2Response;
-import com.devmind.knowledge.embedding.EmbeddingResolver;
 import com.devmind.knowledge.index.KnowledgeSearchIndex;
 import com.devmind.knowledge.index.KnowledgeSearchIndex.Filter;
 import com.devmind.knowledge.index.KnowledgeSearchIndex.RankedHit;
@@ -20,26 +19,19 @@ import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.function.Function;
 import java.util.stream.Collectors;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 
 /**
- * CAP-84 FR-11/FR-12/FR-13 混合检索：Lucene BM25 + 向量 kNN 各自召回，RRF（k=60）融合，
- * 再按文档聚合、生成高亮片段。BM25 不依赖 embedding，端点缺失时检索仍可用。
- *
- * <p>RRF 只看排名不看绝对分，天然兼容 BM25 与余弦两种量纲；同一块被两路同时召回会自然上浮。</p>
+ * CAP-116 起检索收敛为单路 Lucene BM25（向量通道与 RRF 融合随去向量化一并删除），
+ * 再按文档聚合、生成高亮片段。检索不依赖任何外部模型端点，始终可用。
  */
 @Service
 public class KnowledgeSearchService {
 
-    private static final Logger log = LoggerFactory.getLogger(KnowledgeSearchService.class);
-    static final int RRF_K = 60;
     private static final int DEFAULT_TOP_K = 20;
     private static final int MAX_TOP_K = 100;
     private static final int SNIPPET_LEN = 320;
@@ -49,65 +41,38 @@ public class KnowledgeSearchService {
     private final KnowledgeChunkRepository chunkRepo;
     private final KnowledgeEntryRepository entryRepo;
     private final KnowledgeBaseRepository kbRepo;
-    private final EmbeddingResolver resolver;
     private final KnowledgeProperties props;
 
     public KnowledgeSearchService(KnowledgeSearchIndex searchIndex,
                                   KnowledgeChunkRepository chunkRepo,
                                   KnowledgeEntryRepository entryRepo,
                                   KnowledgeBaseRepository kbRepo,
-                                  EmbeddingResolver resolver,
                                   KnowledgeProperties props) {
         this.searchIndex = searchIndex;
         this.chunkRepo = chunkRepo;
         this.entryRepo = entryRepo;
         this.kbRepo = kbRepo;
-        this.resolver = resolver;
         this.props = props;
     }
 
-    /** 块级混合检索（chat 注入走这里）。tags 多选为 OR。范围一律显式 kbIds（CAP-94）。 */
+    /** 块级 BM25 检索（chat 注入走这里）。tags 多选为 OR。范围一律显式 kbIds（CAP-94）。 */
     public Fused fusedChunks(String query, List<Long> kbIds, List<String> docTypes,
                              List<String> tags, int limit) {
         if (query == null || query.isBlank()) {
-            return new Fused(List.of(), false, DegradedReason.NONE);
+            return new Fused(List.of(), DegradedReason.NONE);
         }
         List<KnowledgeBaseEntity> kbs = resolveBases(kbIds);
         if (kbs.isEmpty()) {
-            return new Fused(List.of(), false, DegradedReason.NO_EMBEDDING);
+            return new Fused(List.of(), DegradedReason.NONE);
         }
         List<Long> effectiveKbIds = kbs.stream().map(KnowledgeBaseEntity::getId).toList();
         int candidate = Math.max(10, props.getIndex().getCandidateTopK());
-        Map<Long, Double> scores = new LinkedHashMap<>();
 
         List<RankedHit> textHits = searchIndex.searchText(
                 new Filter(effectiveKbIds, docTypes, tags), query, candidate);
-        addRrf(scores, textHits);
-
-        boolean vector = false;
-        boolean mismatch = false;
-        for (Map.Entry<Long, List<Long>> group : groupByEndpoint(kbs).entrySet()) {
-            EmbeddingResolver.Resolution resolution = resolver.resolve(group.getKey());
-            if (!resolution.available()) {
-                continue;
-            }
-            try {
-                float[] qv = resolution.client().embed(List.of(query)).get(0);
-                var indexedDims = searchIndex.vectorDimensions();
-                if (indexedDims.isEmpty() || !indexedDims.contains(qv.length)) {
-                    if (!indexedDims.isEmpty()) {
-                        mismatch = true;
-                    }
-                    continue;
-                }
-                List<RankedHit> vectorHits = searchIndex.searchVector(
-                        new Filter(group.getValue(), docTypes, tags), qv, candidate);
-                vector = true;
-                addRrf(scores, vectorHits);
-            } catch (Exception e) {
-                log.warn("知识向量检索失败，仅保留 BM25 结果: endpoint={} err={}",
-                        group.getKey(), e.toString());
-            }
+        Map<Long, Double> scores = new LinkedHashMap<>();
+        for (RankedHit hit : textHits) {
+            scores.merge(hit.chunkId(), hit.score(), Double::sum);
         }
         List<ChunkHit> chunks = hydrate(scores);
         double minScore = props.getIndex().getMinScore();
@@ -117,28 +82,21 @@ public class KnowledgeSearchService {
         if (chunks.size() > limit) {
             chunks = chunks.subList(0, limit);
         }
-        DegradedReason reason;
-        if (vector) {
-            reason = mismatch ? DegradedReason.DIMENSION_MISMATCH : DegradedReason.NONE;
-        } else {
-            reason = mismatch ? DegradedReason.DIMENSION_MISMATCH : DegradedReason.NO_EMBEDDING;
-        }
-        if (chunks.isEmpty() && indexEmpty()) {
-            reason = DegradedReason.INDEX_EMPTY;
-        }
-        return new Fused(chunks, vector, reason);
+        DegradedReason reason = chunks.isEmpty() && indexEmpty()
+                ? DegradedReason.INDEX_EMPTY : DegradedReason.NONE;
+        return new Fused(chunks, reason);
     }
 
-    /** 文档级检索：块级融合 → 按文档聚合（最高块分 + 多块命中微加成）→ 多片段/分块明细。 */
+    /** 文档级检索：块级命中 → 按文档聚合（最高块分 + 多块命中微加成）→ 多片段/分块明细。 */
     public KnowledgeSearchV2Response searchDocuments(KnowledgeSearchV2Request req) {
         int topK = req.topK() == null || req.topK() <= 0
                 ? DEFAULT_TOP_K : Math.min(req.topK(), MAX_TOP_K);
         List<KnowledgeBaseEntity> kbs = resolveBases(req.kbIds());
         if (req.query() == null || req.query().isBlank() || kbs.isEmpty()) {
-            return new KnowledgeSearchV2Response(List.of(), 0, false, DegradedReason.NONE.name());
+            return new KnowledgeSearchV2Response(List.of(), 0, DegradedReason.NONE.name());
         }
         if (indexEmpty()) {
-            return new KnowledgeSearchV2Response(List.of(), 0, false, DegradedReason.INDEX_EMPTY.name());
+            return new KnowledgeSearchV2Response(List.of(), 0, DegradedReason.INDEX_EMPTY.name());
         }
         int candidateChunks = Math.min(200, Math.max(topK * 4, 40));
         Fused fused = fusedChunks(req.query(), req.kbIds(), req.docTypes(),
@@ -165,11 +123,10 @@ public class KnowledgeSearchService {
                 .map(acc -> toHit(acc, req.query(), kbMap))
                 .filter(Objects::nonNull)
                 .toList();
-        return new KnowledgeSearchV2Response(hits, hits.size(), fused.vector(),
-                fused.reason().name());
+        return new KnowledgeSearchV2Response(hits, hits.size(), fused.reason().name());
     }
 
-    /** FR-14 检索口径统一：条目列表搜索按混合检索命中的文档顺序返回 entryId。 */
+    /** FR-14 检索口径统一：条目列表搜索按 BM25 命中的文档顺序返回 entryId。 */
     public List<Long> searchEntryIds(String query, List<Long> kbIds, int limit) {
         if (query == null || query.isBlank() || limit <= 0) {
             return List.of();
@@ -262,22 +219,6 @@ public class KnowledgeSearchService {
                 .filter(kb -> kb.getId() != null
                         && (kb.getStatus() == null || KnowledgeBaseEntity.STATUS_ACTIVE.equals(kb.getStatus())))
                 .toList();
-    }
-
-    private Map<Long, List<Long>> groupByEndpoint(List<KnowledgeBaseEntity> kbs) {
-        Map<Long, List<Long>> groups = new LinkedHashMap<>();
-        for (KnowledgeBaseEntity kb : kbs) {
-            groups.computeIfAbsent(kb.getModelEndpointId(), k -> new ArrayList<>()).add(kb.getId());
-        }
-        return groups;
-    }
-
-    private static void addRrf(Map<Long, Double> scores, List<RankedHit> hits) {
-        int rank = 0;
-        for (RankedHit hit : hits) {
-            rank++;
-            scores.merge(hit.chunkId(), 1.0 / (RRF_K + rank), Double::sum);
-        }
     }
 
     private static List<String> splitTags(String tags) {
@@ -437,6 +378,6 @@ public class KnowledgeSearchService {
                            String tags, Instant updatedAt) {
     }
 
-    public record Fused(List<ChunkHit> chunks, boolean vector, DegradedReason reason) {
+    public record Fused(List<ChunkHit> chunks, DegradedReason reason) {
     }
 }
