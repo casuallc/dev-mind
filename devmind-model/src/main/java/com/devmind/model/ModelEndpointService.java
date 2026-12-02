@@ -9,8 +9,6 @@ import com.devmind.common.model.ModelEndpointProvider;
 import com.devmind.common.model.ModelEndpointUsageProvider;
 import com.devmind.common.model.ModelEndpointView;
 import com.devmind.common.model.OpenAiCompatChat;
-import com.devmind.common.model.OpenAiCompatEmbeddings;
-import com.devmind.model.config.EmbeddingSeedProperties;
 import com.devmind.model.dto.EndpointTestResult;
 import com.devmind.model.dto.ModelEndpointApiView;
 import com.devmind.model.dto.ModelEndpointRequest;
@@ -29,10 +27,15 @@ import org.springframework.transaction.support.TransactionTemplate;
 /**
  * CAP-48 端点管理主服务，同时是 {@link ModelEndpointProvider} 的 SPI 实现。
  *
+ * <p>CAP-116 起 EMBEDDING 端点下线（知识库去向量化，不再有任何消费方）：</p>
+ * <ul>
+ *   <li>不可新建（kind 白名单只留 CHAT / DECISION）；</li>
+ *   <li>存量记录保留展示、前端标注「已停用」（不做物理删除，防 rollback 丢配置）；</li>
+ *   <li>连接测试不再发向量探测，直接返回「已停用」失败结果。</li>
+ * </ul>
+ *
  * <p>几条不可动摇的规则：</p>
  * <ul>
- *   <li><b>维度不接收人工输入</b>——{@link ModelEndpointRequest} 里没有这个字段，
- *       唯一的写入路径是连接测试的实测探测结果；</li>
  *   <li><b>连接测试的 HTTP 调用在事务之外</b>——网络 IO 不占数据库连接
  *       （探测写回走 {@link TransactionTemplate} 的短事务）；</li>
  *   <li><b>凭据只在内存解密</b>——HTTP 视图只有 hasApiKey，日志与异常消息过脱敏。</li>
@@ -45,8 +48,6 @@ public class ModelEndpointService implements ModelEndpointProvider {
 
     static final int DEFAULT_TIMEOUT_SECONDS = 30;
     static final int DEFAULT_BATCH_SIZE = 32;
-    /** 探针文本：只为拿回一个向量看维度，内容无意义 */
-    static final String PROBE_TEXT = "__devmind_probe__";
     /** FR-11 对话探针文本：要求模型"回话"，好把回复摘要一并展示出来（证明它真的是个对话模型） */
     static final String CHAT_PROBE_TEXT = "请回复两个字：可用";
     /** 对话探针回复摘要长度（进 message，会落 last_test_message 并显示在 UI） */
@@ -54,18 +55,15 @@ public class ModelEndpointService implements ModelEndpointProvider {
 
     private final ModelEndpointRepository repo;
     private final ModelCipher cipher;
-    private final EmbeddingSeedProperties seed;
     private final TransactionTemplate txTemplate;
     private final ObjectProvider<ModelEndpointUsageProvider> usageProviders;
 
     public ModelEndpointService(ModelEndpointRepository repo,
                                 ModelCipher cipher,
-                                EmbeddingSeedProperties seed,
                                 TransactionTemplate txTemplate,
                                 ObjectProvider<ModelEndpointUsageProvider> usageProviders) {
         this.repo = repo;
         this.cipher = cipher;
-        this.seed = seed;
         this.txTemplate = txTemplate;
         this.usageProviders = usageProviders;
     }
@@ -103,7 +101,9 @@ public class ModelEndpointService implements ModelEndpointProvider {
     public ModelEndpointApiView update(long id, ModelEndpointRequest req) {
         ModelEndpointEntity e = require(id);
         if (req.kind() != null && !req.kind().isBlank()) {
-            String k = kind(req.kind());
+            // 与实体自身 kind 比对即可，不重跑新建白名单——存量 EMBEDDING 记录（CAP-116 已停用）
+            // 仍允许更新名称/凭据等字段，只是不能再变更类型
+            String k = req.kind().trim().toUpperCase();
             if (!k.equals(e.getKind())) {
                 throw new DevMindException(ErrorCode.BAD_REQUEST,
                         "端点类型不可变更（当前 " + e.getKind() + "），请新建端点");
@@ -155,6 +155,10 @@ public class ModelEndpointService implements ModelEndpointProvider {
     @Transactional
     public ModelEndpointApiView setDefault(long id) {
         ModelEndpointEntity e = require(id);
+        if (ModelEndpointEntity.KIND_EMBEDDING.equals(e.getKind())) {
+            // CAP-116：EMBEDDING 已无任何消费方，存量记录保留展示但不再参与默认解析
+            throw new DevMindException(ErrorCode.CONFLICT, "向量端点已随知识库去向量化下线，不能设为平台默认");
+        }
         if (!e.active()) {
             throw new DevMindException(ErrorCode.CONFLICT, "停用的端点不能设为平台默认，请先启用");
         }
@@ -170,100 +174,78 @@ public class ModelEndpointService implements ModelEndpointProvider {
     // ---------------- FR-03 连接测试 ----------------
 
     /**
-     * 已存端点连接测试：按 kind 实调一次（EMBEDDING → {@code /embeddings} 并回写<b>实测维度</b>；
-     * CHAT → {@code /chat/completions}）。HTTP 调用刻意留在事务外——这是网络 IO，不该占着数据库连接。
+     * 已存端点连接测试：按 kind 实调一次（CHAT → {@code /chat/completions}；DECISION → laya 边车；
+     * 存量 EMBEDDING 直接返回「已停用」）。HTTP 调用刻意留在事务外——这是网络 IO，不该占着数据库连接。
      */
     public EndpointTestResult test(long id) {
         ModelEndpointEntity e = require(id);
-        Integer before = e.getDimensions();
         String key = null;
         if (e.getApiKeyEnc() != null && !e.getApiKeyEnc().isBlank()) {
             try {
                 key = cipher.decrypt(e.getApiKeyEnc());
             } catch (Exception ex) {
-                EndpointTestResult r = new EndpointTestResult(false, 0, e.getModel(), null,
-                        "凭据解密失败（密钥变更或密文损坏），请重新填写密钥", null);
-                persistTestResult(id, r, null, false);
+                EndpointTestResult r = new EndpointTestResult(false, 0, e.getModel(),
+                        "凭据解密失败（密钥变更或密文损坏），请重新填写密钥");
+                persistTestResult(id, r);
                 return r;
             }
         }
         EndpointTestResult r = probe(e.getKind(), e.getProvider(), e.getBaseUrl(), key, e.getModel(),
-                e.getTimeoutSeconds(), before);
-        if (r.ok() && r.dimensions() != null && before != null && !before.equals(r.dimensions())) {
-            EndpointTestResult.DimensionChange changed =
-                    new EndpointTestResult.DimensionChange(before, r.dimensions());
-            r = new EndpointTestResult(true, r.latencyMs(), r.model(), r.dimensions(), r.message(), changed);
-            log.warn("端点 {} 维度变化 {} → {}：该端点上已建的索引需重建", id, before, r.dimensions());
-        }
-        persistTestResult(id, r, r.ok() ? r.dimensions() : null, true);
+                e.getTimeoutSeconds());
+        persistTestResult(id, r);
         return r;
     }
 
-    /** 草稿预检：凭据不落库（新建/编辑表单内先测再存）。kind 也要校验——否则预留类型（RERANK）的草稿会静默打到 /embeddings。 */
+    /** 草稿预检：凭据不落库（新建/编辑表单内先测再存）。kind 也要校验——否则预留类型（RERANK）的草稿会静默打到错误协议路径。 */
     public EndpointTestResult testDraft(ModelEndpointRequest req) {
         String k = kind(req.kind());
         String p = provider(k, req.provider());
         return probe(k, p, blankToNull(req.baseUrl()), blankToNull(req.apiKey()), blankToNull(req.model()),
-                req.timeoutSeconds() == null ? DEFAULT_TIMEOUT_SECONDS : req.timeoutSeconds(), null);
+                req.timeoutSeconds() == null ? DEFAULT_TIMEOUT_SECONDS : req.timeoutSeconds());
     }
 
     /**
      * 探针调用，按 kind 分派：{@code mock} 自报（无远端可探）；{@code openai-compatible} 实调一次；
-     * {@code laya} 实调边车。CHAT 与 DECISION 都没有维度概念——{@code dimensions} 恒 null，
-     * 也就不会产生维度变化告警。
-     *
-     * @param prevDimensions 已存端点的原维度；null = 新建/草稿（mock 分支据此决定自报值）
+     * {@code laya} 实调边车。CHAT 与 DECISION 都没有维度概念——{@code dimensions} 恒 null。
+     * 存量 EMBEDDING 端点（CAP-116 已停用）不再发任何探测请求，直接返回「已停用」失败结果。
      */
     private EndpointTestResult probe(String kind, String provider, String baseUrl, String apiKey, String model,
-                                     int timeoutSeconds, Integer prevDimensions) {
+                                     int timeoutSeconds) {
         boolean chat = ModelEndpointEntity.KIND_CHAT.equals(kind);
         boolean decision = ModelEndpointEntity.KIND_DECISION.equals(kind);
+        if (!chat && !decision) {
+            // 存量 EMBEDDING：去向量化后没有向量调用链可探，保留记录仅供展示
+            return new EndpointTestResult(false, 0L, model,
+                    "向量端点已随知识库去向量化（CAP-116）下线，仅保留记录，无需测试连接");
+        }
         if (ModelEndpointEntity.PROVIDER_MOCK.equalsIgnoreCase(provider)) {
             if (chat) {
-                // 不复用 MODEL_MOCK（mock-embedding）——那是索引血缘的合同值，只对 EMBEDDING 有意义
-                return new EndpointTestResult(true, 0L, model, null,
-                        "mock provider 假回复（无远端可探测）", null);
+                return new EndpointTestResult(true, 0L, model,
+                        "mock provider 假回复（无远端可探测）");
             }
-            if (decision) {
-                // 决策端点的 model 是 checkpoint 别名，可空 → 不冒用 mock-embedding
-                return new EndpointTestResult(true, 0L, model, null,
-                        "mock provider 假决策（无远端可探测）", null);
-            }
-            int dims = prevDimensions != null ? prevDimensions : seed.getDimensions();
-            return new EndpointTestResult(true, 0L, ModelEndpointView.MODEL_MOCK, dims,
-                    "mock provider 自报维度 " + dims + "（无远端可探测）", null);
+            // 决策端点的 model 是 checkpoint 别名，可空
+            return new EndpointTestResult(true, 0L, model,
+                    "mock provider 假决策（无远端可探测）");
         }
         // 决策端点的 model 是 checkpoint 别名、可空（空 = 边车自己路由），故不参与必填判定
         if (baseUrl == null || (!decision && model == null)) {
-            return new EndpointTestResult(false, 0L, model, null,
+            return new EndpointTestResult(false, 0L, model,
                     decision ? "baseUrl 必填后才能测试 laya 决策端点（模型名可空 = 由边车选 checkpoint）"
-                            : "baseUrl 与 model 必填后才能测试 openai-compatible 端点", null);
+                            : "baseUrl 与 model 必填后才能测试 openai-compatible 端点");
         }
         long t0 = System.nanoTime();
         try {
             if (decision) {
                 return probeDecision(baseUrl, apiKey, model, timeoutSeconds, t0);
             }
-            if (chat) {
-                String reply = OpenAiCompatChat.chat(
-                        new OpenAiCompatChat.Options(baseUrl, apiKey, model, timeoutSeconds), CHAT_PROBE_TEXT);
-                long ms = (System.nanoTime() - t0) / 1_000_000;
-                return new EndpointTestResult(true, ms, model, null,
-                        "连接正常，模型回复：" + abbreviateReply(reply), null);
-            }
-            List<float[]> vectors = OpenAiCompatEmbeddings.embed(
-                    new OpenAiCompatEmbeddings.Options(baseUrl, apiKey, model, timeoutSeconds, 1),
-                    List.of(PROBE_TEXT));
+            String reply = OpenAiCompatChat.chat(
+                    new OpenAiCompatChat.Options(baseUrl, apiKey, model, timeoutSeconds), CHAT_PROBE_TEXT);
             long ms = (System.nanoTime() - t0) / 1_000_000;
-            int dims = vectors.get(0).length;
-            String note = prevDimensions != null && prevDimensions != dims
-                    ? "（原记录维度 " + prevDimensions + "）" : "";
-            return new EndpointTestResult(true, ms, model, dims,
-                    "连接正常，实测维度 " + dims + note, null);
+            return new EndpointTestResult(true, ms, model,
+                    "连接正常，模型回复：" + abbreviateReply(reply));
         } catch (ModelCallException ex) {
-            // 父类同时覆盖向量与对话两条链（EmbeddingCallException 是它的子类）
             long ms = (System.nanoTime() - t0) / 1_000_000;
-            return new EndpointTestResult(false, ms, model, null, ex.getMessage(), null);
+            return new EndpointTestResult(false, ms, model, ex.getMessage());
         }
     }
 
@@ -281,15 +263,15 @@ public class ModelEndpointService implements ModelEndpointProvider {
                 new LayaDecisionClient.Options(baseUrl, apiKey, model, timeoutSeconds);
         LayaDecisionClient.Health health = LayaDecisionClient.healthz(opt);
         if (!health.ok()) {
-            return new EndpointTestResult(false, msSince(t0), model, null,
-                    "/healthz 返回 status=" + health.status() + "（边车未就绪）", null);
+            return new EndpointTestResult(false, msSince(t0), model,
+                    "/healthz 返回 status=" + health.status() + "（边车未就绪）");
         }
         LayaDecisionClient.Reply reply = LayaDecisionClient.predict(
                 opt, LayaDecisionClient.sampleState(), LayaDecisionClient.sampleQuestions());
         long ms = msSince(t0);
-        return new EndpointTestResult(true, ms, model, null,
+        return new EndpointTestResult(true, ms, model,
                 "连接正常，" + health.summary() + "；样例决策往返 " + ms + " ms："
-                        + sampleOutcome(reply) + routingNote(reply), null);
+                        + sampleOutcome(reply) + routingNote(reply));
     }
 
     /** 样例答案摘要（选项 + 概率）：让「边车通」与「模型真的答出了东西」在 message 里可区分 */
@@ -320,15 +302,12 @@ public class ModelEndpointService implements ModelEndpointProvider {
                 ? oneLine : oneLine.substring(0, CHAT_REPLY_SNIPPET_LEN) + "…";
     }
 
-    /** 测试结果回写（短事务；dimensions 只在测试成功时更新） */
-    private void persistTestResult(long id, EndpointTestResult r, Integer dimensions, boolean updateDimensions) {
+    /** 测试结果回写（短事务）。CAP-116 起不再写 dimensions——向量探测链已删，该列只读存量历史值 */
+    private void persistTestResult(long id, EndpointTestResult r) {
         txTemplate.executeWithoutResult(status -> repo.findById(id).ifPresent(e -> {
             e.setLastTestAt(Instant.now());
             e.setLastTestOk(r.ok());
             e.setLastTestMessage(truncate(r.message(), 1000));
-            if (updateDimensions && dimensions != null) {
-                e.setDimensions(dimensions);
-            }
             e.setUpdatedAt(Instant.now());
             repo.save(e);
         }));
@@ -337,30 +316,9 @@ public class ModelEndpointService implements ModelEndpointProvider {
     // ---------------- ModelEndpointProvider（FR-04 解析链） ----------------
 
     /**
-     * 库级覆盖（active）→ 平台默认（active）→ empty。
-     * 库级端点被停用/删除时不回写数据，只在这里回落——降级语义与 CAP-44 一致，不回落 mock。
-     */
-    @Override
-    public Optional<ModelEndpointView> resolve(Long kbEndpointId) {
-        if (kbEndpointId != null) {
-            Optional<ModelEndpointView> override = activeEndpoint(kbEndpointId);
-            if (override.isPresent()) {
-                return override;
-            }
-            log.debug("库级端点 {} 不可用（停用/已删），回落平台默认端点", kbEndpointId);
-        }
-        return defaultEndpoint();
-    }
-
-    @Override
-    public Optional<ModelEndpointView> defaultEndpoint() {
-        return defaultEndpoint(ModelEndpointView.KIND_EMBEDDING);
-    }
-
-    /**
      * 指定类型的平台默认端点。类型由 kind 常量给出（{@code is_default} 的唯一性由 {@link #setDefault}
      * 在单事务内保证，故"该类型的默认"最多一条）；<b>无默认就返回 empty，不跨类型回落</b>——
-     * 向量端点拿来对话、对话端点拿来索引都是必坏的组合。
+     * 拿错类型的端点去用是必坏的组合。
      */
     @Override
     public Optional<ModelEndpointView> defaultEndpoint(String kind) {
@@ -488,27 +446,27 @@ public class ModelEndpointService implements ModelEndpointProvider {
     }
 
     /**
-     * kind 白名单：EMBEDDING（向量化）、CHAT（通用对话）、DECISION（CAP-55 决策引擎）已开放；
-     * RERANK 仍预留——没有消费方就开门，只会多出一批"配了没人用"的端点。
+     * kind 白名单：CHAT（通用对话）、DECISION（CAP-55 决策引擎）已开放；EMBEDDING 自 CAP-116
+     * 起随知识库去向量化下线（存量记录保留，不可新建）；RERANK 仍预留——没有消费方就开门，
+     * 只会多出一批"配了没人用"的端点。
      */
     private static String kind(String raw) {
-        String k = raw == null || raw.isBlank() ? ModelEndpointEntity.KIND_EMBEDDING : raw.trim().toUpperCase();
-        if (!ModelEndpointEntity.KIND_EMBEDDING.equals(k) && !ModelEndpointEntity.KIND_CHAT.equals(k)
-                && !ModelEndpointEntity.KIND_DECISION.equals(k)) {
+        String k = raw == null || raw.isBlank() ? ModelEndpointEntity.KIND_CHAT : raw.trim().toUpperCase();
+        if (!ModelEndpointEntity.KIND_CHAT.equals(k) && !ModelEndpointEntity.KIND_DECISION.equals(k)) {
             throw new DevMindException(ErrorCode.BAD_REQUEST,
-                    "kind 目前支持 EMBEDDING / CHAT / DECISION（RERANK 预留，待消费方就绪后开放）");
+                    "kind 目前支持 CHAT / DECISION（EMBEDDING 已随 CAP-116 去向量化下线，RERANK 预留）");
         }
         return k;
     }
 
     /**
-     * 「没有平台默认端点」的后果按 kind 不同：向量端点缺默认 = 索引降级；对话端点缺默认 =
-     * 没显式指定端点的模型问答建不出来（CAP-49 的解析链第二级，落空即 409 不回落）；
-     * 决策端点缺默认 = 决策类能力整体降级（CAP-55 FR-06，例如提案分诊退回纯人工）。
+     * 「没有平台默认端点」的后果按 kind 不同：对话端点缺默认 = 没显式指定端点的模型问答建不出来
+     * （CAP-49 的解析链第二级，落空即 409 不回落）；决策端点缺默认 = 决策类能力整体降级
+     * （CAP-55 FR-06，例如提案分诊退回纯人工）；存量 EMBEDDING（CAP-116 已停用）无消费方，无影响。
      */
     private static String missingDefaultHint(String kind) {
         if (ModelEndpointEntity.KIND_EMBEDDING.equals(kind)) {
-            return "，在设置新的默认端点前索引将保持降级";
+            return "（向量端点已随 CAP-116 去向量化下线，无消费方，无需再设默认）";
         }
         if (ModelEndpointEntity.KIND_DECISION.equals(kind)) {
             return "，决策类能力（如知识库提案智能分诊）将保持降级，只走人工路径";
@@ -517,9 +475,9 @@ public class ModelEndpointService implements ModelEndpointProvider {
     }
 
     /**
-     * provider 白名单<b>按 kind 收口</b>：向量/对话端点走 OpenAI 兼容协议；决策端点走 laya 边车协议。
-     * 不按 kind 分开校验就会让"EMBEDDING + laya"这种组合落库，然后在探针里拿兜底路径去打
-     * {@code /embeddings}——必错，且错得晚（配的时候不报，测的时候才炸）。
+     * provider 白名单<b>按 kind 收口</b>：对话端点走 OpenAI 兼容协议；决策端点走 laya 边车协议。
+     * 不按 kind 分开校验就会让"DECISION + openai-compatible"这种组合落库，然后在探针里拿兜底
+     * 路径去打错误协议——必错，且错得晚（配的时候不报，测的时候才炸）。
      */
     private static String provider(String kind, String raw) {
         String p = raw == null || raw.isBlank() ? defaultProvider(kind) : raw.trim();

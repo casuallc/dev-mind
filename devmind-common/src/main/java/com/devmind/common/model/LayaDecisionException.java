@@ -8,8 +8,8 @@ package com.devmind.common.model;
  * 而 4xx（未知 checkpoint 名 / schema 非法）与应答解析失败重试多少次都是同一个结果，
  * 只会把 120ms 的往返拖成两次。靠异常消息里找"400"来分辨是脆的，故单独立类型。</p>
  *
- * <p>与 {@link EmbeddingCallException} 同样是 {@link ModelCallException} 的子类：调用方
- * catch 父类仍能一网打尽（FR-02 的连接测试就是这么用的，它有自己的不重试口径）。</p>
+ * <p>是 {@link ModelCallException} 的子类：调用方 catch 父类仍能一网打尽
+ * （FR-02 的连接测试就是这么用的，它有自己的不重试口径）。</p>
  */
 public class LayaDecisionException extends ModelCallException {
 

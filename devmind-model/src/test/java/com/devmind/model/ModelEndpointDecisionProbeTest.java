@@ -1,7 +1,6 @@
 package com.devmind.model;
 
 import com.devmind.common.exception.DevMindException;
-import com.devmind.model.config.EmbeddingSeedProperties;
 import com.devmind.model.config.ModelProperties;
 import com.devmind.model.dto.EndpointTestResult;
 import com.devmind.model.dto.ModelEndpointRequest;
@@ -69,9 +68,7 @@ class ModelEndpointDecisionProbeTest {
         lenient().when(usages.orderedStream()).thenReturn(Stream.empty());
         PlatformTransactionManager tm = mock(PlatformTransactionManager.class);
         lenient().when(tm.getTransaction(any())).thenReturn(new SimpleTransactionStatus());
-        EmbeddingSeedProperties seed = new EmbeddingSeedProperties();
-        seed.setDimensions(64);
-        service = new ModelEndpointService(repo, cipher, seed, new TransactionTemplate(tm), usages);
+        service = new ModelEndpointService(repo, cipher, new TransactionTemplate(tm), usages);
         lenient().when(repo.save(any())).thenAnswer(inv -> inv.getArgument(0));
     }
 
@@ -162,8 +159,6 @@ class ModelEndpointDecisionProbeTest {
         assertTrue(r.ok(), r.message());
         assertEquals(List.of("/healthz", "/v1/predict"), paths, "两段实调，顺序固定：先存活再样例");
         assertEquals("Bearer " + API_KEY, authHeader.get(), "解密后的密钥必须真的进请求头");
-        assertNull(r.dimensions(), "决策端点没有维度这回事");
-        assertNull(r.dimensionChanged());
         assertNull(e.getDimensions(), "决策端点不得被写入维度");
         assertEquals(Boolean.TRUE, e.getLastTestOk());
         assertTrue(r.message().contains("laya 0.3.5"), r.message());
@@ -285,8 +280,7 @@ class ModelEndpointDecisionProbeTest {
 
         assertTrue(r.ok(), r.message());
         assertTrue(paths.isEmpty(), "mock 分支不许发网络请求");
-        assertNull(r.dimensions());
-        assertEquals("multilingual", r.model(), "决策 mock 不得冒用 mock-embedding（索引血缘的合同值）");
+        assertEquals("multilingual", r.model(), "决策 mock 的 model 是 checkpoint 别名，得原样带回");
         assertEquals(Boolean.TRUE, e.getLastTestOk());
     }
 
@@ -303,12 +297,14 @@ class ModelEndpointDecisionProbeTest {
     }
 
     @Test
-    void vectorEndpointRejectsLayaProvider() {
+    void embeddingDraftIsRejectedByKindWhitelist() {
+        // CAP-116：EMBEDDING 已下线，kind 白名单在 provider 配对校验之前就把草稿拦下
         ModelEndpointRequest req = new ModelEndpointRequest("EMBEDDING", "草稿", "laya",
                 "http://127.0.0.1:8377", null, "bge-m3", 5, null, null, null, null);
 
-        assertThrows(DevMindException.class, () -> service.testDraft(req));
+        DevMindException ex = assertThrows(DevMindException.class, () -> service.testDraft(req));
 
-        assertTrue(paths.isEmpty());
+        assertTrue(ex.getMessage().contains("EMBEDDING"), ex.getMessage());
+        assertTrue(paths.isEmpty(), "白名单拦截必须发生在发出请求之前");
     }
 }

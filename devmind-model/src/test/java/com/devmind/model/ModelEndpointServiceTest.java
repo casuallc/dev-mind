@@ -3,7 +3,6 @@ package com.devmind.model;
 import com.devmind.common.exception.DevMindException;
 import com.devmind.common.model.ModelEndpointUsageProvider;
 import com.devmind.common.model.ModelEndpointView;
-import com.devmind.model.config.EmbeddingSeedProperties;
 import com.devmind.model.config.ModelProperties;
 import com.devmind.model.dto.ModelEndpointApiView;
 import com.devmind.model.dto.ModelEndpointRequest;
@@ -38,7 +37,10 @@ import static org.mockito.Mockito.when;
 
 /**
  * CAP-48 FR-01/04 端点服务：字段校验、凭据"留空不改"、默认端点唯一、删除保护（含引用方查询
- * 失败时的 fail-closed 行为）、解析链四级回落。repo 用 mock，不拉 Spring 上下文。
+ * 失败时的 fail-closed 行为）、按 kind 的默认端点解析。repo 用 mock，不拉 Spring 上下文。
+ *
+ * <p>CAP-116：EMBEDDING 不可新建、不可设默认；存量记录仍可更新/删除（{@link #stored} 默认造的就是
+ * 这种存量向量端点，正好覆盖"存量可改"路径）。</p>
  */
 class ModelEndpointServiceTest {
 
@@ -65,8 +67,7 @@ class ModelEndpointServiceTest {
         PlatformTransactionManager tm = mock(PlatformTransactionManager.class);
         lenient().when(tm.getTransaction(any())).thenReturn(new SimpleTransactionStatus());
 
-        service = new ModelEndpointService(repo, cipher, new EmbeddingSeedProperties(),
-                new TransactionTemplate(tm), usages);
+        service = new ModelEndpointService(repo, cipher, new TransactionTemplate(tm), usages);
         lenient().when(repo.save(any())).thenAnswer(inv -> {
             ModelEndpointEntity e = inv.getArgument(0);
             if (e.getId() == null) {
@@ -76,7 +77,7 @@ class ModelEndpointServiceTest {
         });
     }
 
-    /** 造一个已存向量端点并挂到 repo.findById 上；返回实体便于断言其被就地改写 */
+    /** 造一个存量 EMBEDDING 端点（CAP-116 已停用、不可新建但可改可删）并挂到 repo.findById 上 */
     private ModelEndpointEntity stored(long id, String provider, boolean isDefault, String status) {
         return stored(id, ModelEndpointEntity.KIND_EMBEDDING, provider, isDefault, status);
     }
@@ -115,15 +116,15 @@ class ModelEndpointServiceTest {
 
     @Test
     void rejectsUnknownProvider() {
-        ModelEndpointRequest req = new ModelEndpointRequest("EMBEDDING", "X", "ollama",
-                "https://api.example.com/v1", null, "bge", null, null, null, null, null);
+        ModelEndpointRequest req = new ModelEndpointRequest("CHAT", "X", "ollama",
+                "https://api.example.com/v1", null, "gpt", null, null, null, null, null);
 
         assertThrows(DevMindException.class, () -> service.create(req));
     }
 
     @Test
     void rejectsBlankName() {
-        ModelEndpointRequest req = new ModelEndpointRequest("EMBEDDING", "  ", "mock",
+        ModelEndpointRequest req = new ModelEndpointRequest("CHAT", "  ", "mock",
                 null, null, null, null, null, null, null, null);
 
         assertTrue(assertThrows(DevMindException.class, () -> service.create(req))
@@ -131,49 +132,62 @@ class ModelEndpointServiceTest {
     }
 
     @Test
+    void rejectsEmbeddingKindOnCreate() {
+        ModelEndpointRequest req = new ModelEndpointRequest("EMBEDDING", "向量", "openai-compatible",
+                "https://api.example.com/v1", null, "bge-m3", null, null, null, null, null);
+
+        DevMindException ex = assertThrows(DevMindException.class, () -> service.create(req));
+
+        assertEquals(400, ex.getErrorCode().getStatus());
+        assertTrue(ex.getMessage().contains("EMBEDDING"), ex.getMessage());
+        assertTrue(ex.getMessage().contains("下线"), "提示要说明去向量化的来由: " + ex.getMessage());
+    }
+
+    @Test
     void openAiRequiresBaseUrlThenModelThenHttpScheme() {
-        ModelEndpointRequest noUrl = new ModelEndpointRequest("EMBEDDING", "X", "openai-compatible",
-                "", null, "bge", null, null, null, null, null);
+        ModelEndpointRequest noUrl = new ModelEndpointRequest("CHAT", "X", "openai-compatible",
+                "", null, "gpt", null, null, null, null, null);
         assertTrue(assertThrows(DevMindException.class, () -> service.create(noUrl))
                 .getMessage().contains("baseUrl"));
 
-        ModelEndpointRequest noModel = new ModelEndpointRequest("EMBEDDING", "X", "openai-compatible",
+        ModelEndpointRequest noModel = new ModelEndpointRequest("CHAT", "X", "openai-compatible",
                 "https://api.example.com/v1", null, "", null, null, null, null, null);
         assertTrue(assertThrows(DevMindException.class, () -> service.create(noModel))
                 .getMessage().contains("model"));
 
-        ModelEndpointRequest badScheme = new ModelEndpointRequest("EMBEDDING", "X", "openai-compatible",
-                "file:///etc/passwd", null, "bge", null, null, null, null, null);
+        ModelEndpointRequest badScheme = new ModelEndpointRequest("CHAT", "X", "openai-compatible",
+                "file:///etc/passwd", null, "gpt", null, null, null, null, null);
         assertTrue(assertThrows(DevMindException.class, () -> service.create(badScheme))
                 .getMessage().contains("http"));
     }
 
     @Test
-    void rejectsOutOfRangeTimeoutAndBatch() {
-        ModelEndpointRequest slow = new ModelEndpointRequest("EMBEDDING", "X", "openai-compatible",
-                "https://api.example.com/v1", null, "bge", 9999, null, null, null, null);
+    void rejectsOutOfRangeTimeout() {
+        ModelEndpointRequest slow = new ModelEndpointRequest("CHAT", "X", "openai-compatible",
+                "https://api.example.com/v1", null, "gpt", 9999, null, null, null, null);
         assertTrue(assertThrows(DevMindException.class, () -> service.create(slow))
                 .getMessage().contains("timeoutSeconds"));
+    }
 
-        ModelEndpointRequest zeroBatch = new ModelEndpointRequest("EMBEDDING", "X", "openai-compatible",
-                "https://api.example.com/v1", null, "bge", null, 0, null, null, null);
-        assertTrue(assertThrows(DevMindException.class, () -> service.create(zeroBatch))
+    @Test
+    void legacyEmbeddingUpdateStillValidatesVectorOnlyFields() {
+        // 存量 EMBEDDING 记录可更新（CAP-116 只拦新建），其向量语义字段仍按旧口径校验
+        stored(1L, ModelEndpointEntity.PROVIDER_OPENAI, false, ModelEndpointEntity.STATUS_ACTIVE);
+
+        assertTrue(assertThrows(DevMindException.class, () -> service.update(1L,
+                        new ModelEndpointRequest(null, null, null, null, null, null, null, 0, null, null, null)))
                 .getMessage().contains("batchSize"));
-
-        ModelEndpointRequest badTopK = new ModelEndpointRequest("EMBEDDING", "X", "mock",
-                null, null, null, null, null, 0, null, null);
-        assertTrue(assertThrows(DevMindException.class, () -> service.create(badTopK))
+        assertTrue(assertThrows(DevMindException.class, () -> service.update(1L,
+                        new ModelEndpointRequest(null, null, null, null, null, null, null, null, 0, null, null)))
                 .getMessage().contains("topK"));
-
-        ModelEndpointRequest badThreshold = new ModelEndpointRequest("EMBEDDING", "X", "mock",
-                null, null, null, null, null, null, 1.5, null);
-        assertTrue(assertThrows(DevMindException.class, () -> service.create(badThreshold))
+        assertTrue(assertThrows(DevMindException.class, () -> service.update(1L,
+                        new ModelEndpointRequest(null, null, null, null, null, null, null, null, null, 1.5, null)))
                 .getMessage().contains("threshold"));
     }
 
     @Test
     void rejectsUnknownStatus() {
-        ModelEndpointRequest req = new ModelEndpointRequest("EMBEDDING", "X", "mock",
+        ModelEndpointRequest req = new ModelEndpointRequest("CHAT", "X", "mock",
                 null, null, null, null, null, null, null, "paused");
 
         assertTrue(assertThrows(DevMindException.class, () -> service.create(req))
@@ -181,15 +195,15 @@ class ModelEndpointServiceTest {
     }
 
     @Test
-    void mockProviderNeedsNoTransportAndReportsNoDimensionsUntilProbed() {
-        ModelEndpointRequest req = new ModelEndpointRequest("EMBEDDING", "内置 Mock", "mock",
+    void mockProviderNeedsNoTransportAndStaysNonDefault() {
+        ModelEndpointRequest req = new ModelEndpointRequest("CHAT", "内置 Mock", "mock",
                 null, null, null, null, null, null, null, null);
 
         ModelEndpointApiView view = service.create(req);
 
         assertEquals(ModelEndpointEntity.PROVIDER_MOCK, view.provider());
         assertNull(view.baseUrl());
-        assertNull(view.dimensions(), "维度只能由连接测试探测写入，新建时必须为空");
+        assertNull(view.dimensions(), "CAP-116 起没有任何写入维度的路径，新建必须为空");
         assertFalse(view.hasApiKey());
         assertEquals(ModelEndpointEntity.STATUS_ACTIVE, view.status(), "未传 status 应落 active");
         assertFalse(view.isDefault(), "新建端点不应自动成为平台默认");
@@ -199,6 +213,7 @@ class ModelEndpointServiceTest {
 
     @Test
     void updateKeepsExistingApiKeyWhenBlank() {
+        // 存量 EMBEDDING 记录（CAP-116 已停用）仍可更新名称/凭据
         ModelEndpointEntity e = stored(1L, ModelEndpointEntity.PROVIDER_OPENAI, false,
                 ModelEndpointEntity.STATUS_ACTIVE);
         e.setApiKeyEnc(cipher.encrypt("sk-original"));
@@ -264,7 +279,7 @@ class ModelEndpointServiceTest {
         assertNull(view.topK(), "对话端点不吃检索参数");
         assertNull(view.threshold());
         assertEquals(32, view.batchSize(), "batchSize 列 NOT NULL：保留默认值但不使用");
-        assertNull(view.dimensions(), "维度只能由向量探针写入");
+        assertNull(view.dimensions(), "CAP-116 起没有任何写入维度的路径");
     }
 
     @Test
@@ -306,19 +321,33 @@ class ModelEndpointServiceTest {
 
     @Test
     void setDefaultClearsOldDefaultInSameTransaction() {
-        stored(1L, ModelEndpointEntity.PROVIDER_OPENAI, false, ModelEndpointEntity.STATUS_ACTIVE);
+        stored(1L, ModelEndpointEntity.KIND_CHAT, ModelEndpointEntity.PROVIDER_OPENAI, false,
+                ModelEndpointEntity.STATUS_ACTIVE);
 
         ModelEndpointApiView view = service.setDefault(1L);
 
-        verify(repo).clearDefaultExcept(eq(ModelEndpointEntity.KIND_EMBEDDING), eq(1L), any(Instant.class));
+        verify(repo).clearDefaultExcept(eq(ModelEndpointEntity.KIND_CHAT), eq(1L), any(Instant.class));
         assertTrue(view.isDefault());
     }
 
     @Test
     void setDefaultRejectsDisabledEndpoint() {
-        stored(1L, ModelEndpointEntity.PROVIDER_OPENAI, false, ModelEndpointEntity.STATUS_DISABLED);
+        stored(1L, ModelEndpointEntity.KIND_CHAT, ModelEndpointEntity.PROVIDER_OPENAI, false,
+                ModelEndpointEntity.STATUS_DISABLED);
 
         assertThrows(DevMindException.class, () -> service.setDefault(1L));
+        verify(repo, never()).clearDefaultExcept(anyString(), anyLong(), any(Instant.class));
+    }
+
+    @Test
+    void setDefaultRejectsLegacyEmbeddingEndpoint() {
+        // CAP-116：EMBEDDING 无任何消费方，存量记录保留展示但不再参与默认解析
+        stored(1L, ModelEndpointEntity.PROVIDER_OPENAI, false, ModelEndpointEntity.STATUS_ACTIVE);
+
+        DevMindException ex = assertThrows(DevMindException.class, () -> service.setDefault(1L));
+
+        assertEquals(409, ex.getErrorCode().getStatus());
+        assertTrue(ex.getMessage().contains("下线"), ex.getMessage());
         verify(repo, never()).clearDefaultExcept(anyString(), anyLong(), any(Instant.class));
     }
 
@@ -368,40 +397,24 @@ class ModelEndpointServiceTest {
         verify(repo, never()).delete(any());
     }
 
-    // ---------------- FR-04 解析链 ----------------
+    // ---------------- FR-04 解析（CAP-116 起只剩「按 kind 的平台默认」与「按 id 取活跃端点」两问） ----------------
 
     @Test
-    void resolvePrefersKbOverride() {
-        stored(7L, ModelEndpointEntity.PROVIDER_MOCK, false, ModelEndpointEntity.STATUS_ACTIVE);
-
-        Optional<ModelEndpointView> resolved = service.resolve(7L);
-
-        assertTrue(resolved.isPresent());
-        assertEquals(7L, resolved.get().id());
-    }
-
-    @Test
-    void resolveFallsBackToPlatformDefaultWhenOverrideDisabled() {
-        stored(7L, ModelEndpointEntity.PROVIDER_MOCK, false, ModelEndpointEntity.STATUS_DISABLED);
-        ModelEndpointEntity def = stored(9L, ModelEndpointEntity.PROVIDER_OPENAI, true,
-                ModelEndpointEntity.STATUS_ACTIVE);
-        when(repo.findFirstByKindAndIsDefaultTrueAndStatus(
-                ModelEndpointEntity.KIND_EMBEDDING, ModelEndpointEntity.STATUS_ACTIVE))
-                .thenReturn(Optional.of(def));
-
-        Optional<ModelEndpointView> resolved = service.resolve(7L);
-
-        assertEquals(9L, resolved.orElseThrow().id(), "库级端点停用应回落平台默认");
-    }
-
-    @Test
-    void resolveReturnsEmptyWhenNothingUsable() {
+    void lookupsReturnEmptyWhenNothingUsable() {
         when(repo.findFirstByKindAndIsDefaultTrueAndStatus(anyString(), anyString()))
                 .thenReturn(Optional.empty());
 
-        assertTrue(service.resolve(null).isEmpty(), "无默认端点时必须返回 empty（由调用方降级，不回落 mock）");
-        assertTrue(service.defaultEndpoint().isEmpty());
+        assertTrue(service.defaultEndpoint(ModelEndpointView.KIND_CHAT).isEmpty(),
+                "无默认端点时必须返回 empty（由调用方降级，不回落 mock）");
         assertTrue(service.activeEndpoint(404L).isEmpty());
+    }
+
+    @Test
+    void activeEndpointFiltersOutDisabledRecords() {
+        stored(7L, ModelEndpointEntity.KIND_CHAT, ModelEndpointEntity.PROVIDER_MOCK, false,
+                ModelEndpointEntity.STATUS_DISABLED);
+
+        assertTrue(service.activeEndpoint(7L).isEmpty(), "停用端点不参与解析");
     }
 
     @Test
@@ -420,15 +433,9 @@ class ModelEndpointServiceTest {
 
     @Test
     void defaultEndpointNeverFallsBackAcrossKinds() {
-        ModelEndpointEntity vector = stored(3L, ModelEndpointEntity.PROVIDER_OPENAI, true,
-                ModelEndpointEntity.STATUS_ACTIVE);
-        when(repo.findFirstByKindAndIsDefaultTrueAndStatus(
-                ModelEndpointEntity.KIND_EMBEDDING, ModelEndpointEntity.STATUS_ACTIVE))
-                .thenReturn(Optional.of(vector));
-
+        // 库里哪怕躺着一条「默认」的存量 EMBEDDING（CAP-116 前的历史值），查 CHAT 默认也必须落空
         assertTrue(service.defaultEndpoint(ModelEndpointView.KIND_CHAT).isEmpty(),
-                "没配对话默认端点就是没配——拿向量端点去对话是必坏的组合，不许跨类型回落");
-        assertEquals(3L, service.defaultEndpoint().orElseThrow().id(), "无参版仍是向量一侧，行为不变");
+                "没配对话默认端点就是没配——拿别的类型的端点去对话是必坏的组合，不许跨类型回落");
     }
 
     // ---------------- SPI 视图与密钥暴露面 ----------------
@@ -522,7 +529,7 @@ class ModelEndpointServiceTest {
 
     @Test
     void providerMustMatchKind() {
-        // EMBEDDING + laya 落库了必错（探针会拿兜底路径去打 /embeddings），必须在入口拦住
+        // EMBEDDING + laya 落库了必错；CAP-116 起 EMBEDDING 在 kind 白名单处就被拦下（一样不许进库）
         assertThrows(DevMindException.class, () -> service.create(new ModelEndpointRequest(
                 "EMBEDDING", "向量", "laya", "http://127.0.0.1:8377", null, "bge-m3",
                 5, null, null, null, null)));

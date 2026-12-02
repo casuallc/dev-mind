@@ -1,8 +1,9 @@
 package com.devmind.common.model;
 
 /**
- * CAP-48 模型调用失败基类：embedding（FR-05，{@link EmbeddingCallException}）与
- * 对话（FR-11，{@code OpenAiCompatChat}）都归到它下面。
+ * CAP-48 模型调用失败基类：对话（FR-11，{@code OpenAiCompatChat}）、决策
+ * （CAP-55，{@link LayaDecisionException}）等模型调用失败都归到它下面。
+ * （CAP-116：向量调用链随 EMBEDDING 端点下线，原 EmbeddingCallException 已删除。）
  *
  * <p>消息已脱敏（剔除形如 {@code sk-...} 与 {@code Bearer ...} 的片段），可安全落库与回显。</p>
  *
