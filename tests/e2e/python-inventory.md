@@ -1,6 +1,6 @@
 # Python 测试迁移清单
 
-共 66 个归档 Python 脚本（tests/legacy/**）。由 python_inventory.py 生成；只静态读取，不执行脚本。
+共 59 个归档 Python 脚本（tests/legacy/**）。由 python_inventory.py 生成；只静态读取，不执行脚本。
 信号仅帮助审核，不代表已验证的前置或安全结论。legacy 不能直接批量导入可执行套件。
 
 | 脚本 | 状态 | 静态信号 | 替代/审核说明 |

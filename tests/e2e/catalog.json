@@ -185,6 +185,13 @@
       "suite": "regression",
       "owner": "integration",
       "cap": "CAP-112"
+    },
+    {
+      "id": "regression.knowledge-m1-lifecycle",
+      "test": "Regression.test_knowledge_m1_lifecycle",
+      "suite": "regression",
+      "owner": "knowledge",
+      "cap": "CAP-117"
     }
   ]
 }
