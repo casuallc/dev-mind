@@ -46,7 +46,7 @@ Guidance for Claude Code when working in this repository.
 | devmind-common | 公共契约（错误码、SPI、DomainEvent、`agent.runtime` 会话内核——状态机/事件流/CLI 协议，CAP-30 起 session/chat 共享） |
 | devmind-auth | CAP-01 认证/RBAC（JWT HS256） |
 | devmind-project | CAP-02 项目管理 + CAP-13 研发主线（Requirement/Design/WorkItem） |
-| devmind-docs / knowledge / skill | CAP-03 文档库 / CAP-04 知识库 / Skill 管理 |
+| devmind-docs / skill | CAP-03 文档库 / Skill 管理（知识库模块已下线待重做） |
 | devmind-session | CAP-05 项目开发会话（headless claude + worktree；CAP-31 多库聚合目录 + 远程 diff；CAP-34 起零执行、纯调度 runner） |
 | devmind-chat | CAP-30 通用问答（无项目纯问答，个人组 /chats，复用 common 会话内核） |
 | devmind-agent / agent-runner | CAP-21 节点注册/指令下发（WS）/ CAP-34 上下文包端点 ｜ runner 执行体（瘦 jar 无 Spring，拉包物化 + 起 claude） |
