@@ -220,6 +220,18 @@ public class AttachmentService {
         return AttachmentView.of(ent);
     }
 
+    /**
+     * CAP-117：平台内部流程的 scope 切换（如知识库审核发布时把源文件 PRIVATE→SHARED）。
+     * 跳过 owner 校验——scope 转移是平台动作，调用方已用自身权限模型把关（审核人不必是上传者）。
+     * 仅限服务端服务间调用，禁止暴露给任何 Controller。
+     */
+    public void updateScopeSystem(String attachmentId, String scope) {
+        AttachmentEntity ent = repo.findById(attachmentId)
+                .orElseThrow(() -> new DevMindException(ErrorCode.NOT_FOUND, "附件不存在: " + attachmentId));
+        ent.setScope(scope);
+        repo.save(ent);
+    }
+
     /** 硬删：删行 + 删盘文件（盘文件缺失仅 warn）。 */
     public void delete(String attachmentId) {
         AttachmentEntity ent = requireOwned(attachmentId);

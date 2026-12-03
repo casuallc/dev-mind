@@ -12,9 +12,9 @@ public interface KnowledgeEntityRepository extends JpaRepository<KnowledgeEntity
 
     Optional<KnowledgeEntity> findByEntityTypeAndName(String entityType, String name);
 
-    /** 列表检索：类型可选、关键字按名称/短码/描述模糊（keyword 只出现在 concat 参数位时需 cast 防 PG bytea） */
-    @Query("select e from KnowledgeEntity e where (:type is null or e.entityType = :type)"
-            + " and (:kw is null or lower(e.name) like concat('%', lower(cast(:kw as string)), '%')"
+    /** 列表检索：类型可选、关键字按名称/短码/描述模糊（裸参数空判/concat 参数位 cast 防 PG 推断失败/bytea） */
+    @Query("select e from KnowledgeEntity e where (cast(:type as string) is null or e.entityType = :type)"
+            + " and (cast(:kw as string) is null or lower(e.name) like concat('%', lower(cast(:kw as string)), '%')"
             + " or lower(e.code) like concat('%', lower(cast(:kw as string)), '%')"
             + " or lower(e.description) like concat('%', lower(cast(:kw as string)), '%'))"
             + " order by e.entityType asc, e.name asc")
