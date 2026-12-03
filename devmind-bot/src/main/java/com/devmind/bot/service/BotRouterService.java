@@ -1007,7 +1007,7 @@ public class BotRouterService implements BotMessageHandler {
             }
             if (chatId == null) {
                 ChatView view = chatManager.create(new CreateChatRequest(
-                        text, null, null, null, null, null, "MODEL", null));
+                        text, null, null, null, null, "MODEL", null));
                 chatId = view.id();
                 binding.setChatSessionId(chatId);
                 binding.touch();

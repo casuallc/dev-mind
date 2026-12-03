@@ -122,8 +122,7 @@ class ChatManagerListPageTest {
         return new ChatManagerService(fakeIdentity(), noopPublisher,
                 repo, eventRepo, saver, props, JsonMapper.builder().build(),
                 emptyProvider(), emptyProvider(), emptyProvider(),
-                emptyProvider(), emptyProvider(), emptyProvider(),
-                null, null);
+                emptyProvider(), emptyProvider());
     }
 
     private static Map<String, ChatSessionEntity> storeOf(List<ChatSessionEntity> chats) {
