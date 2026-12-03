@@ -3,6 +3,7 @@ package com.devmind.knowledge.controller;
 import com.devmind.auth.IdentityService;
 import com.devmind.knowledge.dto.RelationProposeRequest;
 import com.devmind.knowledge.dto.RelationView;
+import com.devmind.knowledge.gateway.KnowledgeAccessGateway;
 import com.devmind.knowledge.service.RelationService;
 import jakarta.validation.Valid;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -21,17 +22,24 @@ import java.util.List;
 public class KnowledgeRelationController {
 
     private final RelationService relationService;
+    private final KnowledgeAccessGateway gateway;
     private final IdentityService identityService;
 
-    public KnowledgeRelationController(RelationService relationService, IdentityService identityService) {
+    public KnowledgeRelationController(RelationService relationService,
+                                       KnowledgeAccessGateway gateway,
+                                       IdentityService identityService) {
         this.relationService = relationService;
+        this.gateway = gateway;
         this.identityService = identityService;
     }
 
-    /** 双向列出关系（documentId 为空 = 全量）。 */
+    /** 双向列出关系（documentId 为空 = 全量）；两端文档任一不可见的关系被过滤（不泄露草稿存在性）。 */
     @GetMapping
     public List<RelationView> list(@RequestParam(name = "documentId", required = false) Long documentId) {
-        return relationService.list(documentId);
+        return relationService.list(documentId).stream()
+                .filter(v -> gateway.isVisible(v.sourceDocumentId())
+                        && gateway.isVisible(v.targetDocumentId()))
+                .toList();
     }
 
     /** 提案：PROPOSED 待确认，全员可提。 */
