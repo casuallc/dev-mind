@@ -8,6 +8,7 @@ const SELECT_PREFIXES: Array<[string, string]> = [
   ['/admin/notifications', '/admin/notifications'], // 通知管理（页内视图 ?view=channels/prefs）
   ['/admin/projects', '/admin/projects'], // 列表 + 设置子路由
   ['/admin/docs', '/admin/docs'], // 列表 + 编辑器
+  ['/admin/knowledge', '/admin/knowledge'], // CAP-117 知识库（页内视图 ?view=documents/entities/relations）
   ['/projects/', '/requirements'], // /projects/:id/requirements/:rid → 需求
   ['/context', '/context'],
   ['/terminal-workspaces', '/terminal-workspaces'],
