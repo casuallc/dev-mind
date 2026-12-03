@@ -32,10 +32,7 @@ import type {
   KnowledgeVersion,
   KnowledgeVersionDetail,
   LifecycleReport,
-  NegativeFeedbackReport,
   ReindexResult,
-  SolutionSaveInput,
-  SolutionSaveResult,
   SyncSubmitResult,
 } from './types'
 
@@ -133,10 +130,6 @@ export const indexHealth = () => api.get<IndexHealth>('/knowledge/index/health')
 export const adminIndexStats = () => api.get<AdminIndexStats>('/knowledge/admin/index/stats')
 export const adminRebuild = () => api.post<AdminRebuildSubmit>('/knowledge/admin/rebuild')
 
-/** CAP-84 FR-24：把指定轮次的方案回答沉淀为 CAP-03 文档（含证据附录） */
-export const saveSolution = (chatId: string, input: SolutionSaveInput = {}) =>
-  api.post<SolutionSaveResult>(`/knowledge/solutions/${chatId}/save`, input)
-
 // ---------------- 飞书导入（CAP-45） ----------------
 
 export const listFeishuIntegrations = () => api.get<FeishuIntegration[]>('/knowledge/feishu/integrations')
@@ -174,10 +167,6 @@ export const listEntryVersions = (id: number) =>
   api.get<KnowledgeVersion[]>(`/knowledge/entries/${id}/versions`)
 export const getEntryVersion = (id: number, version: number) =>
   api.get<KnowledgeVersionDetail>(`/knowledge/entries/${id}/versions/${version}`)
-
-/** CAP-84 FR-25 负面反馈 Top 文档（ADMIN） */
-export const negativeFeedbackTop = (days = 30, limit = 20) =>
-  api.get<NegativeFeedbackReport>(`/chats/admin/knowledge-feedback/top?days=${days}&limit=${limit}`)
 
 // ---------------- 提案（inbox） ----------------
 

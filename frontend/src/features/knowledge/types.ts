@@ -171,24 +171,6 @@ export interface AdminRebuildSubmit {
   entries: number
 }
 
-/** CAP-84 FR-24 一键沉淀方案为文档 */
-export interface SolutionSaveInput {
-  /** 指定轮次（不传 = 最近一轮回答） */
-  turnSeq?: number
-  title?: string
-  kind?: 'design' | 'report'
-  projectId?: string
-  requirementId?: string
-  tags?: string[]
-}
-
-export interface SolutionSaveResult {
-  documentId: number
-  versionNo: number
-  title: string
-  kind: string
-}
-
 /** CAP-84 FR-15 文档当前索引分块 */
 export interface KnowledgeChunk {
   id: number
@@ -222,47 +204,6 @@ export interface ClassifyPreviewItem {
   docType: DocType
   inferred: boolean
   tags: string[]
-}
-
-/** CAP-84 FR-25 消息级答案反馈 */
-export interface KnowledgeFeedback {
-  id: number
-  chatId: string
-  turnSeq: number
-  useful: boolean
-  reason: string | null
-  mode: string | null
-  refs: KnowledgeFeedbackRef[]
-  createdBy: string
-  createdAt: string
-  updatedAt: string
-}
-
-export interface KnowledgeFeedbackRef {
-  entryId: number | null
-  kbId: number | null
-  chunkId: number | null
-  citationNo: number | null
-  entryName: string | null
-}
-
-/** CAP-84 FR-25 负面反馈 Top 文档 */
-export interface NegativeFeedbackReport {
-  since: string
-  feedbackTotal: number
-  negativeTotal: number
-  docs: NegativeFeedbackDoc[]
-}
-
-export interface NegativeFeedbackDoc {
-  entryId: number
-  entryName: string | null
-  kbId: number | null
-  negativeCount: number
-  totalCount: number
-  negativeRate: number
-  reasons: { reason: string; count: number }[]
-  lastNegativeAt: string | null
 }
 
 // ---------------- CAP-85 知识治理（ADMIN） ----------------

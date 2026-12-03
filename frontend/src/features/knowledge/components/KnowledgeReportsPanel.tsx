@@ -1,4 +1,4 @@
-// CAP-86 v3 质量报告页：跨库质量报告 = 生命周期 / 近重复 / 反馈 / 检索评测。
+// CAP-86 v3 质量报告页：跨库质量报告 = 生命周期 / 近重复 / 检索评测。
 // 视图切换由页面 Card title 内的 Segmented 承载；重报表手动触发，轻报表进视图即加载。
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import {
@@ -27,7 +27,6 @@ import {
   evalReport as fetchEvalReport,
   lifecycleReport,
   listBases,
-  negativeFeedbackTop,
   reviewEntry,
 } from '../api'
 import type {
@@ -39,8 +38,6 @@ import type {
   KnowledgeBase,
   LifecycleItem,
   LifecycleReport,
-  NegativeFeedbackDoc,
-  NegativeFeedbackReport,
 } from '../types'
 import { DOC_TYPE_LABEL } from '../types'
 import FitTable from '../../../shared/components/FitTable'
@@ -371,133 +368,6 @@ function DuplicatesSection({
   )
 }
 
-// ---------------- 反馈治理 ----------------
-
-function FeedbackSection({
-  kbName,
-  onOpenEntry,
-}: {
-  kbName: Map<number, string>
-  onOpenEntry: (entryId: number) => void
-}) {
-  const [feedback, setFeedback] = useState<NegativeFeedbackReport | null>(null)
-  const [loading, setLoading] = useState(false)
-  const [days, setDays] = useState(30)
-
-  const load = useCallback(async () => {
-    setLoading(true)
-    try {
-      setFeedback(await negativeFeedbackTop(days, 20))
-    } catch (e) {
-      showError(e, '加载反馈统计失败')
-    } finally {
-      setLoading(false)
-    }
-  }, [days])
-
-  useEffect(() => {
-    load()
-  }, [load])
-
-  const columns: ColumnsType<NegativeFeedbackDoc> = [
-    {
-      title: '文档',
-      key: 'doc',
-      ellipsis: true,
-      render: (_, r) => (
-        <Space direction="vertical" size={2}>
-          <Typography.Link onClick={() => onOpenEntry(r.entryId)}>
-            {r.entryName ?? `文档 #${r.entryId}`}
-          </Typography.Link>
-          <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-            {r.kbId ? kbName.get(r.kbId) ?? `库 #${r.kbId}` : '（库已删除）'}
-          </Typography.Text>
-        </Space>
-      ),
-    },
-    {
-      title: '负面 / 总反馈',
-      width: 140,
-      render: (_, r) => (
-        <Space size={6}>
-          <Tag color="red">{r.negativeCount} 负面</Tag>
-          <Typography.Text type="secondary">共 {r.totalCount}</Typography.Text>
-        </Space>
-      ),
-    },
-    {
-      title: '负面率',
-      dataIndex: 'negativeRate',
-      width: 100,
-      render: (v: number) => (
-        <Tag color={v >= 0.5 ? 'red' : v >= 0.3 ? 'orange' : 'default'}>{Math.round(v * 100)}%</Tag>
-      ),
-    },
-    {
-      title: '主要原因',
-      key: 'reasons',
-      render: (_, r) =>
-        r.reasons.length > 0 ? (
-          <Space size={4} wrap>
-            {r.reasons.map((x) => (
-              <Tag key={x.reason} color="volcano">
-                {x.reason} ×{x.count}
-              </Tag>
-            ))}
-          </Space>
-        ) : (
-          '-'
-        ),
-    },
-    {
-      title: '最近负面时间',
-      dataIndex: 'lastNegativeAt',
-      width: 165,
-      render: (v: string | null) => (v ? fmtTime(v) : '-'),
-    },
-  ]
-
-  return (
-    <div style={sectionFlexStyle}>
-      <Space style={{ marginBottom: 12, flexShrink: 0 }} wrap>
-        <Select
-          value={days}
-          onChange={setDays}
-          style={{ width: 110 }}
-          options={[
-            { value: 7, label: '近 7 天' },
-            { value: 30, label: '近 30 天' },
-            { value: 90, label: '近 90 天' },
-          ]}
-        />
-        <Button icon={<ReloadOutlined />} loading={loading} onClick={load}>
-          刷新
-        </Button>
-        {feedback && (
-          <>
-            <Tag color="blue">反馈总数 {feedback.feedbackTotal}</Tag>
-            <Tag color="red">无用 {feedback.negativeTotal}</Tag>
-            <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-              统计自 {fmtTime(feedback.since)}
-            </Typography.Text>
-          </>
-        )}
-      </Space>
-      <Typography.Paragraph type="secondary" style={{ marginTop: 0, flexShrink: 0 }}>
-        聚合知识会话里「无用」反馈命中的文档，按负面数排序；到文档详情查看分块并补充/重写内容后重建索引。
-      </Typography.Paragraph>
-      <FitTable<NegativeFeedbackDoc>
-        rowKey={(r) => String(r.entryId)}
-        loading={loading}
-        columns={columns}
-        dataSource={feedback?.docs ?? []}
-        pagination={LIST_PAGINATION}
-        locale={{ emptyText: '区间内没有负面反馈。' }}
-      />
-    </div>
-  )
-}
-
 // ---------------- 检索评测 ----------------
 
 function EvalSection({ bases }: { bases: KnowledgeBase[] }) {
@@ -673,12 +543,11 @@ function EvalSection({ bases }: { bases: KnowledgeBase[] }) {
 
 // ---------------- 面板 ----------------
 
-export type ReportsView = 'lifecycle' | 'duplicates' | 'feedback' | 'eval'
+export type ReportsView = 'lifecycle' | 'duplicates' | 'eval'
 
 export const REPORT_VIEW_OPTIONS: { value: ReportsView; label: string }[] = [
   { value: 'lifecycle', label: '生命周期' },
   { value: 'duplicates', label: '近重复' },
-  { value: 'feedback', label: '答案反馈' },
   { value: 'eval', label: '检索评测' },
 ]
 
@@ -686,7 +555,6 @@ export const REPORT_VIEW_OPTIONS: { value: ReportsView; label: string }[] = [
 export const REPORT_VIEW_PERMISSIONS: Record<ReportsView, string> = {
   lifecycle: 'admin.knowledge-reports.tab.lifecycle',
   duplicates: 'admin.knowledge-reports.tab.duplicates',
-  feedback: 'admin.knowledge-reports.tab.feedback',
   eval: 'admin.knowledge-reports.tab.eval',
 }
 
@@ -714,7 +582,6 @@ export default function KnowledgeReportsPanel({ view }: { view: ReportsView }) {
     <div style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column' }}>
       {view === 'lifecycle' && <LifecycleSection kbName={kbName} onOpenEntry={openEntry} />}
       {view === 'duplicates' && <DuplicatesSection kbName={kbName} onOpenEntry={openEntry} />}
-      {view === 'feedback' && <FeedbackSection kbName={kbName} onOpenEntry={openEntry} />}
       {view === 'eval' && <EvalSection bases={bases} />}
       <KnowledgeEntryDrawer
         entryId={entryDetail?.entryId}

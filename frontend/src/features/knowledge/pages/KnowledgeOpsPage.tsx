@@ -20,7 +20,6 @@ import {
   lifecycleReport,
   listBases,
   listEnrichEntries,
-  negativeFeedbackTop,
   reviewEntry,
   runEntryEnrich,
 } from '../api'
@@ -29,7 +28,6 @@ import type {
   KnowledgeBase,
   KnowledgeSearchV2Hit,
   LifecycleReport,
-  NegativeFeedbackReport,
 } from '../types'
 import KnowledgeSearchView from '../components/KnowledgeSearchView'
 import KnowledgeEnrichView from '../components/KnowledgeEnrichView'
@@ -49,7 +47,7 @@ const OPS_TAB_PERMISSIONS: Record<OpsTab, string> = {
   search: 'admin.knowledge-ops.tab.search',
   enrich: 'admin.knowledge-ops.tab.enrich',
 }
-type TodoKind = 'review' | 'enrich' | 'feedback'
+type TodoKind = 'review' | 'enrich'
 type TodoFilter = 'all' | TodoKind
 
 interface TodoRow {
@@ -65,14 +63,12 @@ interface TodoRow {
 const KIND_META: Record<TodoKind, { color: string; text: string; action: string }> = {
   review: { color: 'gold', text: '待复核', action: '登记复核' },
   enrich: { color: 'red', text: '增强失败', action: '重试增强' },
-  feedback: { color: 'volcano', text: '负面反馈', action: '查看文档' },
 }
 
 const TODO_FILTER_OPTIONS: { value: TodoFilter; label: string }[] = [
   { value: 'all', label: '全部' },
   { value: 'review', label: '待复核' },
   { value: 'enrich', label: '增强失败' },
-  { value: 'feedback', label: '负面反馈' },
 ]
 
 export default function KnowledgeOpsPage() {
@@ -106,7 +102,6 @@ export default function KnowledgeOpsPage() {
   const [bases, setBases] = useState<KnowledgeBase[]>([])
   const [lifecycle, setLifecycle] = useState<LifecycleReport | null>(null)
   const [enrichEntries, setEnrichEntries] = useState<EnrichEntry[]>([])
-  const [feedback, setFeedback] = useState<NegativeFeedbackReport | null>(null)
   const [loading, setLoading] = useState(false)
   const [todoFilter, setTodoFilter] = useState<TodoFilter>('all')
   const [entryDetail, setEntryDetail] = useState<{
@@ -129,15 +124,13 @@ export default function KnowledgeOpsPage() {
 
   const loadTodos = useCallback(async () => {
     setLoading(true)
-    const [lc, en, fb] = await Promise.allSettled([
+    const [lc, en] = await Promise.allSettled([
       lifecycleReport(14, 180),
       listEnrichEntries(kbId, 200),
-      negativeFeedbackTop(30, 20),
     ])
     if (lc.status === 'fulfilled') setLifecycle(lc.value)
     if (en.status === 'fulfilled') setEnrichEntries(en.value)
-    if (fb.status === 'fulfilled') setFeedback(fb.value)
-    const failed = [lc, en, fb].find((r) => r.status === 'rejected')
+    const failed = [lc, en].find((r) => r.status === 'rejected')
     if (failed) showError((failed as PromiseRejectedResult).reason, '部分待办数据加载失败')
     setLoading(false)
   }, [kbId])
@@ -181,30 +174,12 @@ export default function KnowledgeOpsPage() {
     [enrichEntries, kbId],
   )
 
-  const feedbackRows = useMemo<TodoRow[]>(
-    () =>
-      (feedback?.docs ?? [])
-        .filter((d) => !kbId || d.kbId === kbId)
-        .map((d) => ({
-          key: `feedback-${d.entryId}`,
-          kind: 'feedback' as const,
-          entryId: d.entryId,
-          name: d.entryName ?? `文档 #${d.entryId}`,
-          kbId: d.kbId,
-          detail: `${d.negativeCount}/${d.totalCount} 条负面 · ${
-            d.reasons.map((r) => `${r.reason}×${r.count}`).join('、') || '未填写原因'
-          }`,
-          time: d.lastNegativeAt,
-        })),
-    [feedback, kbId],
-  )
-
   const queue = useMemo(
     () =>
-      [...reviewRows, ...enrichRows, ...feedbackRows].filter(
+      [...reviewRows, ...enrichRows].filter(
         (r) => todoFilter === 'all' || r.kind === todoFilter,
       ),
-    [reviewRows, enrichRows, feedbackRows, todoFilter],
+    [reviewRows, enrichRows, todoFilter],
   )
 
   const onReview = (row: TodoRow) => {
@@ -287,14 +262,9 @@ export default function KnowledgeOpsPage() {
       key: 'action',
       width: 110,
       render: (_, r) => {
-        const allowed = r.kind === 'review' ? canReview : r.kind === 'enrich' ? canEnrich : true
+        const allowed = r.kind === 'review' ? canReview : canEnrich
         return allowed ? (
-          <Button
-            size="small"
-            onClick={() =>
-              r.kind === 'review' ? onReview(r) : r.kind === 'enrich' ? onEnrich(r) : setEntryDetail({ entryId: r.entryId })
-            }
-          >
+          <Button size="small" onClick={() => (r.kind === 'review' ? onReview(r) : onEnrich(r))}>
             {KIND_META[r.kind].action}
           </Button>
         ) : null
@@ -304,7 +274,7 @@ export default function KnowledgeOpsPage() {
 
   const tabHint =
     tab === 'tasks'
-      ? '跨库待办收件箱：待复核、增强失败与负反馈集中处理；数据实时聚合，处理后刷新即可看到最新队列。'
+      ? '跨库待办收件箱：待复核与增强失败集中处理；数据实时聚合，处理后刷新即可看到最新队列。'
       : tab === 'search'
         ? '验证「这个问题能不能问出来」：跨库/单库检索调试，看命中文档与高亮片段。日常问知识请用 AI 问答。'
         : '自动补全文档元数据：按知识库分批生成分类、摘要与标签并重建索引，可对失败条目单独重试。'
@@ -315,7 +285,7 @@ export default function KnowledgeOpsPage() {
       return <Navigate to="/admin/knowledge/ops?tab=enrich" replace />
     }
     const next = new URLSearchParams()
-    if (viewParam && ['lifecycle', 'duplicates', 'feedback', 'eval'].includes(viewParam)) {
+    if (viewParam && ['lifecycle', 'duplicates', 'eval'].includes(viewParam)) {
       next.set('view', viewParam)
     }
     return (
@@ -373,14 +343,8 @@ export default function KnowledgeOpsPage() {
                 ...o,
                 label:
                   o.value === 'all'
-                    ? `全部（${reviewRows.length + enrichRows.length + feedbackRows.length}）`
-                    : `${o.label}（${
-                        o.value === 'review'
-                          ? reviewRows.length
-                          : o.value === 'enrich'
-                            ? enrichRows.length
-                            : feedbackRows.length
-                      }）`,
+                    ? `全部（${reviewRows.length + enrichRows.length}）`
+                    : `${o.label}（${o.value === 'review' ? reviewRows.length : enrichRows.length}）`,
               }))}
             />
           </Space>

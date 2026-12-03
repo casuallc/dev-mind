@@ -22,7 +22,6 @@ import {
 import {
   CloudDownloadOutlined,
   EditOutlined,
-  MessageOutlined,
   PlusOutlined,
   ReloadOutlined,
 } from '@ant-design/icons'
@@ -563,9 +562,6 @@ export default function KnowledgeBaseDetailPage() {
       }
       extra={
         <Space wrap>
-          <Link to={`/chats?kbId=${baseId}`}>
-            <Button icon={<MessageOutlined />}>用此库问答</Button>
-          </Link>
           <Button icon={<ReloadOutlined />} onClick={refreshAll}>
             刷新
           </Button>
