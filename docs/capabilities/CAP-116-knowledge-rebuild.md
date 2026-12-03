@@ -32,6 +32,13 @@
 > 6. **工具层是「效果不好」的正解，向量只是替罪羊**。当前消费侧只能把 chunk 片段塞给模型，
 >    AI 无法读目录、读章节、读全文；方案文档第 7 章的「AI 自主定位-阅读-综合」工具型知识库
 >    才是答案质量的结构性改善点。
+> 7. **外围消费先行剥离（2026-12-03 已落地）**：chat 知识绑定/检索注入/引用校验/答案反馈、
+>    方案沉淀跨模块链路（common `SolutionSourceProvider` SPI + knowledge SolutionService +
+>    `/solutions/{chatId}/save`）、场景绑定知识库（CAP-92 前后端）已全部移除；对应 CAP-46、
+>    CAP-84 FR-16~26、CAP-92 场景绑库视为已下线。存量列/表（chat_sessions.knowledge_*、
+>    chat_knowledge_refs、knowledge_feedback*、session_scenarios.knowledge_base_ids_json）
+>    留表不管。`KnowledgeRetriever` SPI 暂留 common 待 knowledge 模块整体退役时一并删除；
+>    auth 遗留权限点（sessions 沉淀、proposals 页签、反馈报表页签）随模块退役清理。
 
 ## 1. 目的
 
