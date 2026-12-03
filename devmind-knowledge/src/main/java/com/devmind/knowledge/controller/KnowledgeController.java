@@ -5,7 +5,6 @@ import com.devmind.common.integration.FeishuDocFetcher.FeishuIntegration;
 import com.devmind.common.knowledge.KnowledgeRetriever;
 import com.devmind.knowledge.FeishuImportService;
 import com.devmind.knowledge.KnowledgeBaseService;
-import com.devmind.knowledge.SolutionService;
 import com.devmind.knowledge.dto.ClassifyPreviewItem;
 import com.devmind.knowledge.dto.ClassifyPreviewRequest;
 import com.devmind.knowledge.dto.EntryRequest;
@@ -25,8 +24,6 @@ import com.devmind.knowledge.dto.KnowledgeVersionView;
 import com.devmind.knowledge.dto.ProposalRequest;
 import com.devmind.knowledge.dto.ProposalView;
 import com.devmind.knowledge.dto.ReindexResult;
-import com.devmind.knowledge.dto.SolutionSaveRequest;
-import com.devmind.knowledge.dto.SolutionSaveResult;
 import com.devmind.knowledge.index.KnowledgeIndexService;
 import com.devmind.knowledge.ingest.LocalImportService;
 import com.devmind.knowledge.retrieve.KnowledgeSearchService;
@@ -55,21 +52,18 @@ public class KnowledgeController {
     private final LocalImportService localImportService;
     private final KnowledgeSearchService searchService;
     private final KnowledgeIndexService indexService;
-    private final SolutionService solutionService;
 
     public KnowledgeController(KnowledgeBaseService service, KnowledgeRetriever retriever,
                                FeishuImportService feishuImportService,
                                LocalImportService localImportService,
                                KnowledgeSearchService searchService,
-                               KnowledgeIndexService indexService,
-                               SolutionService solutionService) {
+                               KnowledgeIndexService indexService) {
         this.service = service;
         this.retriever = retriever;
         this.feishuImportService = feishuImportService;
         this.localImportService = localImportService;
         this.searchService = searchService;
         this.indexService = indexService;
-        this.solutionService = solutionService;
     }
 
     // ---------------- 知识库（CAP-44 FR-07） ----------------
@@ -277,13 +271,6 @@ public class KnowledgeController {
     @PostMapping("/search/v2")
     public KnowledgeSearchV2Response searchV2(@RequestBody KnowledgeSearchV2Request req) {
         return searchService.searchDocuments(req);
-    }
-
-    /** CAP-84 FR-24 一键沉淀：取指定轮次方案正文，创建 CAP-03 文档（含证据附录）。 */
-    @PostMapping("/solutions/{chatId}/save")
-    public SolutionSaveResult saveSolution(@PathVariable String chatId,
-                                           @RequestBody(required = false) SolutionSaveRequest req) {
-        return solutionService.save(chatId, req);
     }
 
     // ---------------- 提案（FR-05/FR-06） ----------------

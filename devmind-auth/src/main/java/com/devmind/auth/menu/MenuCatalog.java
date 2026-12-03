@@ -37,7 +37,6 @@ public final class MenuCatalog {
             tab("top.chats", "list", "对话列表", 20),
             action("top.chats", "create", "新建问答", 10, true),
             action("top.chats", "manage", "管理问答（结束/挂起/恢复/删除）", 20, true),
-            action("top.chats", "save-solution", "保存方案", 30, true),
             tab("top.bookmarks", "mine", "我的收藏", 10),
             tab("top.bookmarks", "shared", "与我分享", 20),
             tab("top.bookmarks", "shares", "分享管理", 30),

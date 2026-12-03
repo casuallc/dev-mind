@@ -379,7 +379,6 @@ public final class ApiPermissionCatalog {
             rule("POST", "/api/chats/*/terminal/complete", "top.chats.action.manage"),
             rule("POST", "/api/chats/*/terminal/cancel", "top.chats.action.manage"),
             rule("DELETE", "/api/chats/*", "top.chats.action.manage"),
-            rule("POST", "/api/knowledge/solutions/*/save", "top.chats.action.save-solution"),
             rule("POST", "/api/bookmarks", "top.bookmarks.action.manage-bookmark"),
             rule("PUT", "/api/bookmarks/move", "top.bookmarks.action.manage-bookmark"),
             rule("POST", "/api/bookmarks/probe-batch", "top.bookmarks.action.manage-bookmark"),
