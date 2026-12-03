@@ -1,16 +1,15 @@
-// 项目管理聚合页（/admin/projects）：单一 Card，title 内 Segmented 切换六个视图（?tab= 驱动，URL 可分享）。
-// 六个视图均为「项目管理」域下的收口入口：项目列表 / 经验提案 / 命令模板 / 代码库 / 场景 / 执行审计。
+// 项目管理聚合页（/admin/projects）：单一 Card，title 内 Segmented 切换五个视图（?tab= 驱动，URL 可分享）。
+// 五个视图均为「项目管理」域下的收口入口：项目列表 / 命令模板 / 代码库 / 场景 / 执行审计。
 // 布局遵循 docs/core/前端内容区布局约定.md：Card title + Segmented（ScrollRow 包裹），extra 随视图切换，表格默认密度。
 import { useState } from 'react'
 import type { ReactNode } from 'react'
 import { Button, Card, Segmented, Space } from 'antd'
-import { BulbOutlined, PlusOutlined, ReloadOutlined, RobotOutlined } from '@ant-design/icons'
+import { PlusOutlined, ReloadOutlined, RobotOutlined } from '@ant-design/icons'
 import { useSearchParams } from 'react-router-dom'
 import ScrollRow from '../../../shared/components/ScrollRow'
 import { pageCardBodyFlexStyle, pageCardStyle } from '../../../shared/utils/pageLayout'
 import { usePermissions, usePermittedView } from '../../auth/usePermissions'
 import ProjectsView from './ProjectsView'
-import ProposalsView from '../../knowledge/pages/ProposalsView'
 import TemplatesTab from '../../execution/pages/TemplatesTab'
 import AuditTab from '../../execution/pages/AuditTab'
 import ReposView from '../../repos/pages/ReposView'
@@ -18,7 +17,6 @@ import ScenariosView from '../../scenarios/pages/ScenariosView'
 
 const TABS = [
   { key: 'projects', label: '项目' },
-  { key: 'proposals', label: '经验提案' },
   { key: 'templates', label: '命令模板' },
   { key: 'repos', label: '代码库' },
   { key: 'scenarios', label: '场景' },
@@ -29,7 +27,6 @@ const TAB_KEYS = TABS.map((t) => t.key)
 /** CAP-103 页签与操作按钮的权限节点（与后端权限目录一致） */
 const TAB_PERMISSIONS: Record<string, string> = {
   projects: 'admin.projects.tab.projects',
-  proposals: 'admin.projects.tab.proposals',
   templates: 'admin.projects.tab.templates',
   repos: 'admin.projects.tab.repos',
   scenarios: 'admin.projects.tab.scenarios',
@@ -71,17 +68,6 @@ export default function AdminProjectsHub() {
         {canAction('admin.projects.action.create-project') && (
           <Button type="primary" icon={<PlusOutlined />} onClick={() => setCreateTick((t) => t + 1)}>
             新建项目
-          </Button>
-        )}
-      </Space>
-    )
-  } else if (view === 'proposals') {
-    extra = (
-      <Space>
-        {refreshBtn}
-        {canAction('admin.projects.action.sediment-proposal') && (
-          <Button type="primary" icon={<BulbOutlined />} onClick={() => setCreateTick((t) => t + 1)}>
-            手动沉淀经验
           </Button>
         )}
       </Space>
@@ -149,7 +135,6 @@ export default function AdminProjectsHub() {
       {view === 'projects' && (
         <ProjectsView refreshTick={refreshTick} createTick={createTick} onboardTick={onboardTick} />
       )}
-      {view === 'proposals' && <ProposalsView refreshTick={refreshTick} createTick={createTick} />}
       {view === 'templates' && <TemplatesTab refreshTick={refreshTick} createTick={createTick} />}
       {view === 'repos' && <ReposView refreshTick={refreshTick} createTick={createTick} />}
       {view === 'scenarios' && <ScenariosView refreshTick={refreshTick} createTick={createTick} />}

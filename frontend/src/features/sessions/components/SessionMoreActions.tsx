@@ -1,9 +1,8 @@
-// CAP-39：会话「更多」操作（原会话详情页迁入工作台）：已注入上下文 / 沉淀经验 / 清理工作区。
+// CAP-39：会话「更多」操作（原会话详情页迁入工作台）：已注入上下文 / 清理工作区。
 // CAP-42：收口合并到基线（固定工作区手动收口：合并+push+删 worktree）；收口留痕（明细落库可查）。
 import { useState } from 'react'
 import { Button, Checkbox, Descriptions, Drawer, Dropdown, message, Modal, Space, Table, Tag, Typography } from 'antd'
 import {
-  BulbOutlined,
   DeleteOutlined,
   FileSearchOutlined,
   FileTextOutlined,
@@ -14,7 +13,6 @@ import { finalizeSession, getFinalizeDetail, releaseWorkspace, removeWorktree } 
 import type { SessionSummary } from '../types'
 import { getSessionContext } from '../../scenarios/api'
 import type { ContextSnapshot } from '../../scenarios/types'
-import SedimentExperienceModal from '../../knowledge/components/SedimentExperienceModal'
 import { getUserSnapshot, isAdmin } from '../../auth/authStore'
 import { usePermissions } from '../../auth/usePermissions'
 import { fmtTime } from '../../../shared/utils/format'
@@ -34,7 +32,6 @@ export default function SessionMoreActions({
   const [contextOpen, setContextOpen] = useState(false)
   const [ctx, setCtx] = useState<ContextSnapshot | null>(null)
   const [ctxLoading, setCtxLoading] = useState(false)
-  const [sedimentOpen, setSedimentOpen] = useState(false)
   const [finalizeOpen, setFinalizeOpen] = useState(false)
   const [discard, setDiscard] = useState(false)
   // v19：默认勾选——远端 feature 分支随收口删除（代价：收口后 diff 不可再查）
@@ -46,7 +43,6 @@ export default function SessionMoreActions({
   const me = getUserSnapshot()
   const { canAction } = usePermissions()
   const canFinalizeAction = canAction('project.sessions.action.finalize')
-  const canSediment = canAction('project.sessions.action.sediment')
   const canManageSession = canAction('project.sessions.action.manage')
   const canFinalize =
     canFinalizeAction &&
@@ -189,9 +185,6 @@ export default function SessionMoreActions({
                   },
                 ]
               : []),
-            ...(canSediment
-              ? [{ key: 'sediment', icon: <BulbOutlined />, label: '沉淀经验' }]
-              : []),
             // CAP-34 远程会话：清理走 runner 释放（丢弃语义）；旧本机布局才走 worktreePath
             ...(canFinalizeAction && !!session.agentNodeId && !!session.workspaceState
               ? [
@@ -218,7 +211,6 @@ export default function SessionMoreActions({
           onClick: ({ key }) => {
             if (key === 'finalize') setFinalizeOpen(true)
             else if (key === 'context') openContext()
-            else if (key === 'sediment') setSedimentOpen(true)
             else if (key === 'finalize-detail') void onShowFinalizeDetail()
             else if (key === 'release-workspace') onReleaseWorkspace()
             else if (key === 'worktree') onRemoveWorktree()
@@ -304,15 +296,6 @@ export default function SessionMoreActions({
           </Space>
         )}
       </Drawer>
-
-      {/* 沉淀经验（CAP-04） */}
-      <SedimentExperienceModal
-        open={sedimentOpen}
-        onClose={() => setSedimentOpen(false)}
-        sessionId={session.id}
-        projectId={session.projectId}
-        defaultTitle={session.summary ? `会话 ${session.id.slice(0, 6)} 经验沉淀` : undefined}
-      />
     </>
   )
 }
