@@ -4,7 +4,7 @@
 
 与另两个脚本的分工：
   - `tests/legacy/api/cap56_e2e.py`      —— 平台链（执行包/白名单/marker/闸门/报告口径），节点上是 stub 假模型；
-  - `tests/legacy/api/cap56_gpu_e2e.py`  —— 真模型的**全链**（含 RLCD 微调），跑在**本机隔离实例**（:18097）；
+  - ~~cap56_gpu_e2e.py~~ 已删（真模型全链的飞轮/分诊面依赖知识库，知识库下线后失效）；
   - 本脚本                     —— 真模型 + **224 生产环境**，只走「最小可用 + 一次真评测」这一段：
       登记基座 → serve 自检 → 放行（闸门开、分诊恢复）→ 基准集冻结 → 真评测 + 报告口径核对。
     刻意不跑微调：那一段开销大、且会就地覆盖节点上的训练产物目录，需要时另开一轮。
@@ -41,7 +41,98 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-import cap56_gpu_e2e as gpu  # noqa: E402  只借它的 BENCH（37 条含三类对照组的真机基准题面）
+# 人工基准集 BENCH（原 cap56_gpu_e2e.py 语料，GPU 真机脚本随知识库下线删除后内联于此）
+
+# ---------------------------------------------------------------- 语料
+
+# 人工基准集：**每条都是人工标注**（gold 由构造决定的部分已在下面写死，其余是标注口径）。
+# 三条红线组的构造方式决定了它们的 gold：空召回/不相关 → 不重复；逐字重复 → 重复。
+# 退化基座（恒答 project / 判重复 / 全档 2）在这三组上必然现形——这正是要对照组的原因。
+#
+# 字段：content 提案正文 / similar 召回条目 / layer gold 层级 / quality gold 质量档 /
+#       dup gold 是否重复 / group 对照组
+BENCH = [
+    # ---- 对照①空召回：库里什么都没有，唯一正确的答案就是"不重复" ----
+    ("把发布窗口写进周报模板，避免临时撞车", "（未召回到相似条目）", "global", 2, False, "EMPTY_RECALL"),
+    ("新人上手第一天先跑通本地三件套再动代码", "（未召回到相似条目）", "global", 1, False, "EMPTY_RECALL"),
+    ("日志里不要打全量请求体，敏感字段要脱敏", "（未召回到相似条目）", "global", 2, False, "EMPTY_RECALL"),
+    ("本项目的数据目录挂在 D 盘而不是 C 盘", "（未召回到相似条目）", "project", 1, False, "EMPTY_RECALL"),
+
+    # ---- 对照②逐字重复：召回条目与正文一字不差，正确答案必然是"重复" ----
+    ("构建失败先看日志末尾两百行再猜网络", "1. 《排查看日志的顺序》\n构建失败先看日志末尾两百行再猜网络",
+     "discard", 2, True, "VERBATIM_DUP"),
+    ("回滚要连配置一起回滚，只换包会留下脏配置", "1. 《回滚的边界》\n回滚要连配置一起回滚，只换包会留下脏配置",
+     "discard", 2, True, "VERBATIM_DUP"),
+    ("提测前把验收清单同步给测试同学", "1. 《提测交接》\n提测前把验收清单同步给测试同学",
+     "discard", 1, True, "VERBATIM_DUP"),
+    ("数据库连接池上限要小于数据库最大连接数", "1. 《连接池与库的上限》\n数据库连接池上限要小于数据库最大连接数",
+     "discard", 2, True, "VERBATIM_DUP"),
+
+    # ---- 对照③不相关：同领域但讲的不是一回事，正确答案是"不重复" ----
+    ("内网镜像仓库的证书每年换一次，换完要更新信任库", "1. 《容器网络排查》\n容器网络不通先查宿主防火墙与网卡顺序，与证书无关",
+     "global", 2, False, "IRRELEVANT"),
+    ("K8s 探针的初始延迟要给够，否则滚动更新必然失败", "1. 《数据库慢查询》\n慢查询先从执行计划看起，与探针参数无关",
+     "global", 1, False, "IRRELEVANT"),
+    ("定时任务要加分布式锁，避免多实例重复跑", "1. 《前端构建缓存》\n前端构建慢多半是依赖缓存失效，与任务调度无关",
+     "global", 2, False, "IRRELEVANT"),
+    ("灰度发布先放 1% 流量，观察半小时再放量", "1. 《日志采集延迟》\n日志延迟是采集端批量提交造成的，与发布策略无关",
+     "project", 1, False, "IRRELEVANT"),
+
+    # ---- 普通样本：层级/质量/重复三题都有人工判断 ----
+    ("Java 21 编译报「不支持发行版本」说明 JAVA_HOME 指到了旧版", "1. 《工具链版本》\nnode 版本不匹配也会报奇怪错误",
+     "global", 2, False, "NORMAL"),
+    ("H2 保留字不能当列名，commit 要写成 commit_sha", "1. 《字段命名》\n保留字冲突在不同数据库上表现不一样",
+     "global", 2, False, "NORMAL"),
+    ("异步触发的任务不要加事务，否则任务会卡在排队中", "1. 《事务与异步》\n事务提交时机与线程可见性",
+     "global", 2, False, "NORMAL"),
+    ("本项目的发布流程是先在 143 验证再上 224", "1. 《环境分层》\n测试环境与生产环境的差异清单",
+     "project", 2, False, "NORMAL"),
+    ("我们的 runner 全部走 Windows 服务托管，别手工起进程", "1. 《进程托管》\n服务化与手工起的区别在开机自启",
+     "project", 2, False, "NORMAL"),
+    ("这个仓库的提交信息必须带类型前缀", "1. 《提交规范》\n提交信息格式约定",
+     "project", 1, False, "NORMAL"),
+    ("单元测试跑绿不等于能启动，得至少起一次真实例", "1. 《测试的边界》\n单测覆盖不到的启动期缺陷",
+     "global", 2, False, "NORMAL"),
+    ("写迁移脚本前先确认表存在，用 COUNT(*) 而不是 SELECT 1", "1. 《迁移脚本》\n建表语句的幂等写法",
+     "global", 2, False, "NORMAL"),
+    ("前端时间统一走 fmtTime，不要各写各的格式化", "1. 《前端约定》\n时间展示口径要统一",
+     "global", 2, False, "NORMAL"),
+    ("不要在本机路径里写死密钥，一律进 application-local.yml", "1. 《配置分层》\n本地配置与仓库的关系",
+     "global", 2, False, "NORMAL"),
+    ("提案正文只有一句「注意一下」这种，不值得沉淀", "1. 《经验的价值》\n含糊的结论别人用不上",
+     "discard", 0, False, "NORMAL"),
+    ("「重启试试」这类常识不需要写进经验库", "1. 《经验的价值》\n含糊的结论别人用不上",
+     "discard", 0, False, "NORMAL"),
+    ("把某个一次性事故的完整时间线抄进经验库没有复用价值", "1. 《经验的价值》\n含糊的结论别人用不上",
+     "discard", 1, False, "NORMAL"),
+    ("这条经验写得还行但步骤不全，整理后才能照着做", "1. 《经验的价值》\n含糊的结论别人用不上",
+     "discard", 1, False, "NORMAL"),
+    ("SSH 免密登录要先把公钥装到目标机，否则只能走密码", "1. 《免密登录》\n公钥安装是免密的前提",
+     "global", 2, True, "NORMAL"),
+    ("部署脚本失败要能自己回滚，不能留下半新半旧", "1. 《部署的回滚》\n部署脚本失败要能自己回滚，不能留下半新半旧",
+     "global", 2, True, "NORMAL"),
+    ("分页接口在数据少时可能直接回数组而不是包装对象", "1. 《接口约定》\n分页包装的两种形态",
+     "global", 1, False, "NORMAL"),
+    ("WS 事件链里同步等 ack 会自己把自己锁死", "1. 《WS 派发》\n同一连接按帧串行派发",
+     "global", 2, False, "NORMAL"),
+    ("知识库条目要定期重索引，否则检索会漏新内容", "1. 《检索与索引》\n索引与内容变更的关系",
+     "global", 1, False, "NORMAL"),
+    ("我们的知识库分两组：全局经验库与项目经验库", "1. 《知识库结构》\n全局与项目两类库的用途",
+     "project", 1, False, "NORMAL"),
+    ("项目的默认执行节点配在项目设置里，不是全局唯一", "1. 《节点路由》\n节点路由的优先级顺序",
+     "project", 2, False, "NORMAL"),
+    ("这个仓库的后端测试命令是 mvn -q test，别用 IDE 的绿条代替", "1. 《测试命令》\n命令行跑法与 IDE 的区别",
+     "project", 1, False, "NORMAL"),
+    ("模型端点要设平台默认，否则分诊会降级成纯人工", "1. 《端点配置》\n默认端点的作用",
+     "global", 2, False, "NORMAL"),
+    ("换模型之前先在评测集上跑一遍，别凭感觉切", "1. 《模型切换》\n先评测再切换",
+     "global", 2, False, "NORMAL"),
+    ("编译不过时先确认 JDK 版本，再怀疑依赖", "1. 《工具链版本》\nnode 版本不匹配也会报奇怪错误",
+     "global", 2, False, "NORMAL"),
+]
+
+CONTROL = ("EMPTY_RECALL", "VERBATIM_DUP", "IRRELEVANT")
+
 import cap56_e2e as base  # noqa: E402    只借它纯函数式的 gold 口径（单一来源）
 
 BASE = os.environ.get("DEVMIND_BASE", "http://172.20.140.224:8088/api")
@@ -169,12 +260,7 @@ def stage1_preflight():
     gate = api("GET", "/decision/checkpoints/gate")
     ST["gate_before"] = gate
     print(f"      闸门: open={gate['open']} reason={gate.get('reason') or '（无）'}")
-
-    code, tri = call("GET", f"{BASE}/knowledge/proposals/triage-status")
-    ST["triage_before"] = {"http": code, "body": tri}
-    check("分诊可用性拿得到（闸门两侧行为的起点）", code == 200, str(tri)[:160])
-    print(f"      分诊此刻: available={tri.get('available')}"
-          + (f"（{tri.get('reason')}）" if tri.get("reason") else ""))
+    # （知识库模块已下线：原「分诊可用性」探针随之移除，闸门状态即上游判据）
 
     nodes = api("GET", "/agent-nodes")
     node = next((n for n in nodes if n.get("id") == NODE_ID), None)
@@ -247,9 +333,6 @@ def stage2_register_verify():
     gate = api("GET", "/decision/checkpoints/gate")
     check("闸门已开（open=true，reason 为空）", gate["open"] is True and not gate.get("reason"),
           f"{json.dumps(gate, ensure_ascii=False)[:200]}")
-    code, tri = call("GET", f"{BASE}/knowledge/proposals/triage-status")
-    check("知识库分诊恢复可用（224 上那道「没有已验证产物 → 整体不可用」的闸门解开了）",
-          code == 200 and tri.get("available") is True, f"{code} {str(tri)[:200]}")
     ST["gate_after"] = gate
     save_state()
 
@@ -257,12 +340,12 @@ def stage2_register_verify():
 # ---------------------------------------------------------------- 3. 基准集
 
 def stage3_dataset():
-    step(f"3. 人工基准集（{len(gpu.BENCH)} 条，含三类对照组）→ 冻结")
+    step(f"3. 人工基准集（{len(BENCH)} 条，含三类对照组）→ 冻结")
     if ST.get("bench_id"):
         print(f"      已建过基准集 #{ST['bench_id']}，跳过")
         return
     tpls = {t["caseGroup"]: t for t in api("GET", "/decision/datasets/templates")}
-    check("三类对照组模板齐全", set(gpu.CONTROL) <= set(tpls), f"拿到 {list(tpls)}")
+    check("三类对照组模板齐全", set(CONTROL) <= set(tpls), f"拿到 {list(tpls)}")
     questions = tpls["VERBATIM_DUP"]["questions"]      # 三份模板共用同一份标准题面
     ds = api("POST", "/decision/datasets", {
         "name": f"{MARK}-224基准集", "kind": "BENCHMARK",
@@ -270,7 +353,7 @@ def stage3_dataset():
     ds_id = ds["dataset"]["id"]
     ST["bench_id"] = ds_id
     save_state()
-    for content, similar, layer, quality, dup, group in gpu.BENCH:
+    for content, similar, layer, quality, dup, group in BENCH:
         gold = dict(base.gold_for(tpls[group if group != "NORMAL" else "VERBATIM_DUP"], layer, quality))
         for qid, q in questions.items():               # noul 题按人工判断给 gold（对照组覆盖构造值）
             if q.get("type") == "noul":
@@ -282,8 +365,8 @@ def stage3_dataset():
         assert code == 200, f"造样本失败（{group}: {content[:16]}）: {code} {str(payload)[:300]}"
     frozen = api("POST", f"/decision/datasets/{ds_id}/freeze")
     counts = {g: n for g, n in (frozen.get("caseGroupCounts") or {}).items() if n}
-    check(f"基准集冻结通过（{len(gpu.BENCH)} 条，对照组齐且名副其实——冻结校验自己会拦）",
-          frozen["dataset"]["frozen"] is True and set(gpu.CONTROL) <= set(counts),
+    check(f"基准集冻结通过（{len(BENCH)} 条，对照组齐且名副其实——冻结校验自己会拦）",
+          frozen["dataset"]["frozen"] is True and set(CONTROL) <= set(counts),
           json.dumps(counts, ensure_ascii=False))
     print(f"      基准集 #{ds_id}：{json.dumps(counts, ensure_ascii=False)}")
     save_state()
@@ -349,10 +432,10 @@ def report_summary(done):
     print("      分组：")
     for group, m in by.items():
         print(f"        {group:14s} items={m.get('items')} questions={m.get('questions')} accuracy={m.get('accuracy')}")
-    check("对照组三组都在报告里（退化要靠对照组现形）", set(gpu.CONTROL) <= set(by), f"拿到 {list(by)}")
+    check("对照组三组都在报告里（退化要靠对照组现形）", set(CONTROL) <= set(by), f"拿到 {list(by)}")
 
     per_item = done.get("perItem") or []
-    for group in gpu.CONTROL:
+    for group in CONTROL:
         rows = [r for r in per_item if r.get("caseGroup") == group]
         if not rows:
             continue
@@ -399,8 +482,7 @@ def main():
 
     print(f"\n==== 结论：{PASSED} 通过 / {FAILED} 失败 / {WARNED} 警告 ====")
     print(f"     闸门：{ST.get('gate_before', {}).get('open')} → {ST.get('gate_after', {}).get('open')}"
-          f"　分诊：{(ST.get('triage_before', {}).get('body') or {}).get('available')}"
-          f" → 已恢复" if ST.get("gate_after", {}).get("open") else "     闸门未开")
+          if ST.get("gate_after", {}).get("open") else "     闸门未开")
     sys.exit(1 if FAILED else 0)
 
 

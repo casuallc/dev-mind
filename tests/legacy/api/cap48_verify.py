@@ -3,7 +3,7 @@
 
 运行前提：
 1. 依赖已构建：`mvn -q install -DskipTests`。
-2. app 独立实例已起（独立 H2 空库即可，知识索引为纯 Lucene BM25，无需任何模型端点）：
+2. app 独立实例已起（独立 H2 空库即可）：
      mvn -pl devmind-app spring-boot:run -Dspring-boot.run.arguments="--server.port=18090 \
        --spring.profiles.active=e2e \
        --spring.datasource.url=jdbc:h2:file:./tmp/cap48-e2e/devmind;AUTO_SERVER=TRUE"
@@ -14,9 +14,6 @@
 - FR-03 连接测试（按 kind 分派 /chat/completions、message 回显真实回复、失败诊断脱敏、
   不回显凭据、结果落库 lastTestOk）、草稿预检（凭据不落库）；
 - CAP-116 FR-05：EMBEDDING 已下线——新建一律 400，错误文案指明已下线；
-- CAP-116 知识库去向量化：建库不再带 modelEndpointId（旧客户端传了由 Jackson 忽略）、
-  条目索引 ready（纯 BM25）、检索 degradedReason=NONE 命中带分、降级原因收敛 NONE/INDEX_EMPTY 两态、
-  全库重建（reindex 不再有 onlyMismatched 定向修复）；
 - 平台默认按类型唯一、删除无引用端点。
 """
 import json
@@ -87,22 +84,6 @@ def endpoints():
 
 def ep(ep_id):
     return next((e for e in endpoints() if e["id"] == ep_id), None)
-
-
-def wait_entry_ready(entry_id, timeout=90):
-    deadline = time.time() + timeout
-    e = {}
-    while time.time() < deadline:
-        st, e = call("GET", f"/knowledge/entries/{entry_id}")
-        if st == 200 and e.get("indexStatus") in ("ready", "failed"):
-            return e
-        time.sleep(1)
-    return e
-
-
-def search(kb_ids, query, top_k=None):
-    st, r = call("POST", "/knowledge/search", {"kbIds": kb_ids, "query": query, "topK": top_k})
-    return r if st == 200 else {"chunks": [], "degradedReason": "HTTP" + str(st)}
 
 
 # ---------- 起 chat-mock ----------
@@ -216,50 +197,12 @@ try:
           and "***" in fmsg, f"{st} {tcf}")
     _chat_call("/__status", {"code": 200})
 
-    # ---------- E. CAP-116 知识库去向量化：纯 BM25 索引与检索 ----------
-    print("\n[E] 知识库纯 BM25（无向量端点参与）")
-    st, kb = call("POST", "/knowledge/bases",
-                  {"name": "CAP48-E2E-去向量化", "description": "cap116 verify"})
-    check("建库成功", st == 200, f"{st} {kb}")
-    KB = (kb or {}).get("id")
-    check("库视图不再有向量端点字段",
-          "modelEndpointId" not in (kb or {}) and "modelEndpointName" not in (kb or {}), f"{kb}")
-
-    st, entry = call("POST", "/knowledge/entries",
-                     {"kbId": KB, "name": "CAP48-E2E-条目",
-                      "contentMd": "CAP116 去向量化 alpha 重建索引验证"})
-    check("建条目", st == 200, f"{st} {entry}")
-    EA = wait_entry_ready((entry or {}).get("id"))
-    check("条目索引 ready（纯 BM25，无需任何端点）", EA.get("indexStatus") == "ready", f"{EA}")
-
-    s = search([KB], "去向量化")
-    check("BM25 检索命中且无降级",
-          s.get("degradedReason") == "NONE"
-          and len(s.get("chunks") or []) >= 1 and s["chunks"][0]["score"] > 0, f"{s}")
-
-    st, kb_empty = call("POST", "/knowledge/bases", {"name": "CAP48-E2E-空库"})
-    KB_EMPTY = (kb_empty or {}).get("id")
-    s = search([KB_EMPTY], "去向量化")
-    # INDEX_EMPTY 的判定是「全局索引为空 且 库里有条目」（KnowledgeSearchService.indexEmpty），
-    # 此时索引里已有上面那条条目，空库检索只是无命中（NONE）；INDEX_EMPTY 的严格路径由
-    # KnowledgeSearchServiceTest.emptyIndexWithDbEntriesReportsIndexEmpty 钉死，E2E 不造竞态。
-    check("空库检索无命中且降级原因收敛两态（NONE/INDEX_EMPTY）",
-          (s.get("chunks") or []) == [] and s.get("degradedReason") in ("NONE", "INDEX_EMPTY"), f"{s}")
-
-    st, rr = call("POST", f"/knowledge/bases/{KB}/reindex")
-    check("全库重建入队（无 onlyMismatched 定向修复）",
-          st == 200 and (rr or {}).get("queued") == 1, f"{st} {rr}")
-    EA = wait_entry_ready((entry or {}).get("id"))
-    check("重建后条目回到 ready", EA.get("indexStatus") == "ready", f"{EA}")
-
-    # ---------- F. 无引用端点可删 ----------
-    print("\n[F] 无引用端点可删")
+    # ---------- E. 无引用端点可删 ----------
+    print("\n[E] 无引用端点可删")
     for ep_id in (EC, MC):
         call("PUT", f"/model-endpoints/{ep_id}/status", {"status": "disabled"})
         st, _ = call("DELETE", f"/model-endpoints/{ep_id}")
         check(f"对话端点 {ep_id} 可删（无引用）", st == 200, f"{st}")
-    call("DELETE", f"/knowledge/bases/{KB}?force=true")
-    call("DELETE", f"/knowledge/bases/{KB_EMPTY}?force=true")
 
     print(f"\n== CAP-48 E2E: {passed} passed, {failed} failed ==")
     sys.exit(1 if failed else 0)

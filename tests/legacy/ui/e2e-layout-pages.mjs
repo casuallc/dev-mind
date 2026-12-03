@@ -4,7 +4,7 @@
 //   2) document 不溢出
 //   3) 无「溢出内容区底部且祖先都不滚动」的元素（漏了滚动容器 → 内容被裁/顶破卡片）
 // 前置：后端 :8080 + 前端 :5173 已起。
-// 用法：node tests/legacy/ui/e2e-layout-pages.mjs [--only knowledge,worklog] [--shots] [--keep] [--settle 800]
+// 用法：node tests/legacy/ui/e2e-layout-pages.mjs [--only worklog,docs] [--shots] [--keep] [--settle 800]
 //   BASE=http://localhost:5173 API=http://localhost:8080 USER=admin PASS=admin123 CHROME_PATH=… 可覆盖。
 // 运行产物（截图、报告、chrome profile）写 tmp/，不入库。
 import { spawn } from 'node:child_process'
@@ -17,8 +17,6 @@ const BASE = process.env.BASE ?? 'http://localhost:5173'
 const API = process.env.API ?? 'http://localhost:8080'
 const USER = process.env.USER ?? 'admin'
 const PASS = process.env.PASS ?? 'admin123'
-/** 知识库详情页默认取库里第一个库；KB_ID 可指定（验特定状态：失配告警、无可用端点等） */
-const KB_ID = process.env.KB_ID
 /** 套件编辑页默认取当前项目第一个套件；SUITE_ID 可指定 */
 const SUITE_ID = process.env.SUITE_ID
 const CHROME = process.env.CHROME_PATH ?? 'C:/Program Files/Google/Chrome/Application/chrome.exe'
@@ -34,7 +32,7 @@ const SHOTS_ALL = process.argv.includes('--shots')
 const DUMP = process.argv.includes('--dump')
 const KEEP = process.argv.includes('--keep')
 // 注意别写前导斜杠：Git Bash 会把 `/a,/b` 当路径转成 `C:/Program Files/Git/a,/b`。
-// 这里做兜底还原（去 Git 安装前缀 + 去前导斜杠），`--only requirements,admin/knowledge` 与 `--only /requirements` 都能用。
+// 这里做兜底还原（去 Git 安装前缀 + 去前导斜杠），`--only requirements,admin/docs` 与 `--only /requirements` 都能用。
 const ONLY = (argOf('--only', '') ?? '')
   .split(',')
   .map((s) => s.trim().replace(/^.*\/Git\//, '').replace(/^\/+/, '').replace(/\/+$/, ''))
@@ -59,7 +57,6 @@ const ROUTES = [
   { path: '/home', name: '工作台首页' },
   { path: '/chats', name: 'AI 问答' },
   { path: '/bookmarks', name: '收藏夹' },
-  { path: '/knowledge', name: '知识中心' },
   { path: '/home?view=usage', name: '工作台-用量统计' },
   { path: '/worklog', name: '工作日志' },
   { path: '/settings/profile', name: '个人设置' },
@@ -80,8 +77,6 @@ const ROUTES = [
   { path: '/admin/agent/nodes?view=files', name: '后台-节点文件' },
   { path: '/admin/agent/nodes?view=package', name: '后台-Runner包' },
   { path: '/admin/agent/logs', name: '后台-连接日志' },
-  { path: '/admin/knowledge', name: '后台-知识库' },
-  { path: '/admin/knowledge/bases/{kid}', name: '后台-知识库详情', kb: true },
   { path: '/admin/skills', name: '后台-Skill' },
   { path: '/admin/docs', name: '后台-文档库' },
   { path: '/admin/attachments', name: '后台-附件' },
@@ -261,10 +256,6 @@ async function main() {
   const project = list[0]
   if (!project) throw new Error('库里没有项目，先建一个再跑巡检（项目上下文页面无处可去）')
   log(`[1] 登录 ${USER}，巡检项目取 ${project.name}（${project.id}）`)
-  // 知识库详情页取库里第一个库（没有就跳过该路由，不算失败）
-  const kbList = await api('GET', '/knowledge/bases', undefined, accessToken).catch(() => [])
-  const kb = KB_ID ? { id: KB_ID } : (kbList ?? [])[0]
-  if (!kb) log('    （库里没有知识库，跳过知识库详情页）')
   // 节点详情页取库里第一个节点（没有就跳过该路由，不算失败）
   const nodeList = await api('GET', '/agent-nodes', undefined, accessToken).catch(() => [])
   const agentNode = (nodeList ?? [])[0]
@@ -309,13 +300,12 @@ async function main() {
 
     // ── 3. 逐路由巡检 ──────────────────────────────────────
     const routes = ROUTES.filter((r) => !ONLY.length || ONLY.some((o) => r.path.includes(o)))
-        .filter((r) => !r.kb || kb)
         .filter((r) => !r.nid || agentNode)
         .filter((r) => !r.sid || suite)
     log(`[2] 巡检 ${routes.length} 个路由（窗口 ${WIN_W}x${WIN_H}，settle ${SETTLE}ms）`)
 
     for (const route of routes) {
-      const url = BASE + route.path.replace('{pid}', project.id).replace('{kid}', kb?.id ?? '').replace('{nid}', agentNode?.id ?? '').replace('{sid}', suite?.id ?? '')
+      const url = BASE + route.path.replace('{pid}', project.id).replace('{nid}', agentNode?.id ?? '').replace('{sid}', suite?.id ?? '')
       ws.reset()
       await ws.send('Page.navigate', { url })
       try {

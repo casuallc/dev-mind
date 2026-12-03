@@ -1,6 +1,5 @@
 # -*- coding: utf-8 -*-
-"""CAP-49 问答模型执行体 E2E（chat-mock 流式 SSE，**全程无 runner 节点**；
-CAP-116 起知识检索为单路 BM25，绑库用例不再需要任何向量端点）。
+"""CAP-49 问答模型执行体 E2E（chat-mock 流式 SSE，**全程无 runner 节点**）。
 
 运行前提：
 1. 依赖已构建：`mvn -q install -DskipTests`。
@@ -16,12 +15,10 @@ CAP-116 起知识检索为单路 BM25，绑库用例不再需要任何向量端�
   A 建 CHAT 端点（设平台默认）+ **无节点**建 MODEL 问答：视图字段/端点被钉住/首轮跑通
   B WS 流式：多条 text_delta（先到）→ 全量 assistant → result{isError:false,subtype:success} → WAITING_INPUT，
     且 WS 与落库事件逐条一致
-  C 多轮装配：历史 user/assistant 齐全、本轮提问在最后、不绑库时无任何注入
-  D 绑库注入与前缀剥离：system 带 <knowledge-base> 概览、本轮正文带新 <knowledge-context>、
-    历轮注入块已剥离（整个请求体只剩 1 个 </knowledge-context>）
-  E 中断：长流中停止生成 → 部分正文保留 + result.subtype=interrupted + 可继续提问
-  F 动作语义：suspend/authorize/空闲 interrupt 一律 409；被拒动作在 WS 上只回 notice（不断流）
-  G 失败面：MODEL 冲突字段/图片 400、端点停用后提问 409（读历史不受影响）、401 脱敏不炸链路、
+  C 多轮装配：历史 user/assistant 齐全、本轮提问在最后、无任何注入
+  D 中断：长流中停止生成 → 部分正文保留 + result.subtype=interrupted + 可继续提问
+  E 动作语义：suspend/authorize/空闲 interrupt 一律 409；被拒动作在 WS 上只回 notice（不断流）
+  F 失败面：MODEL 冲突字段/图片 400、端点停用后提问 409（读历史不受影响）、401 脱敏不炸链路、
     删被进行中问答引用的端点 409、无 CHAT 端点建模型问答 409、Agent 执行体仍必须有节点（无本机回落）
 """
 import json
@@ -195,7 +192,6 @@ def ask(cid, text):
 mock_proc = None
 created_chats = []
 EP = None
-KB = None
 try:
     # ---------- 0. 起假对话服务 + 登录 ----------
     mock_log = open(os.path.join(HERE, "..", "..", os.pardir, "tmp", "cap49-chat-mock.log"), "w", encoding="utf-8")
@@ -269,7 +265,7 @@ try:
           req1.get("stream") is True and (req1.get("path") or "").endswith("/chat/completions")
           and req1.get("hasMaxTokens") is False and req1.get("model") == "fake-chat"
           and req1.get("auth") == "Bearer sk-e2e-cap49-secret", f"{req1}")
-    check("首轮 system 提示为模型执行体固定提示（未绑库无 <knowledge-base>）",
+    check("首轮 system 提示为模型执行体固定提示（无知识注入）",
           (req1.get("messages") or [{}])[0].get("role") == "system"
           and "<knowledge-base>" not in ((req1.get("messages") or [{}])[0].get("content") or ""),
           f"{(req1.get('messages') or [{}])[0].get('content', '')[:80]}")
@@ -298,8 +294,8 @@ try:
           f"db={of_type(t2, 'text_delta')} ws={wd}")
     check("落库 result 与 WS 一致", payloads(t2, "result")[-1:] == [wr], f"{payloads(t2, 'result')}")
 
-    # ---------- 3. 多轮装配（不绑库） ----------
-    print("\n[C] 多轮上下文装配（不绑库：历史齐全、无任何注入）")
+    # ---------- 3. 多轮装配 ----------
+    print("\n[C] 多轮上下文装配（历史齐全、无任何注入）")
     _mock_call("/__reset", {})
     ask(cid1, Q3)
     req3 = last_request()
@@ -310,81 +306,13 @@ try:
     check("历轮提问与回答逐字进入历史（含首轮创建时的提问）",
           msgs[1]["content"] == Q1 and msgs[2]["content"] == full1
           and msgs[3]["content"] == Q2 and msgs[4]["content"] == full1, f"{msgs[1:5]}")
-    check("本轮提问在最后一条且原样（未绑库不注入）", msgs[5]["content"] == Q3, f"{msgs[5]}")
-    check("不绑库请求体里没有任何知识注入标记",
+    check("本轮提问在最后一条且原样（不注入）", msgs[5]["content"] == Q3, f"{msgs[5]}")
+    check("请求体里没有任何知识注入标记",
           all("<knowledge-context>" not in m["content"] and "<knowledge-base>" not in m["content"]
               for m in msgs), f"{[m['content'][:40] for m in msgs]}")
 
-    # ---------- 4. 绑库问答：注入 + 历轮前缀剥离 ----------
-    print("\n[D] 绑库模型问答：system 概览 + 本轮注入 + 历轮注入块剥离")
-    st, kb = call("POST", "/knowledge/bases", {
-        "name": "E2E CAP49 发布规范库", "description": "CAP49 注入验证",
-        "scope": "global"})
-    KB = (kb or {}).get("id")
-    check("创建 RAG 知识库", st == 200 and bool(KB), f"{st} {kb}")
-    st, entry = call("POST", "/knowledge/entries", {
-        "kbId": KB, "name": "E2E CAP49 发布检查单",
-        "contentMd": "发布前必须执行回归套件 regression-suite-49，并逐条核对发布检查单。",
-        "status": "active"})
-    entry_id = (entry or {}).get("id")
-    check("创建知识条目", st == 200 and bool(entry_id), f"{st} {entry}")
-    deadline, ready = time.time() + 60, None
-    while time.time() < deadline:
-        st, e = call("GET", f"/knowledge/entries/{entry_id}")
-        if st == 200 and e.get("indexStatus") in ("ready", "failed"):
-            ready = e
-            break
-        time.sleep(1)
-    check("条目索引 ready（CAP-116 起纯 BM25，无需模型端点）",
-          (ready or {}).get("indexStatus") == "ready", f"{ready}")
-    if (ready or {}).get("indexStatus") != "ready":
-        sys.exit(1)
-
-    K1 = "发布检查单里写了什么？"
-    K2 = "发布前要执行哪个回归套件？"
-    K3 = "把发布检查单的要点总结成一句话。"
-    st, c2 = call("POST", "/chats", {"message": K1, "executor": "MODEL", "knowledgeBaseId": KB})
-    cid2 = (c2 or {}).get("id")
-    check("建绑库模型问答", st == 200 and bool(cid2) and c2.get("knowledgeBaseId") == KB, f"{st} {c2}")
-    if not cid2:
-        sys.exit(1)
-    created_chats.append(cid2)
-    wait_input(cid2)
-
-    _mock_call("/__reset", {})
-    ask(cid2, K2)
-    msgs = (last_request().get("messages") or [])
-    sysmsg = (msgs[0].get("content") or "") if msgs else ""
-    check("system 带库概览节（<knowledge-base> + 库名）",
-          msgs and msgs[0].get("role") == "system"
-          and "<knowledge-base>" in sysmsg and "E2E CAP49 发布规范库" in sysmsg, f"{sysmsg[:120]}")
-    check("首轮提问无注入痕迹（创建路径不做检索注入）",
-          len(msgs) > 1 and msgs[1].get("content") == K1, f"{msgs[1] if len(msgs) > 1 else None}")
-    body2 = json.dumps(msgs, ensure_ascii=False)
-    check("本轮正文带新 <knowledge-context>（含条目名与命中内容）",
-          "<knowledge-context>" in (msgs[-1].get("content") or "")
-          and "E2E CAP49 发布检查单" in (msgs[-1].get("content") or ""), f"{(msgs[-1].get('content') or '')[:200]}")
-    check("此时整个请求体只有 1 个 </knowledge-context>（= 本轮那一个）",
-          body2.count("</knowledge-context>") == 1, f"count={body2.count('</knowledge-context>')}")
-
-    _mock_call("/__reset", {})
-    ask(cid2, K3)
-    msgs3 = (last_request().get("messages") or [])
-    body3 = json.dumps(msgs3, ensure_ascii=False)
-    check("第三轮：历轮注入块已剥离，整个请求体仍只有 1 个 </knowledge-context>",
-          body3.count("</knowledge-context>") == 1, f"count={body3.count('</knowledge-context>')}")
-    check("<knowledge-base> 只出现在 system（首轮概览，不进历史）",
-          sum(1 for m in msgs3 if "<knowledge-base>" in (m.get("content") or "")) == 1
-          and "<knowledge-base>" in (msgs3[0].get("content") or ""),
-          f"{[m['role'] for m in msgs3]}")
-    check("第二轮提问以剥离后的原文进入历史（不带检索前缀）",
-          any((m.get("content") or "") == K2 for m in msgs3), f"{[(m.get('role'), (m.get('content') or '')[:40]) for m in msgs3]}")
-    check("本轮提问带新注入块", "<knowledge-context>" in (msgs3[-1].get("content") or ""), f"{msgs3[-1]}")
-    check("第三轮才有的历史：第二轮回答也在（顺序递增）",
-          [m.get("role") for m in msgs3][-1] == "user" and len(msgs3) == 6, f"{[m.get('role') for m in msgs3]}")
-
-    # ---------- 5. 中断 ----------
-    print("\n[E] 停止生成：保留部分正文、可继续提问")
+    # ---------- 4. 中断 ----------
+    print("\n[D] 停止生成：保留部分正文、可继续提问")
     held = ["第一段先发出去，随后服务端会停住，此时用户按下停止生成。",
             "第二段不该出现在回答里，因为它在停止之后才被尝试写出。",
             "第三段同样不该出现。"]
@@ -412,8 +340,8 @@ try:
     check("中断后继续提问照常拿到完整回答", of_type(t5, "assistant") == [full1],
           f"{of_type(t5, 'assistant')}")
 
-    # ---------- 6. 动作语义（模型执行体） ----------
-    print("\n[F] 动作语义：挂起/授权/空闲中断 409；被拒动作只回 notice")
+    # ---------- 5. 动作语义（模型执行体） ----------
+    print("\n[E] 动作语义：挂起/授权/空闲中断 409；被拒动作只回 notice")
     st, e = call("POST", f"/chats/{cid1}/suspend")
     check("suspend ⇒ 409（无进程可挂）",
           st == 409 and "挂起" in json.dumps(e, ensure_ascii=False), f"{st} {e}")
@@ -433,8 +361,8 @@ try:
           (ws.get("assistant") or "") == "".join(chunks())
           and (ws.get("result") or {}).get("isError") is False, f"{ws.get('assistant')}")
 
-    # ---------- 7. 失败面 ----------
-    print("\n[G] 失败面：冲突字段/图片 400、端点停用 409、401 脱敏、引用保护、无端点 409")
+    # ---------- 6. 失败面 ----------
+    print("\n[F] 失败面：冲突字段/图片 400、端点停用 409、401 脱敏、引用保护、无端点 409")
     for field, bad in (("scenarioCode", "any-scenario"), ("agentNodeId", "1"),
                        ("permissionMode", "default"), ("model", "claude-x")):
         st, e = call("POST", "/chats", {"message": "x", "executor": "MODEL", field: bad})
@@ -523,11 +451,6 @@ finally:
     if EP:
         try:
             call("DELETE", f"/model-endpoints/{EP}")
-        except Exception:
-            pass
-    if KB:
-        try:
-            call("DELETE", f"/knowledge/bases/{KB}?force=true")
         except Exception:
             pass
 

@@ -172,18 +172,22 @@ try:
          '项目克隆 READY', 90)
     print(f'[1] 项目 {pid} READY')
 
-    # 1b. 项目级知识条目：让会话上下文非空（否则不物化，回归测不到）
+    # 1b. 带 extraContextMd 的场景：让会话上下文非空（否则不物化，回归测不到）。
+    #     （知识库模块已下线，原项目级知识条目注入改为场景注入）
     injection_md = '平台注入回归 ' + MARK
-    _, entry = call('POST', '/knowledge/entries', {
-        'scope': 'project', 'projectId': pid, 'name': f'{MARK} 注入回归',
-        'contentMd': injection_md, 'tags': [], 'status': 'active',
-    }, user)
-    print(f'[1b] 项目知识条目 {entry["id"]}（会话上下文非空）')
+    _, scen = call('POST', '/scenarios', {
+        'code': 'cap42sc-' + MARK, 'name': MARK + ' 场景', 'scope': 'GLOBAL',
+        'promptSkeleton': '任务：{{task}}', 'extraContextMd': injection_md,
+    }, admin)
+    scen_code = 'cap42sc-' + MARK
+    scen_id = scen['id']
+    print(f'[1b] 场景 {scen_code}（会话上下文非空）')
 
     uroot = WS / pid / E2E_USER['username']
 
     # 3. 会话 1：固定布局落盘（缓存 main + 固定 worktree worktrees/sid-<sid>，CAP-51 布局）
-    _, s1 = call('POST', '/sessions', {'projectId': pid, 'taskSpec': 'CAP-42 E2E 会话1'}, user)
+    _, s1 = call('POST', '/sessions', {'projectId': pid, 'taskSpec': 'CAP-42 E2E 会话1',
+                                       'scenarioCode': scen_code}, user)
     sid1 = s1['id']
     work1 = uroot / 'worktrees' / f'sid-{sid1}'
     wait(lambda: (work1 / '.git').exists() or None, '固定 worktree 物化', 30)
@@ -362,3 +366,9 @@ finally:
             print(f'[cleanup] 测试项目 {pid} 已删')
     except Exception as ex:
         print(f'[cleanup] 项目删除跳过: {ex}')
+    # 删注入场景（best-effort）
+    try:
+        call('DELETE', f'/scenarios/{scen_id}', token=admin)
+        print('[cleanup] 注入场景已删')
+    except Exception as ex:
+        print(f'[cleanup] 场景删除跳过: {ex}')

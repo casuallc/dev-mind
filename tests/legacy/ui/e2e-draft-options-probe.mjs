@@ -43,7 +43,6 @@ const runCleanups = () => {
 }
 
 const EP = { id: 42, kind: 'CHAT', name: '探针对话端点', provider: 'mock', model: 'probe-chat-model' }
-const KB = { id: 7, name: '探针知识库', status: 'active', entryCount: 3 }
 
 const MAIN_TSX = `
 import '@ant-design/v5-patch-for-react-19'
@@ -58,10 +57,6 @@ const endpoints = [{
   createdAt: '2026-09-21 10:00:00', updatedAt: '2026-09-21 10:00:00',
 }]
 const nodes = [{ id: 1, name: 'probe-node', status: 'ONLINE', os: 'linux', isDefault: true }]
-const bases = [{
-  id: ${KB.id}, name: '${KB.name}', description: '', status: 'active',
-  entryCount: 3, createdAt: '2026-09-21 10:00:00', updatedAt: '2026-09-21 10:00:00',
-}]
 const project = { id: 'p1', name: '探针项目', key: 'PROBE', kind: 'DEV', status: 'ACTIVE',
   createdAt: '2026-09-21 10:00:00', updatedAt: '2026-09-21 10:00:00' }
 const repos = [
@@ -88,7 +83,6 @@ window.fetch = (async (input: any, init: any = {}) => {
   if (url.includes('/api/model-endpoints')) return json(endpoints)
   if (url.includes('/api/agent-nodes')) return json(nodes)
   if (url.includes('/api/scenarios')) return json([])
-  if (url.includes('/api/knowledge/bases')) return json(bases)
   if (url.includes('/work-items')) return json(workItems)
   if (url.includes('/requirements')) return json(requirements)
   if (url.includes('/repos')) return json(repos)
@@ -120,7 +114,7 @@ function Probe() {
       {which === 'session' ? (
         <NewSessionDraft projectId="p1" onCreated={(s: any) => onCreated(s.id)} />
       ) : (
-        <NewChatDraft presetKbId={${KB.id}} onCreated={(c: any) => onCreated(c.id)} />
+        <NewChatDraft onCreated={(c: any) => onCreated(c.id)} />
       )}
       <pre id="probe-state">{done}</pre>
     </div>
@@ -321,7 +315,6 @@ async function main() {
   check('确实发出了 POST /api/chats', chatList.length === 1)
   check('请求体带 executor=MODEL（回归点）', chatBody.executor === 'MODEL')
   check(`请求体带 modelEndpointId=${EP.id}`, chatBody.modelEndpointId === EP.id)
-  check(`请求体带 knowledgeBaseId=${KB.id}（预选库没丢）`, chatBody.knowledgeBaseId === KB.id)
   check('模型执行体不带 agentNodeId', chatBody.agentNodeId === undefined)
   check('模型执行体不带 permissionMode', chatBody.permissionMode === undefined)
   check('创建回执已交给面板', chatCreated === 'probechat1')

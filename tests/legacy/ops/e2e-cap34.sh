@@ -113,10 +113,12 @@ done
 [ "$ST" = "DONE" ] || fail "问答未 DONE（实际 $ST）"
 [ ! -d "workspaces/_chat/$CHAT_ID" ] || fail "问答结束后沙箱未清理"
 
-say "4) 全局知识条目 → 会话 launch 带 manifest → runner 拉包物化"
-# 注意：带标签的全局条目对裸会话（无项目标签可匹配）不注入（防上下文膨胀）——必须无标签
-post "$BASE/api/knowledge/entries" '{"scope":"global","name":"e2e-marker","contentMd":"E2E-INJECTION-MARKER-42 永远先跑 mvn test","tags":[]}' > /dev/null
-SES=$(post "$BASE/api/sessions" "{\"taskSpec\":\"e2e 会话：验证上下文物化\",\"agentNodeId\":\"$NODE_ID\"}")
+say "4) 场景注入 → 会话 launch 带 manifest → runner 拉包物化"
+# 知识库模块已下线：原全局知识条目注入改为场景 extraContextMd 注入
+SC_JSON=$(post "$BASE/api/scenarios" '{"code":"e2e34-sc","name":"e2e34 注入场景","scope":"GLOBAL","promptSkeleton":"任务：{{task}}","extraContextMd":"E2E-INJECTION-MARKER-42 永远先跑 mvn test"}')
+SC_ID=$(echo "$SC_JSON" | jget id)
+[ -n "$SC_ID" ] || fail "场景创建失败: $SC_JSON"
+SES=$(post "$BASE/api/sessions" "{\"taskSpec\":\"e2e 会话：验证上下文物化\",\"scenarioCode\":\"e2e34-sc\",\"agentNodeId\":\"$NODE_ID\"}")
 SES_ID=$(echo "$SES" | jget id)
 [ -n "$SES_ID" ] || fail "会话创建失败: $SES"
 # 落点目录随 CAP-42 固定布局（<ws>/<proj>/<owner>/work）变化 → 用 find 定位，不硬编码层级
@@ -126,11 +128,12 @@ for i in $(seq 1 30); do
   [ -n "$INJ" ] && break; sleep 1
 done
 [ -n "$INJ" ] || fail "runner 未物化 CLAUDE.local.md（无 manifest？）"
-grep -q "E2E-INJECTION-MARKER-42" "$INJ" || { cat "$INJ"; fail "注入块缺知识内容"; }
+grep -q "E2E-INJECTION-MARKER-42" "$INJ" || { cat "$INJ"; fail "注入块缺场景内容"; }
 SET="${INJ%CLAUDE.local.md}.claude/settings.local.json"
 [ -f "$SET" ] || fail "缺 .claude/settings.local.json（$SET）"
 grep -q "Bash(mvn" "$SET" || fail "settings.local.json 缺权限白名单"
 say "物化校验通过（$INJ 注入块 + settings.local.json）"
 
 curl -s -o /dev/null "$BASE/api/sessions/$SES_ID/kill" -X POST -H "$AUTH"
+curl -s -o /dev/null "$BASE/api/scenarios/$SC_ID" -X DELETE -H "$AUTH"
 say "ALL PASS"

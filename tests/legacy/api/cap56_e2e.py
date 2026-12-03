@@ -374,10 +374,7 @@ def section_c(node_id):
     gate = api("GET", "/decision/checkpoints/gate")
     check("一份产物都没登记 → 闸门关闭，原因指向「登记」",
           gate["open"] is False and "登记" in gate["reason"], f"{gate}")
-
-    st, tri = call("GET", f"{BASE}/knowledge/proposals/triage-status")
-    check("闸门关闭 = 分诊不可用（按钮置灰与运行时降级同一上游），原因指向决策实验室",
-          st == 200 and tri["available"] is False and "决策实验室" in tri["reason"], f"{st} {tri}")
+    # （知识库模块已下线：原「闸门关闭 = 分诊不可用」探针随之移除，闸门即上游判据）
 
     st, bad = call("POST", f"{BASE}/decision/checkpoints",
                    {"name": f"{MARK}-无来源基座", "serveSlot": SLOT, "kind": "BASE"})
@@ -644,9 +641,6 @@ def section_g(base, ft_ckpt, other):
     gate = api("GET", "/decision/checkpoints/gate")
     check("放行后闸门打开，并列出正在服务的那份",
           gate["open"] is True and [s["id"] for s in gate["serving"]] == [base["id"]], f"{gate}")
-    st, tri = call("GET", f"{BASE}/knowledge/proposals/triage-status")
-    check("放行后分诊可用（与置灰/降级同一上游，两侧不可能不一致）",
-          st == 200 and tri["available"] is True and tri["reason"] == "", f"{st} {tri}")
 
     ft_final = api("POST", f"/decision/checkpoints/{ft_ckpt['id']}/verify",
                    {"note": "E2E：回评优于基座，放行微调产物"})
@@ -664,9 +658,8 @@ def section_g(base, ft_ckpt, other):
 
     api("POST", f"/decision/checkpoints/{ft_ckpt['id']}/unverify", {"reason": "E2E 收尾：撤销"})
     gate3 = api("GET", "/decision/checkpoints/gate")
-    st, tri3 = call("GET", f"{BASE}/knowledge/proposals/triage-status")
-    check("撤销后闸门立即关闭、分诊立即不可用（不缓存、不等重启）",
-          gate3["open"] is False and tri3["available"] is False, f"{gate3} {tri3}")
+    check("撤销后闸门立即关闭（不缓存、不等重启）",
+          gate3["open"] is False, f"{gate3}")
     note = api("GET", f"/decision/checkpoints/{ft_ckpt['id']}")["checkpoint"]["verifiedNote"]
     check("撤销原因追加进放行史而不是覆盖原依据（两句话都在）",
           "撤销" in (note or "") and "回评优于基座" in (note or ""), f"{note}")
