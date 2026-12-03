@@ -84,6 +84,7 @@ public final class ApiPermissionCatalog {
             rule("DELETE", "/api/skills/*/files/*", "admin.skills.action.manage-files"),
 
             // ---------- 知识库（CAP-117）----------
+            rule("POST", "/api/knowledge/documents", "admin.knowledge.action.create"),
             rule("POST", "/api/knowledge/entities", "admin.knowledge.action.manage-entity"),
             rule("PUT", "/api/knowledge/entities/*", "admin.knowledge.action.manage-entity"),
             rule("DELETE", "/api/knowledge/entities/*", "admin.knowledge.action.manage-entity"),
