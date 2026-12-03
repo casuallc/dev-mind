@@ -11,6 +11,30 @@
 
 <!-- 可选：在此人工起草下一版公告，打包时优先转正并清空；留空则按提交记录自动生成。 -->
 
+## [0.1.0-20261204+ab43d64] - 2026-12-04
+
+- 提交：ab43d64
+- 关联：CAP-117
+
+### 新增
+
+- **frontend**：CAP-117 知识库三视图页面（文档/实体与版本/关联关系）（1559f35）
+- **knowledge**：CAP-117 M1 读路径收口 KnowledgeAccessGateway + 审计钩子预留（72be194）
+- **knowledge**：CAP-117 M1 修订适用性与关联关系确认制（5e555d5）
+- **knowledge**：CAP-117 M1 文档修订与生命周期状态机 + 审核 + 重解析（0b7138e）
+- **knowledge**：CAP-117 M1 文档上传与 Tika 解析管线（完整正文不切分）（d6f0933）
+- **knowledge**：CAP-117 M1 领域种子与实体/版本 CRUD + 后台知识库菜单登记（2d26f60）
+
+### 优化
+
+- **frontend**：删除知识库前端（features/knowledge 与相关路由/菜单入口）（7118512）
+- **knowledge**：删除 devmind-knowledge 模块与相关装配（准备重做知识库）（eb6b8f9）
+
+### 修复
+
+- **knowledge**：服务类加 Knowledge 前缀消除跨模块 bean 名冲突（DocumentService→devmind-docs、RelationService→devmind-project 同名撞车，E2E 起应用即 ConflictingBeanDefinitionException）（c4cc4d4）
+- **doc**：去掉知识库文档（3ccc2b6）
+
 ## [0.1.0-20261203+3a6db68] - 2026-12-03
 
 - 提交：3a6db68
