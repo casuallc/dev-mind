@@ -83,6 +83,13 @@ public final class ApiPermissionCatalog {
             rule("PUT", "/api/skills/*/files/*", "admin.skills.action.manage-files"),
             rule("DELETE", "/api/skills/*/files/*", "admin.skills.action.manage-files"),
 
+            // ---------- 知识库（CAP-117）----------
+            rule("POST", "/api/knowledge/entities", "admin.knowledge.action.manage-entity"),
+            rule("PUT", "/api/knowledge/entities/*", "admin.knowledge.action.manage-entity"),
+            rule("DELETE", "/api/knowledge/entities/*", "admin.knowledge.action.manage-entity"),
+            rule("POST", "/api/knowledge/entities/*/versions", "admin.knowledge.action.manage-entity"),
+            rule("DELETE", "/api/knowledge/entities/versions/*", "admin.knowledge.action.manage-entity"),
+
             // ---------- Agent 节点 ----------
             rule("POST", "/api/agent-nodes", "admin.agent-nodes.action.manage-node"),
             rule("POST", "/api/agent-nodes/*/enable", "admin.agent-nodes.action.manage-node"),
