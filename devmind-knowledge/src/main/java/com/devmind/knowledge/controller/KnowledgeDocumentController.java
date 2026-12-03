@@ -13,7 +13,7 @@ import com.devmind.knowledge.dto.RevisionView;
 import com.devmind.knowledge.dto.StatusRequest;
 import com.devmind.knowledge.gateway.KnowledgeAccessGateway;
 import com.devmind.knowledge.service.ApplicabilityService;
-import com.devmind.knowledge.service.DocumentService;
+import com.devmind.knowledge.service.KnowledgeDocumentService;
 import jakarta.validation.Valid;
 import org.springframework.data.domain.Page;
 import org.springframework.http.HttpHeaders;
@@ -40,12 +40,12 @@ import java.util.List;
 @RequestMapping("/api/knowledge/documents")
 public class KnowledgeDocumentController {
 
-    private final DocumentService documentService;
+    private final KnowledgeDocumentService documentService;
     private final ApplicabilityService applicabilityService;
     private final KnowledgeAccessGateway gateway;
     private final IdentityService identityService;
 
-    public KnowledgeDocumentController(DocumentService documentService,
+    public KnowledgeDocumentController(KnowledgeDocumentService documentService,
                                        ApplicabilityService applicabilityService,
                                        KnowledgeAccessGateway gateway,
                                        IdentityService identityService) {

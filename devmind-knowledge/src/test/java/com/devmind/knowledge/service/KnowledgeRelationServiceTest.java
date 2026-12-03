@@ -23,12 +23,12 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
-/** RelationService 单元测试：提案/确认/驳回 + SUPERSEDE 联动（CAP-117 FR-10）。 */
+/** KnowledgeRelationService 单元测试：提案/确认/驳回 + SUPERSEDE 联动（CAP-117 FR-10）。 */
 class RelationServiceTest {
 
     private KnowledgeDocumentRelationRepository relationRepo;
     private KnowledgeDocumentRepository documentRepo;
-    private RelationService service;
+    private KnowledgeRelationService service;
 
     private final AtomicLong relationSeq = new AtomicLong(0);
     private final Map<Long, KnowledgeDocument> documents = new HashMap<>();
@@ -38,7 +38,7 @@ class RelationServiceTest {
     void setUp() {
         relationRepo = mock(KnowledgeDocumentRelationRepository.class);
         documentRepo = mock(KnowledgeDocumentRepository.class);
-        service = new RelationService(relationRepo, documentRepo);
+        service = new KnowledgeRelationService(relationRepo, documentRepo);
 
         when(documentRepo.findById(any(Long.class)))
                 .thenAnswer(inv -> Optional.ofNullable(documents.get(inv.getArgument(0))));

@@ -35,14 +35,14 @@ import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
-/** DocumentService 单元测试（CAP-117 FR-06/FR-09）：mock 仓储 + 内存 Map 往返，覆盖状态机迁移矩阵。 */
+/** KnowledgeDocumentService 单元测试（CAP-117 FR-06/FR-09）：mock 仓储 + 内存 Map 往返，覆盖状态机迁移矩阵。 */
 class DocumentServiceTest {
 
     private KnowledgeDocumentRepository documentRepo;
     private KnowledgeDocumentRevisionRepository revisionRepo;
     private AttachmentService attachmentService;
     private AsyncTaskService asyncTaskService;
-    private DocumentService service;
+    private KnowledgeDocumentService service;
 
     private final AtomicLong docSeq = new AtomicLong(0);
     private final AtomicLong revSeq = new AtomicLong(0);
@@ -63,7 +63,7 @@ class DocumentServiceTest {
         domain.setCode("DELIVERY");
         domain.setName("实施交付");
         when(domainRepo.findById(1L)).thenReturn(Optional.of(domain));
-        service = new DocumentService(documentRepo, revisionRepo,
+        service = new KnowledgeDocumentService(documentRepo, revisionRepo,
                 new KnowledgeDomainService(domainRepo), attachmentService, asyncTaskService,
                 new KnowledgeProperties(), new ObjectMapper());
 

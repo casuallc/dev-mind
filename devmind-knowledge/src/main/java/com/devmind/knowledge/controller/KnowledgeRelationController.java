@@ -4,7 +4,7 @@ import com.devmind.auth.IdentityService;
 import com.devmind.knowledge.dto.RelationProposeRequest;
 import com.devmind.knowledge.dto.RelationView;
 import com.devmind.knowledge.gateway.KnowledgeAccessGateway;
-import com.devmind.knowledge.service.RelationService;
+import com.devmind.knowledge.service.KnowledgeRelationService;
 import jakarta.validation.Valid;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -21,11 +21,11 @@ import java.util.List;
 @RequestMapping("/api/knowledge/relations")
 public class KnowledgeRelationController {
 
-    private final RelationService relationService;
+    private final KnowledgeRelationService relationService;
     private final KnowledgeAccessGateway gateway;
     private final IdentityService identityService;
 
-    public KnowledgeRelationController(RelationService relationService,
+    public KnowledgeRelationController(KnowledgeRelationService relationService,
                                        KnowledgeAccessGateway gateway,
                                        IdentityService identityService) {
         this.relationService = relationService;

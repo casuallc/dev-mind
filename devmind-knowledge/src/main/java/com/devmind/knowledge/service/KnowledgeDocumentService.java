@@ -25,7 +25,7 @@ import java.util.Set;
 
 /** 知识文档服务（CAP-117 M1）：上传建档（DRAFT + 首修订 PENDING）→ 异步解析。 */
 @Service
-public class DocumentService {
+public class KnowledgeDocumentService {
 
     private static final Set<String> DOC_TYPES = Set.of("SOP", "GUIDE", "REFERENCE", "FAQ", "CASE", "OTHER");
 
@@ -37,7 +37,7 @@ public class DocumentService {
     private final KnowledgeProperties props;
     private final ObjectMapper mapper;
 
-    public DocumentService(KnowledgeDocumentRepository documentRepository,
+    public KnowledgeDocumentService(KnowledgeDocumentRepository documentRepository,
                            KnowledgeDocumentRevisionRepository revisionRepository,
                            KnowledgeDomainService domainService,
                            AttachmentService attachmentService,

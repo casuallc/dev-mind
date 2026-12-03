@@ -21,7 +21,7 @@ import java.util.Set;
  * SUPERSEDE 确认后联动目标文档 quality_status=OUTDATED（不自动改生命周期）。
  */
 @Service
-public class RelationService {
+public class KnowledgeRelationService {
 
     private static final List<String> ACTIVE_STATUSES = List.of(
             KnowledgeDocumentRelation.STATUS_PROPOSED, KnowledgeDocumentRelation.STATUS_CONFIRMED);
@@ -29,7 +29,7 @@ public class RelationService {
     private final KnowledgeDocumentRelationRepository relationRepository;
     private final KnowledgeDocumentRepository documentRepository;
 
-    public RelationService(KnowledgeDocumentRelationRepository relationRepository,
+    public KnowledgeRelationService(KnowledgeDocumentRelationRepository relationRepository,
                            KnowledgeDocumentRepository documentRepository) {
         this.relationRepository = relationRepository;
         this.documentRepository = documentRepository;
