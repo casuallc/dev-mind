@@ -21,7 +21,7 @@
 | [CAP-01](CAP-01-auth.md) | 用户认证与权限 | 管理 | 已实现 | 登录鉴权与角色，所有操作的 actor 基础 |
 | [CAP-02](CAP-02-project-management.md) | 项目管理 | 管理 | 已实现 | 注册项目与服务器，其余能力的挂载点 |
 | [CAP-03](CAP-03-document-management.md) | 文档管理 | 管理 | 已实现 | 版本化文档库（DB），需求/方案/报告跟需求走 |
-| [CAP-04](CAP-04-knowledge-base.md) | 知识库管理 | 管理 | 已实现（经 CAP-44 容器化/RAG 化、CAP-92 收敛为检索注入、CAP-116 去向量化收敛纯 BM25） | 经验分层（global/projects/inbox）+ 捕获；消费统一为检索命中注入 |
+| [CAP-04](CAP-04-knowledge-base.md) | 知识库管理 | 管理 | 已废弃 → CAP-117（模块已删除重建，eb6b8f93） | 经验分层（global/projects/inbox）+ 捕获；消费统一为检索命中注入 |
 | [CAP-05](CAP-05-agent-session.md) | Agent 会话管理 | 底座 | 已实现（经 CAP-31/34/42/50/51/53/54 多轮演进） | 起/管/收 headless agent 会话，worktree 隔离，看板 |
 | [CAP-06](CAP-06-notification.md) | 通知中心 | 底座 | 已实现 | 事件分级路由，多通道推送，远程快捷动作 |
 | [CAP-07](CAP-07-server-adapter.md) | 服务器适配器 | 底座 | 已废弃 → CAP-36（模块已删除） | 原 SSH/HTTP 插件化服务器控制，远程执行统一切 runner exec 帧 |
@@ -109,7 +109,6 @@
 | [CAP-89](CAP-89-worklog-storage-back-to-db.md) | 工作日志存储回 DB | 组装层 | 已实现（取代 CAP-74） | 去 git 仓化与远程推送：事实源回 DB，团队仓退役，幂等迁移 |
 | [CAP-90](CAP-90-worklog-plan-entry-merge.md) | 工作日志计划-条目合并与周报投影 | 组装层 | 已实现（2026-10-26；WEEK 联动保留为实现修订） | 日计划并入条目（status=DONE 即事实），周计划唯一计划实体，周报下周计划单向投影 |
 | [CAP-91](CAP-91-worklog-goals-okr.md) | 工作目标与 OKR 对齐 | 组装层 | 已实现（M1+M2+M3，2026-10-26） | 年度目标 + 季度 OKR 一等数据，周计划挂 KR 对齐，季度复盘数据驱动投影 |
-| [CAP-92](CAP-92-knowledge-injection-retrieval.md) | 知识注入收敛为检索 | 管理/底座 | 已实现（M1+M2+M3，2026-10-26） | 下线 FULL 全量注入与注入预览；场景改绑知识库，装配时按任务检索命中片段 |
 | [CAP-93](CAP-93-worklog-okr-suggest.md) | 工作日志 OKR AI 生成 | 组装层 | 已实现 | 会话链路生成年度/季度 OKR 草稿（worklog_okr_drafts），人工勾选编辑后采纳批量建目标 |
 | [CAP-94](CAP-94-knowledge-project-decoupling.md) | 知识库去项目化 | 管理/底座 | 已实现（2026-10-27；权限边界后续由 CAP-95 演进） | 废除 scope/project 归属，库完全独立；检索/注入/工具/沉淀一律显式绑定 kbIds |
 | CAP-95 | 可信知识问答与完整解决方案 | 管理/底座/会话 | **文档文件不在仓库中**（全分支历史均无），其声称的交付内容在代码中无痕迹；规划范围（版本适用性、授权）已由 CAP-116 吸收 | 索引条目仅为留痕，勿再引用 |
@@ -133,7 +132,7 @@
 | [CAP-113](CAP-113-repo-commit-file-diff.md) | 代码库提交文件 Diff 与原文查看 | 管理 | 已实现（2026-11-23） | 提交详情点击变更文件看逐行 diff（着色+行号+增删统计）与提交时完整原文（落地 CAP-111 O1） |
 | [CAP-114](CAP-114-workspace-scheduled-cleanup.md) | 会话工作区定时清理 | 会话 | 已实现（2026-11-23） | 平台级定时清理超龄终态会话工作区（复用 workspace_release 丢弃式释放链路），策略在设置页「工作区清理」tab 可视化配置 + 立即执行 + 结果通知 |
 | [CAP-115](CAP-115-worktree-terminal.md) | Worktree 终端 | 会话 | 设计定稿（2026-11-23） | 基于 bash 直接操作 git worktree 的轻量改动入口：terminal_workspaces 独立登记载体 + terminal_ws_prepare 物化帧（协议 v26）+ 写锁/占用预检，bash 终端通道（写 Profile/危险命令二次确认/文件最小读写）+ worktree 列表页与终端面板，收口复用抽取的 finalize 内核（文本短码确认）+ 定期提醒与清理纳入 |
-| [CAP-116](CAP-116-knowledge-rebuild.md) | 知识库重构：去向量化 + AI 自主知识工具层 + 统一访问网关 + 适用性模型 | 管理/底座/会话 | M1 去向量瘦身已交付（2026-12-02）；M2~M5 未实施 | 向量链路整体下线收敛纯 BM25；统一知识访问网关收敛散点过滤；工具层扩展读目录/章节/全文/版本/批量分析/草稿；实体/版本/适用条件一等模型与三级共享授权（吸收 CAP-95 规划范围） |
+| [CAP-117](CAP-117-knowledge-foundation.md) | 知识库重建：M1 知识管理底座 | 管理/底座 | 定稿未实施 | 按企业AI知识库方案 V1.1 重建：完整文档主体（不切分不向量化）、八大领域、实体与软件版本、修订与生命周期、关联关系确认制、简化权限、KnowledgeAccessGateway 唯一读入口 |
 
 ## 持续助手实施主线（规划，均未实施）
 
