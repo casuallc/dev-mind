@@ -30,10 +30,6 @@ import SuiteDetailPage from '../features/test/pages/SuiteDetailPage'
 import NotificationCenter from '../features/notifications/pages/NotificationCenter'
 import ChangelogPage from '../features/changelog/pages/ChangelogPage'
 import AdminNotificationsPage from '../features/notifications/pages/AdminNotificationsPage'
-import KnowledgeBaseListPage from '../features/knowledge/pages/KnowledgeBaseListPage'
-import KnowledgeBaseDetailPage from '../features/knowledge/pages/KnowledgeBaseDetailPage'
-import KnowledgeOpsPage from '../features/knowledge/pages/KnowledgeOpsPage'
-import KnowledgeReportsPage from '../features/knowledge/pages/KnowledgeReportsPage'
 import SkillsPage from '../features/skills/pages/SkillsPage'
 import SkillDetailPage from '../features/skills/pages/SkillDetailPage'
 import DocsPage from '../features/docs/pages/DocsPage'
@@ -101,43 +97,6 @@ function LegacyNodeFilesRedirect() {
   const search = new URLSearchParams(location.search)
   search.set('view', 'files')
   return <Navigate to={{ pathname: '/admin/agent/nodes', search: `?${search}` }} replace />
-}
-
-/** v1 工作台 URL 兼容（CAP-86 FR-07）：/admin/knowledge?view=|baseId=|tab= → 新路由；
- *  无旧参数（含聊天引用 ?entryId=&chunkId= 深链）时渲染库总览。 */
-function LegacyKnowledgeQueryRedirect() {
-  const location = useLocation()
-  const search = new URLSearchParams(location.search)
-  const view = search.get('view')
-  const baseId = search.get('baseId')
-  const tab = search.get('tab')
-  if (view === 'imports') return <Navigate to="/admin/knowledge/ops?tab=tasks" replace />
-  if (view === 'governance') return <Navigate to="/admin/knowledge/reports?view=lifecycle" replace />
-  if (baseId) {
-    if (tab === 'test') return <Navigate to={`/admin/knowledge/ops?tab=search&kbId=${baseId}`} replace />
-    if (tab === 'settings') return <Navigate to={`/admin/knowledge?settings=${baseId}`} replace />
-    const next = new URLSearchParams()
-    if (tab === 'import') next.set('tab', 'upload')
-    else if (tab === 'sync') next.set('tab', 'feishu')
-    return <Navigate to={{ pathname: `/admin/knowledge/bases/${baseId}`, search: next.size ? `?${next}` : '' }} replace />
-  }
-  return <KnowledgeBaseListPage />
-}
-
-/** 旧「召回验证」页 → 知识运营·召回验证（保留 kbId 预选） */
-function LegacyKnowledgeSearchRedirect() {
-  const location = useLocation()
-  const search = new URLSearchParams(location.search)
-  const next = new URLSearchParams({ tab: 'search' })
-  const kbId = search.get('kbId')
-  if (kbId) next.set('kbId', kbId)
-  return <Navigate to={{ pathname: '/admin/knowledge/ops', search: `?${next}` }} replace />
-}
-
-/** 旧链接兼容：/knowledge 知识中心已并入后台知识库（聊天引用 ?entryId=&chunkId= 原样带到新入口） */
-function LegacyKnowledgeRedirect() {
-  const location = useLocation()
-  return <Navigate to={{ pathname: '/admin/knowledge', search: location.search }} replace />
 }
 
 /** CAP-61 后台入口：ADMIN 保持原跳转（项目管理）；被授予后台菜单的其他角色落到第一个可见菜单 */
@@ -212,10 +171,8 @@ export default function App() {
           <Route path="/changelog" element={<ChangelogPage />} />
           {/* 通知设置已迁入后台「系统」组（通道为全局配置），旧路径兼容 */}
           <Route path="/settings/notifications" element={<Navigate to="/admin/notifications" replace />} />
-          {/* 旧路径兼容：指挥中心/知识库/文档已迁入 /admin 后台 */}
+          {/* 旧路径兼容：指挥中心/文档已迁入 /admin 后台 */}
           <Route path="/dashboard" element={<Navigate to="/admin/dashboard" replace />} />
-          {/* CAP-86 知识库统一入口（后台知识库）：/knowledge 旧入口整组兼容到后台并保留深链 */}
-          <Route path="/knowledge" element={<LegacyKnowledgeRedirect />} />
           <Route path="/docs" element={<Navigate to="/admin/docs" replace />} />
           <Route path="/docs/:id" element={<LegacyDocRedirect />} />
           <Route path="/servers" element={<Navigate to="/admin/execution" replace />} />
@@ -299,14 +256,6 @@ export default function App() {
           {/* CAP-33 场景已并入项目管理「场景」tab（会话模板的升级形态；/admin/templates 旧路径重定向） */}
           <Route path="/admin/scenarios" element={<Navigate to="/admin/projects?tab=scenarios" replace />} />
           <Route path="/admin/templates" element={<Navigate to="/admin/projects?tab=scenarios" replace />} />
-          {/* CAP-86 知识库菜单组：知识库（列表/库详情）/ 知识运营（待办/召回验证/自动增强）/ 质量报告 + 旧链重定向 */}
-          <Route path="/admin/knowledge" element={<LegacyKnowledgeQueryRedirect />} />
-          <Route path="/admin/knowledge/ops" element={<KnowledgeOpsPage />} />
-          <Route path="/admin/knowledge/reports" element={<KnowledgeReportsPage />} />
-          <Route path="/admin/knowledge/imports" element={<Navigate to="/admin/knowledge/ops?tab=tasks" replace />} />
-          <Route path="/admin/knowledge/search" element={<LegacyKnowledgeSearchRedirect />} />
-          <Route path="/admin/knowledge/health" element={<Navigate to="/admin/knowledge/reports?view=lifecycle" replace />} />
-          <Route path="/admin/knowledge/bases/:id" element={<KnowledgeBaseDetailPage />} />
           {/* Skill 管理（基础模块，供其他业务引用；详情页交互对齐文档管理） */}
           <Route path="/admin/skills" element={<SkillsPage />} />
           <Route path="/admin/skills/:id" element={<SkillDetailPage />} />

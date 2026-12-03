@@ -63,9 +63,7 @@ export default function AdminLayout() {
   }, [])
 
   const selectedKey = menuSelectedKey(location.pathname)
-  const title = location.pathname.startsWith('/admin/knowledge/bases/')
-    ? '知识库详情'
-    : (menuLabel(adminItems, selectedKey) ?? '后台管理')
+  const title = menuLabel(adminItems, selectedKey) ?? '后台管理'
 
   return (
     <Layout style={{ height: '100vh' }}>
