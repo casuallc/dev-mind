@@ -51,7 +51,7 @@ public class ScenarioPreviewService {
                 project != null && project.tags() != null ? project.tags() : List.of(),
                 scenarioService.skillIdsOf(s), List.of(),
                 scenarioService.docIdsOf(s), List.of(),
-                scenarioService.knowledgeBaseIdsOf(s), rendered,
+                List.of(), rendered,
                 project != null, true);
         ContextAssembler.AssembledContext a = assembler.assemble(req, s.getCode(), s.getName(),
                 s.getExtraContextMd(), rendered);

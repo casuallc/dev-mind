@@ -122,7 +122,6 @@ public class ScenarioService {
         if (req.promptSkeleton() != null) s.setPromptSkeleton(req.promptSkeleton());
         if (req.skillIds() != null) s.setSkillIdsJson(writeJson(req.skillIds()));
         if (req.docIds() != null) s.setDocIdsJson(writeJson(req.docIds()));
-        if (req.knowledgeBaseIds() != null) s.setKnowledgeBaseIdsJson(writeJson(req.knowledgeBaseIds()));
         if (req.extraContextMd() != null) s.setExtraContextMd(req.extraContextMd());
         if (req.model() != null) s.setModel(req.model().isBlank() ? null : req.model().strip());
         if (req.permissionMode() != null) {
@@ -172,16 +171,11 @@ public class ScenarioService {
         });
     }
 
-    public List<Long> knowledgeBaseIdsOf(SessionScenarioEntity s) {
-        return readJson(s.getKnowledgeBaseIdsJson(), new TypeReference<>() {
-        });
-    }
-
     // ---------------- 视图 ----------------
 
     public ScenarioView toView(SessionScenarioEntity s) {
         return new ScenarioView(s.getId(), s.getCode(), s.getName(), s.getDescription(),
-                s.getPromptSkeleton(), skillIdsOf(s), docIdsOf(s), knowledgeBaseIdsOf(s),
+                s.getPromptSkeleton(), skillIdsOf(s), docIdsOf(s),
                 s.getExtraContextMd(), s.getModel(), s.getPermissionMode(), s.getAgentNodeId(),
                 s.getScope(), s.getProjectId(), s.isEnabled(), s.getSortOrder(),
                 s.getCreatedAt(), s.getUpdatedAt(), s.getAutoFinishSec());

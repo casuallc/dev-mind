@@ -208,7 +208,7 @@ public class WorklogAssetSeeder {
             return;
         }
         scenarioService.save(null, new ScenarioRequest(code, name, description, skeleton,
-                List.of(skillId), null, null, EXTRA_CONTEXT,
+                List.of(skillId), null, EXTRA_CONTEXT,
                 null, "bypassPermissions", null,
                 ScenarioService.SCOPE_GLOBAL, null, Boolean.TRUE, sortOrder, AUTO_FINISH_SEC));
         log.info("worklog 场景种子已创建: code={}", code);

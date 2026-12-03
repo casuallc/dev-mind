@@ -128,8 +128,8 @@ public class SessionContextService implements ContextPackageProvider, ChatContex
                 lean || extraSkillIds == null ? List.of() : extraSkillIds,
                 lean || scenario == null ? List.of() : scenarioService.docIdsOf(scenario),
                 lean || extraDocIds == null ? List.of() : extraDocIds,
-                // CAP-92：场景绑定的知识库 = 检索范围，渲染后任务说明 = 检索 query
-                lean || scenario == null ? List.of() : scenarioService.knowledgeBaseIdsOf(scenario),
+                // 场景知识库绑定已随外围剥离下线（CAP-116）：检索范围恒空，KnowledgeContextProvider 不产出
+                List.of(),
                 renderedTaskSpec == null ? "" : renderedTaskSpec,
                 // CAP-73：requirementId 不再随 lean 置空（验证链触发助手要为执行会话签发 token），
                 // 需求级投送的豁免改由 provider 读 lean 标志自行判定（CAP-40 附件已加守卫）
@@ -155,7 +155,6 @@ public class SessionContextService implements ContextPackageProvider, ChatContex
     /**
      * chat 装配：PROJECT 场景「以某项目身份问答」（projectAuto=true，自动命中该项目私有
      * skill）；GLOBAL 场景只带场景绑定资产（projectAuto=false，无项目语义）。
-     * 场景绑定知识库时以首条消息为 query 检索命中块。
      */
     @Override
     public PreparedContext prepare(String chatId, String scenarioCode, String message) {
@@ -171,7 +170,7 @@ public class SessionContextService implements ContextPackageProvider, ChatContex
                 contextProjectId, project != null && project.tags() != null ? project.tags() : List.of(),
                 scenarioService.skillIdsOf(s), List.of(),
                 scenarioService.docIdsOf(s), List.of(),
-                scenarioService.knowledgeBaseIdsOf(s), rendered,
+                List.of(), rendered,
                 contextProjectId != null, false);
         ContextAssembler.AssembledContext a = assembleAndCache(chatId, req, s.getCode(), s.getName(),
                 s.getExtraContextMd(), rendered);
