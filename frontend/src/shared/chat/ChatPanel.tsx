@@ -255,12 +255,6 @@ export default function ChatPanel({
     return Array.from(merged.values()).sort((a, b) => a.seq - b.seq)
   }, [baseEvents, events])
 
-  // 反馈配置钉成稳定引用：ChatStream 的渲染项已 memo，内联对象每次新引用会让 memo 全失效
-  const feedback = useMemo(
-    () => (summary.knowledgeMode ? { apiBase: apiBase as string, chatId: summary.id } : undefined),
-    [summary.knowledgeMode, apiBase, summary.id],
-  )
-
   // 历史页被 payloadMax 截断的工具载荷，展开卡片时按 seq 补全文（稳定引用保 memo）
   const loadFullEvent = useCallback(
     (seq: number) => api.get<ChatEvent>(`${apiBase}/${summary.id}/events/${seq}`),
@@ -327,7 +321,6 @@ export default function ChatPanel({
         speaker={isModel ? (summary.modelEndpointName || '模型') : 'Claude'}
         maxHeight={maxHeight}
         emptyText={`等待事件…（${fatal ? '会话已结束' : connected ? '连接正常' : '重连中'}）`}
-        feedback={feedback}
         hasOlder={!isLive && hasOlder}
         loadingOlder={loadingOlder}
         onLoadOlder={loadOlder}

@@ -1,14 +1,11 @@
 // 对话式事件流渲染（由 ChatPanel 承载；CAP-30 由 sessions 上移共享）：把 ChatEvent 流转成问答气泡 + 工具调用卡片 + 回合分隔。
 // system/log 等底层事件收进底部折叠「过程日志」。
 import { memo, useDeferredValue, useEffect, useRef, useState } from 'react'
-import { Link } from 'react-router-dom'
-import { Alert, Button, Collapse, Image, Input, Modal, Tag, Typography, message } from 'antd'
+import { Button, Collapse, Image, Tag, Typography } from 'antd'
 import {
   CheckCircleFilled,
   CloseCircleFilled,
-  DislikeOutlined,
   DownOutlined,
-  LikeOutlined,
   Loading3QuartersOutlined,
   LockOutlined,
   RobotOutlined,
@@ -16,12 +13,10 @@ import {
 } from '@ant-design/icons'
 import ReactMarkdown from 'react-markdown'
 import type { ChatEvent, ChatImageAttachment } from './types'
-import { api } from '../api/client'
 import { isImageAttachment } from '../attachments/api'
 import { attachmentRawUrl } from '../attachments/url'
 import { fmtTime } from '../utils/format'
 import { showError } from '../utils/showError'
-import { isAdmin } from '../../features/auth/authStore'
 
 // ---------------- 事件 → 渲染项 ----------------
 
@@ -35,38 +30,14 @@ type ChatItem =
       model?: string
       ts: number
       streaming?: boolean
-      /** CAP-84：本轮用户事件 seq（引用校验按它归位） */
+      /** CAP-84：本轮用户事件 seq */
       turnSeq?: number
-      /** CAP-84 FR-19/23：该轮引用快照与校验结果 */
-      citations?: CitationCheck
     }
   | ToolItem
   | { kind: 'result'; key: string; isError: boolean; cost?: string; durationMs?: number }
   | { kind: 'divider'; key: string; text: string }
   | { kind: 'notice'; key: string; text: string; ts: number }
   | { kind: 'error'; key: string; text: string; ts: number }
-
-/** CAP-84 FR-19：本轮引用快照（后端 chat_knowledge_refs 的展示形状） */
-interface CitationSource {
-  citationNo: number
-  entryId: number
-  kbId?: number
-  chunkId?: number
-  entryName: string
-  sourceUri?: string
-  snippet?: string
-  score?: number
-}
-
-/** CAP-84 FR-23：citation_check 事件 payload */
-interface CitationCheck {
-  turnSeq: number
-  citedCount: number
-  invalidCount: number
-  invalidRate: number
-  warning: boolean
-  sources: CitationSource[]
-}
 
 interface ToolItem {
   kind: 'tool'
@@ -334,45 +305,6 @@ class ChatBuilder {
         this.endStream() // 报错即这一轮完了（随后一般有 result{isError}，但不指望它）
         items.push({ kind: 'error', key: `e${ev.seq}`, text: ev.content ?? 'unknown', ts: ev.timestamp })
         break
-      case 'citation_check': {
-        // CAP-84 FR-23：回合收口后的引用校验；正文不动，只把来源与异常提示挂到对应回答上
-        const p = ev.payload ?? {}
-        const rawSources = Array.isArray(p.sources) ? (p.sources as Record<string, unknown>[]) : []
-        const sources: CitationSource[] = rawSources
-          .filter((s) => typeof s.entryId === 'number' && typeof s.citationNo === 'number')
-          .map((s) => ({
-            citationNo: Number(s.citationNo),
-            entryId: Number(s.entryId),
-            kbId: typeof s.kbId === 'number' ? s.kbId : undefined,
-            chunkId: typeof s.chunkId === 'number' ? s.chunkId : undefined,
-            entryName: typeof s.entryName === 'string' ? s.entryName : `文档 #${s.entryId}`,
-            sourceUri: typeof s.sourceUri === 'string' ? s.sourceUri : undefined,
-            snippet: typeof s.snippet === 'string' ? s.snippet : undefined,
-            score: typeof s.score === 'number' ? s.score : undefined,
-          }))
-        const check: CitationCheck = {
-          turnSeq: typeof p.turnSeq === 'number' ? p.turnSeq : 0,
-          citedCount: typeof p.citedCount === 'number' ? p.citedCount : 0,
-          invalidCount: typeof p.invalidCount === 'number' ? p.invalidCount : 0,
-          invalidRate: typeof p.invalidRate === 'number' ? p.invalidRate : 0,
-          warning: Boolean(p.warning),
-          sources,
-        }
-        const findAssistant = (pred: (it: Extract<ChatItem, { kind: 'assistant' }>) => boolean) => {
-          for (let i = items.length - 1; i >= 0; i--) {
-            const it = items[i]
-            if (it.kind === 'assistant' && pred(it)) return i
-          }
-          return -1
-        }
-        let targetIdx = check.turnSeq > 0 ? findAssistant((it) => it.turnSeq === check.turnSeq) : -1
-        if (targetIdx < 0) targetIdx = findAssistant(() => true)
-        if (targetIdx >= 0) {
-          const t = items[targetIdx]
-          if (t.kind === 'assistant') items[targetIdx] = { ...t, citations: check }
-        }
-        break
-      }
       case 'system':
       case 'log':
         this.logs.push(ev)
@@ -393,7 +325,6 @@ export default function ChatStream({
   speaker = 'Claude',
   maxHeight = 560,
   emptyText = '等待事件…',
-  feedback,
   hasOlder = false,
   loadingOlder = false,
   onLoadOlder,
@@ -408,8 +339,6 @@ export default function ChatStream({
   speaker?: string
   maxHeight?: number | string | null
   emptyText?: string
-  /** CAP-84 FR-25：知识会话的答案反馈入口 */
-  feedback?: { apiBase: string; chatId: string }
   /** 顶部「加载更早消息」：还有更早历史（终态会话 REST 分页翻页） */
   hasOlder?: boolean
   loadingOlder?: boolean
@@ -469,7 +398,7 @@ export default function ChatStream({
         </div>
       )}
       {items.map((item) => (
-        <ChatItemView key={item.key} item={item} sessionModel={model} speaker={speaker} feedback={feedback} onLoadFullEvent={onLoadFullEvent} />
+        <ChatItemView key={item.key} item={item} sessionModel={model} speaker={speaker} onLoadFullEvent={onLoadFullEvent} />
       ))}
       {logs.length > 0 && (
         <Collapse
@@ -496,14 +425,12 @@ export default function ChatStream({
   )
 }
 
-// memo 生效的前提：ChatBuilder 对未修改的渲染项保持对象身份（copy-on-write），
-// feedback 由 ChatPanel useMemo 钉住——流式增量帧只重渲染正文在变的那一条气泡，
-// 其余几百条（含各自的 Markdown）整批跳过
-const ChatItemView = memo(function ChatItemView({ item, sessionModel, speaker, feedback, onLoadFullEvent }: {
+// memo 生效的前提：ChatBuilder 对未修改的渲染项保持对象身份（copy-on-write）——
+// 流式增量帧只重渲染正文在变的那一条气泡，其余几百条（含各自的 Markdown）整批跳过
+const ChatItemView = memo(function ChatItemView({ item, sessionModel, speaker, onLoadFullEvent }: {
   item: ChatItem
   sessionModel?: string
   speaker: string
-  feedback?: { apiBase: string; chatId: string }
   onLoadFullEvent?: (seq: number) => Promise<ChatEvent>
 }) {
   switch (item.kind) {
@@ -547,10 +474,6 @@ const ChatItemView = memo(function ChatItemView({ item, sessionModel, speaker, f
             <span className="chat-time">{fmtTime(new Date(item.ts).toISOString())}</span>
           </div>
           <AssistantBody text={item.text} streaming={item.streaming} />
-          {item.citations && <CitationBlock check={item.citations} />}
-          {feedback && item.turnSeq && !item.streaming && (
-            <FeedbackBar apiBase={feedback.apiBase} chatId={feedback.chatId} turnSeq={item.turnSeq} />
-          )}
         </div>
       )
     }
@@ -597,151 +520,6 @@ function AssistantBody({ text, streaming }: { text: string; streaming?: boolean 
     <div className="doc-md chat-md">
       <ReactMarkdown>{deferred}</ReactMarkdown>
       {streaming && <span className="chat-cursor" />}
-    </div>
-  )
-}
-
-/**
- * CAP-84 FR-25：知识会话答案反馈。同一轮重复提交覆盖评价（后端按 chat+turn+user 去重），
- * 「无用」必须填原因，管理页据此聚合负面反馈 Top 文档。
- */
-function FeedbackBar({ apiBase, chatId, turnSeq }: { apiBase: string; chatId: string; turnSeq: number }) {
-  const [value, setValue] = useState<boolean | null>(null)
-  const [open, setOpen] = useState(false)
-  const [useful, setUseful] = useState(true)
-  const [reason, setReason] = useState('')
-  const [submitting, setSubmitting] = useState(false)
-
-  const openWith = (u: boolean) => {
-    setUseful(u)
-    setReason('')
-    setOpen(true)
-  }
-
-  const submit = async () => {
-    if (!useful && !reason.trim()) {
-      message.warning('请填写「无用」的原因')
-      return
-    }
-    setSubmitting(true)
-    try {
-      await api.post(`${apiBase}/${chatId}/feedback`, {
-        turnSeq,
-        useful,
-        reason: reason.trim() || undefined,
-      })
-      setValue(useful)
-      setOpen(false)
-      message.success('感谢反馈，已记录用于改进知识库')
-    } catch (e) {
-      showError(e, '反馈提交失败')
-    } finally {
-      setSubmitting(false)
-    }
-  }
-
-  return (
-    <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginTop: 8 }}>
-      <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-        这条回答有帮助吗？
-      </Typography.Text>
-      <Button
-        size="small"
-        type={value === true ? 'primary' : 'default'}
-        icon={<LikeOutlined />}
-        onClick={() => openWith(true)}
-      >
-        有用
-      </Button>
-      <Button
-        size="small"
-        danger={value === false}
-        icon={<DislikeOutlined />}
-        onClick={() => openWith(false)}
-      >
-        无用
-      </Button>
-      <Modal
-        open={open}
-        title={useful ? '这条回答有帮助' : '这条回答没帮助'}
-        okText="提交"
-        cancelText="取消"
-        confirmLoading={submitting}
-        onOk={submit}
-        onCancel={() => setOpen(false)}
-      >
-        <Input.TextArea
-          rows={3}
-          value={reason}
-          maxLength={1000}
-          showCount
-          placeholder={
-            useful
-              ? '可选：具体哪里有帮助？（如：步骤清晰、命令可直接执行）'
-              : '请说明原因（如：文档过时、缺少命令、答非所问），便于补充文档或调整分块'
-          }
-          onChange={(e) => setReason(e.target.value)}
-        />
-      </Modal>
-    </div>
-  )
-}
-
-/**
- * CAP-84 FR-19/23：回答底部「参考来源」与引用校验异常提示。
- * 知识库只有后台一个入口（CAP-86），ADMIN 点击引用跳 /admin/knowledge?entryId=#&chunkId=# 由工作区打开抽屉并定位分块；
- * 非 ADMIN 无可达的详情页，只展示来源标记与原文路径提示，避免点进 403。
- */
-function CitationBlock({ check }: { check: CitationCheck }) {
-  const canOpenEntry = isAdmin()
-  return (
-    <div style={{ marginTop: 8 }}>
-      {check.warning && (
-        <Alert
-          type="warning"
-          showIcon
-          style={{ marginBottom: 6 }}
-          message={`引用校验异常：${check.invalidCount}/${check.citedCount} 条引用不在本轮检索结果中`}
-          description="回答已完整保留；引用编号不可靠时请按下方来源核对原文后再采用。"
-        />
-      )}
-      {check.sources.length > 0 && (
-        <div>
-          <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-            参考来源（{check.sources.length}）
-          </Typography.Text>
-          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 4 }}>
-            {check.sources.map((s) => {
-              const key = `${s.citationNo}-${s.entryId}-${s.chunkId ?? ''}`
-              const tag = (
-                <Tag
-                  color="purple"
-                  style={{ marginInlineEnd: 0, maxWidth: 320, overflow: 'hidden', textOverflow: 'ellipsis' }}
-                >
-                  [S{s.citationNo}] {s.entryName}
-                </Tag>
-              )
-              return canOpenEntry ? (
-                <Link
-                  key={key}
-                  to={`/admin/knowledge?entryId=${s.entryId}${s.chunkId ? `&chunkId=${s.chunkId}` : ''}`}
-                  title={[s.sourceUri, s.snippet].filter(Boolean).join('\n')}
-                >
-                  {tag}
-                </Link>
-              ) : (
-                <span
-                  key={key}
-                  title={[s.sourceUri, s.snippet].filter(Boolean).join('\n')}
-                  style={{ maxWidth: 320 }}
-                >
-                  {tag}
-                </span>
-              )
-            })}
-          </div>
-        </div>
-      )}
     </div>
   )
 }
