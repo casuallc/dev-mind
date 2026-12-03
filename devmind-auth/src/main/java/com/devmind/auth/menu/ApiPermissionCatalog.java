@@ -92,6 +92,10 @@ public final class ApiPermissionCatalog {
             rule("POST", "/api/knowledge/documents/*/review", "admin.knowledge.action.review"),
             rule("POST", "/api/knowledge/documents/*/status", "admin.knowledge.action.edit"),
             rule("POST", "/api/knowledge/documents/revisions/*/reparse", "admin.knowledge.action.edit"),
+            rule("PUT", "/api/knowledge/documents/revisions/*/applicability", "admin.knowledge.action.edit"),
+            // POST /api/knowledge/relations（提案）刻意不登记：回落粗粒度认证 = 全员可提（FR-10）
+            rule("POST", "/api/knowledge/relations/*/confirm", "admin.knowledge.action.manage-relation"),
+            rule("POST", "/api/knowledge/relations/*/reject", "admin.knowledge.action.manage-relation"),
             rule("POST", "/api/knowledge/entities", "admin.knowledge.action.manage-entity"),
             rule("PUT", "/api/knowledge/entities/*", "admin.knowledge.action.manage-entity"),
             rule("DELETE", "/api/knowledge/entities/*", "admin.knowledge.action.manage-entity"),

@@ -1,14 +1,18 @@
 package com.devmind.knowledge.controller;
 
 import com.devmind.auth.IdentityService;
+import com.devmind.knowledge.dto.ApplicabilityRequest;
+import com.devmind.knowledge.dto.ApplicabilityView;
 import com.devmind.knowledge.dto.DocumentUpdateRequest;
 import com.devmind.knowledge.dto.DocumentView;
 import com.devmind.knowledge.dto.MarkdownRevisionRequest;
 import com.devmind.knowledge.dto.ReviewRequest;
 import com.devmind.knowledge.dto.RevisionView;
 import com.devmind.knowledge.dto.StatusRequest;
+import com.devmind.knowledge.service.ApplicabilityService;
 import com.devmind.knowledge.service.DocumentService;
 import jakarta.validation.Valid;
+import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
@@ -24,10 +28,14 @@ import org.springframework.web.multipart.MultipartFile;
 public class KnowledgeDocumentController {
 
     private final DocumentService documentService;
+    private final ApplicabilityService applicabilityService;
     private final IdentityService identityService;
 
-    public KnowledgeDocumentController(DocumentService documentService, IdentityService identityService) {
+    public KnowledgeDocumentController(DocumentService documentService,
+                                       ApplicabilityService applicabilityService,
+                                       IdentityService identityService) {
         this.documentService = documentService;
+        this.applicabilityService = applicabilityService;
         this.identityService = identityService;
     }
 
@@ -92,5 +100,18 @@ public class KnowledgeDocumentController {
     @PostMapping("/revisions/{revisionId}/reparse")
     public RevisionView reparse(@PathVariable("revisionId") Long revisionId) {
         return documentService.reparse(revisionId);
+    }
+
+    /** 查询修订适用性（FR-08）：模式 + 明细行（SPECIFIED 才有行）。 */
+    @GetMapping("/revisions/{revisionId}/applicability")
+    public ApplicabilityView getApplicability(@PathVariable("revisionId") Long revisionId) {
+        return applicabilityService.getApplicability(revisionId);
+    }
+
+    /** 设置修订适用性：SPECIFIED 全量替换明细；GENERAL/UNKNOWN 清空明细。 */
+    @PutMapping("/revisions/{revisionId}/applicability")
+    public ApplicabilityView setApplicability(@PathVariable("revisionId") Long revisionId,
+                                              @Valid @RequestBody ApplicabilityRequest request) {
+        return applicabilityService.setApplicability(revisionId, request);
     }
 }
