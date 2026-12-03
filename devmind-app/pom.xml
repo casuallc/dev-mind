@@ -33,6 +33,11 @@
             <groupId>com.devmind</groupId>
             <artifactId>devmind-docs</artifactId>
         </dependency>
+        <!-- CAP-117 知识库重建 M1：知识管理底座 -->
+        <dependency>
+            <groupId>com.devmind</groupId>
+            <artifactId>devmind-knowledge</artifactId>
+        </dependency>
         <dependency>
             <groupId>com.devmind</groupId>
             <artifactId>devmind-model</artifactId>
