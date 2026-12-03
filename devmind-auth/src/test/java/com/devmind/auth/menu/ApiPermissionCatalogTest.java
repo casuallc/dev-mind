@@ -47,8 +47,6 @@ class ApiPermissionCatalogTest {
         assertEquals(Set.of("project.sessions.action.manage", "top.worklog.action.manage-session",
                         "top.sessions.action.manage"),
                 match("POST", "/api/sessions/9/finish"));
-        assertEquals(Set.of("admin.projects.action.sediment-proposal", "project.sessions.action.sediment"),
-                match("POST", "/api/knowledge/proposals"));
     }
 
     @Test

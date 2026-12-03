@@ -67,7 +67,7 @@ class ApiPermissionFilterTest {
     void 持有任一权限编码即放行() throws Exception {
         authenticate(RoleEntity.CODE_DEVELOPER, "QA_LEAD");
         when(service.hasAnyGrant(any(), anyCollection())).thenReturn(true);
-        assertEquals(200, run("POST", "/api/knowledge/proposals").getStatus());
+        assertEquals(200, run("POST", "/api/skills").getStatus());
     }
 
     @Test

@@ -115,9 +115,6 @@ devmind:
     server-url: ""
     bundle-max-mb: 512             # 产物包上限，超限构建侧失败 VERIFY_BUNDLE_TOO_LARGE
     token-ttl-hours: 24            # agent 触发 token 有效期（绑会话+需求，过期 runner 重拉装配自动重签）
-  knowledge:
-    repo-path: ""                  # 填 knowledge-repo 本地路径后可启用注入
-    enabled: true
   project:
     default-path: ""               # 留空：本机路径写在 application-local.yml（DEVMIND_PROJECT_DEFAULT_PATH 亦可覆盖）
     default-name: "default"
