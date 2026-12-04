@@ -2,7 +2,12 @@
 
 Go runner 通过现有的 `/ws/agent` 接口接入 DevMind。目标节点需要安装 Claude CLI 并配置可用的 Claude 账号。发布包内的 runner 无需 Go 或 Java 运行时。
 
-## 项目结构
+## 架构与开发
+
+- [架构设计](ARCHITECTURE.md)定义目标包结构、依赖方向、生命周期和 Java 迁移顺序。
+- [模块开发约定](AGENTS.md)规定后续变更必须遵守的规则和评审依据。
+
+## 当前项目结构
 
 | 目录 | 职责 |
 | --- | --- |
