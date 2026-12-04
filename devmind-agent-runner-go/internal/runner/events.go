@@ -25,5 +25,6 @@ func (r *runner) cliLine(id, source, line string) {
 	}
 	claude.ParseEvent(line, func(kind, content string, payload frame) {
 		r.emit(event(id, kind, content, source, payload))
+		r.noteWorkspaceEvent(id, kind, content, payload)
 	})
 }

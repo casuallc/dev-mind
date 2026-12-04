@@ -454,6 +454,11 @@ func (r Repository) networkGit(ctx context.Context, timeout time.Duration, dir s
 }
 
 func runGit(ctx context.Context, timeout time.Duration, dir string, env []string, args ...string) (string, error) {
+	output, err := readGit(ctx, timeout, dir, env, args...)
+	return strings.TrimSpace(output), err
+}
+
+func readGit(ctx context.Context, timeout time.Duration, dir string, env []string, args ...string) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "git", append([]string{"-c", "core.longpaths=true"}, args...)...)
@@ -466,7 +471,7 @@ func runGit(ctx context.Context, timeout time.Duration, dir string, env []string
 		return "", errors.New("could not contain Git process")
 	}
 	defer release()
-	var output strings.Builder
+	var output gitOutput
 	cmd.Stdout = &output
 	if err := cmd.Start(); err != nil {
 		return "", errors.New("could not start Git")
@@ -479,5 +484,21 @@ func runGit(ctx context.Context, timeout time.Duration, dir string, env []string
 	if err := cmd.Wait(); err != nil {
 		return "", fmt.Errorf("git %s failed", args[0])
 	}
-	return strings.TrimSpace(output.String()), nil
+	if output.truncated {
+		return "", errors.New("git output exceeds 2 MiB")
+	}
+	return output.body.String(), nil
+}
+
+type gitOutput struct {
+	body      strings.Builder
+	truncated bool
+}
+
+func (out *gitOutput) Write(data []byte) (int, error) {
+	const limit = 2 << 20
+	n := min(len(data), limit-out.body.Len())
+	out.truncated = out.truncated || n < len(data)
+	_, _ = out.body.Write(data[:n])
+	return len(data), nil
 }

@@ -82,6 +82,12 @@ type WorkspaceRelease struct {
 	DeleteRemoteBranch bool         `json:"deleteRemoteBranch"`
 }
 
+type WorkspaceQuery struct {
+	Action string `json:"action"`
+	Repo   string `json:"repo"`
+	Path   string `json:"path"`
+}
+
 func DecodeCommand(data []byte) (Command, error) {
 	var command Command
 	if err := json.Unmarshal(data, &command); err != nil {
@@ -96,6 +102,8 @@ func DecodeCommand(data []byte) (Command, error) {
 		command.Payload = new(Authorize)
 	case "workspace_release":
 		command.Payload = new(WorkspaceRelease)
+	case "workspace_query":
+		command.Payload = new(WorkspaceQuery)
 	}
 	command.Size = len(data)
 	if command.Payload != nil {

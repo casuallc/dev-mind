@@ -20,6 +20,9 @@ type session struct {
 	cancel        context.CancelFunc
 	input         chan protocol.Command
 	inputFinished bool
+	view          *workspace.View
+	refreshStatus chan struct{}
+	mutatingTools map[string]struct{}
 }
 
 func (r *runner) runSession(ctx context.Context, s *session, id string, f *protocol.Launch) {
@@ -30,6 +33,9 @@ func (r *runner) runSession(ctx context.Context, s *session, id string, f *proto
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	delete(r.sessions, id)
+	if s.view != nil {
+		r.rememberView(id, s.view)
+	}
 	for len(s.input) > 0 {
 		r.pendingBytes -= (<-s.input).Size
 	}
@@ -88,6 +94,23 @@ func (r *runner) runClaude(ctx context.Context, s *session, id string, f *protoc
 		_ = cmd.Cancel()
 		_ = cmd.Wait()
 		return fail("Could not contain the Claude process")
+	}
+
+	// Java only exposes workspaces whose directories were registered for
+	// this session, so local project mappings and legacy fallback stay private.
+	if f.Kind == "chat" || f.Repo != nil || len(f.Repos) > 0 {
+		if view, err := r.workspaces.Observe(code); err == nil {
+			r.mu.Lock()
+			s.view = view
+			s.refreshStatus = make(chan struct{}, 1)
+			r.mu.Unlock()
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				r.watchWorkspace(ctx, id, s)
+			}()
+			defer func() { s.cancel(); <-done }()
+		}
 	}
 
 	inputDone := make(chan struct{})

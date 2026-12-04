@@ -276,6 +276,37 @@ func TestControlAndClaudeSession(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	changedPath := filepath.Join(dir, "app", "user", "worktrees", "req-2", "frontend", "new.txt")
+	if err := os.WriteFile(changedPath, []byte("new"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	sendFrame(t, reconnected, frame{"type": "input", "sessionId": "project-2", "text": "refresh status"})
+	_ = reconnected.SetReadDeadline(time.Now().Add(10 * time.Second))
+	for {
+		var push frame
+		if err := reconnected.ReadJSON(&push); err != nil {
+			t.Fatalf("workspace status update did not arrive: %v", err)
+		}
+		if push["type"] == "workspace_status" && push["sessionId"] == "project-2" {
+			snapshot := push["snapshot"].(map[string]any)
+			if snapshot["total"].(map[string]any)["files"] == float64(1) {
+				if len(snapshot["repos"].([]any)) != 2 {
+					t.Fatalf("unexpected multi-repository status: %v", push)
+				}
+				break
+			}
+		}
+	}
+	if err := os.Remove(changedPath); err != nil {
+		t.Fatal(err)
+	}
+	query := frame{"type": "workspace_query", "sessionId": "project-2", "requestId": "query-active",
+		"action": "file", "path": "CLAUDE.local.md"}
+	sendFrame(t, reconnected, query)
+	if ack := nextFrame(t, reconnected, "workspace_query_ack"); ack["ok"] != true || ack["requestId"] != "query-active" ||
+		ack["payload"].(map[string]any)["content"] != "context\n" {
+		t.Fatalf("unexpected active workspace query: %v", ack)
+	}
 	release := frame{
 		"type": "workspace_release", "sessionId": "project-2", "requestId": "release-active",
 		"projectId": "app", "workspaceOwner": "user", "workspaceKey": "req-2", "repos": repos,
@@ -286,6 +317,11 @@ func TestControlAndClaudeSession(t *testing.T) {
 	}
 	sendFrame(t, reconnected, frame{"type": "finish", "sessionId": "project-2"})
 	nextFrame(t, reconnected, "exit")
+	query["requestId"], query["action"], query["path"] = "query-finished", "tree", ""
+	sendFrame(t, reconnected, query)
+	if ack := nextFrame(t, reconnected, "workspace_query_ack"); ack["ok"] != true || ack["requestId"] != "query-finished" {
+		t.Fatalf("finished workspace was not queryable: %v", ack)
+	}
 	release["requestId"] = "release-finished"
 	sendFrame(t, reconnected, release)
 	if ack := nextFrame(t, reconnected, "workspace_release_ack"); ack["ok"] != true || ack["requestId"] != "release-finished" {
@@ -295,6 +331,11 @@ func TestControlAndClaudeSession(t *testing.T) {
 		if _, err := os.Stat(filepath.Join(dir, "app", "user", "worktrees", "req-2", repo)); !os.IsNotExist(err) {
 			t.Fatalf("released repository %s is still present: %v", repo, err)
 		}
+	}
+	query["requestId"] = "query-released"
+	sendFrame(t, reconnected, query)
+	if ack := nextFrame(t, reconnected, "workspace_query_ack"); ack["ok"] != false || ack["requestId"] != "query-released" {
+		t.Fatalf("released workspace could still be queried: %v", ack)
 	}
 }
 
@@ -319,12 +360,18 @@ func nextConnection(t *testing.T, incoming <-chan *websocket.Conn) *websocket.Co
 
 func nextFrame(t *testing.T, conn *websocket.Conn, kind string) frame {
 	t.Helper()
-	var f frame
-	_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
-	if err := conn.ReadJSON(&f); err != nil || f["type"] != kind {
-		t.Fatalf("expected %s, got %v (%v)", kind, f, err)
+	_ = conn.SetReadDeadline(time.Now().Add(10 * time.Second))
+	for {
+		var f frame
+		err := conn.ReadJSON(&f)
+		if err == nil && f["type"] == "workspace_status" && kind != "workspace_status" {
+			continue
+		}
+		if err != nil || f["type"] != kind {
+			t.Fatalf("expected %s, got %v (%v)", kind, f, err)
+		}
+		return f
 	}
-	return f
 }
 
 func sendFrame(t *testing.T, conn *websocket.Conn, f frame) {
