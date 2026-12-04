@@ -20,38 +20,57 @@ func repositorySpecs(repos []protocol.Repository) []workspace.Repository {
 	return specs
 }
 
-// startWorkspaceRelease is called under the runner mutex. Git and filesystem
+// startWorkspaceMutation is called under the runner mutex. Git and filesystem
 // operations run in a bounded background job.
-func (r *runner) startWorkspaceRelease(ctx context.Context, link *control.Link, command protocol.Command, running bool) {
-	ack := frame{"type": "workspace_release_ack", "requestId": command.RequestID, "ok": false}
+func (r *runner) startWorkspaceMutation(ctx context.Context, link *control.Link, command protocol.Command, running bool) {
+	ack := frame{"type": command.Type + "_ack", "requestId": command.RequestID, "ok": false}
 	if running || command.RequestID == "" || !workspace.ValidSessionID(command.SessionID) ||
 		r.workspaceJobs >= r.maxConcurrent {
-		ack["error"] = "Invalid release request, session still active or runner at capacity"
+		ack["error"] = "Invalid workspace request, session still active or runner at capacity"
 		link.Send(ack)
 		return
 	}
-	req := command.Payload.(*protocol.WorkspaceRelease)
+	req := command.Payload.(*protocol.WorkspaceMutation)
+	if req.Proxy.URL != "" {
+		ack["error"] = "Configured workspace proxy is unsupported"
+		link.Send(ack)
+		return
+	}
 	r.workspaceJobs++
 	r.children.Add(1)
 	go func() {
 		defer r.children.Done()
-		timeout := (60 + 120*time.Duration(len(req.Repos))) * time.Second
-		job, cancel := context.WithTimeout(ctx, timeout)
+		finalize := command.Type == "workspace_finalize"
+		perRepo := 120 * time.Second
+		if finalize {
+			perRepo = 310 * time.Second
+		}
+		job, cancel := context.WithTimeout(ctx, time.Minute+perRepo*time.Duration(len(req.Repos)))
 		defer cancel()
-		detail, err := r.workspaces.Release(job, req.ProjectID, req.WorkspaceOwner, req.WorkspaceKey,
-			repositorySpecs(req.Repos), req.DeleteRemoteBranch)
+		var detail string
+		var err error
+		repos := repositorySpecs(req.Repos)
+		if finalize {
+			detail, err = r.workspaces.Finalize(job, req.ProjectID, req.WorkspaceOwner, req.WorkspaceKey,
+				repos, workspace.FinalizeOptions{DiscardChanges: req.DiscardChanges, DeleteRemoteBranch: req.DeleteRemoteBranch,
+					AuthorName: req.GitAuthorName, AuthorEmail: req.GitAuthorEmail})
+		} else {
+			detail, err = r.workspaces.Release(job, req.ProjectID, req.WorkspaceOwner, req.WorkspaceKey, repos, req.DeleteRemoteBranch)
+		}
+		detail = protocol.RedactToken(detail, r.token)
 		if err == nil {
 			ack["ok"], ack["detail"] = true, detail
 		} else {
-			ack["error"] = err.Error()
+			message := protocol.RedactToken(err.Error(), r.token)
 			if detail != "" {
-				ack["error"] = detail + "\n" + err.Error()
+				message = detail + "\n" + message
 			}
+			ack["error"] = message
 		}
 		r.mu.Lock()
 		defer r.mu.Unlock()
 		r.workspaceJobs--
-		if err == nil || detail != "" {
+		if (!finalize && (err == nil || detail != "")) || (finalize && req.WorkspaceKey == "" && err == nil) {
 			r.recentIDs = slices.DeleteFunc(r.recentIDs, func(id string) bool {
 				if v := r.recentViews[id]; v != nil && v.MatchesRepository(req.ProjectID, req.WorkspaceOwner, req.WorkspaceKey) {
 					delete(r.recentViews, id)

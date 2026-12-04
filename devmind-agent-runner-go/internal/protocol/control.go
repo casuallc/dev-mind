@@ -74,12 +74,18 @@ type Authorize struct {
 	Scope    string `json:"scope"`
 }
 
-type WorkspaceRelease struct {
+type WorkspaceMutation struct {
 	ProjectID          string       `json:"projectId"`
 	WorkspaceOwner     string       `json:"workspaceOwner"`
 	WorkspaceKey       string       `json:"workspaceKey"`
 	Repos              []Repository `json:"repos"`
 	DeleteRemoteBranch bool         `json:"deleteRemoteBranch"`
+	DiscardChanges     bool         `json:"discardChanges"`
+	GitAuthorName      string       `json:"gitAuthorName"`
+	GitAuthorEmail     string       `json:"gitAuthorEmail"`
+	Proxy              struct {
+		URL string `json:"url"`
+	} `json:"proxy"`
 }
 
 type WorkspaceQuery struct {
@@ -100,8 +106,8 @@ func DecodeCommand(data []byte) (Command, error) {
 		command.Payload = new(Input)
 	case "authorize":
 		command.Payload = new(Authorize)
-	case "workspace_release":
-		command.Payload = new(WorkspaceRelease)
+	case "workspace_release", "workspace_finalize":
+		command.Payload = new(WorkspaceMutation)
 	case "workspace_query":
 		command.Payload = new(WorkspaceQuery)
 	}

@@ -315,8 +315,22 @@ func TestControlAndClaudeSession(t *testing.T) {
 	if ack := nextFrame(t, reconnected, "workspace_release_ack"); ack["ok"] != false || ack["requestId"] != "release-active" {
 		t.Fatalf("active workspace release returned wrong response: %v", ack)
 	}
+	finalize := frame{
+		"type": "workspace_finalize", "sessionId": "project-2", "requestId": "finalize-active",
+		"projectId": "app", "workspaceOwner": "user", "workspaceKey": "req-2", "repos": repos,
+		"gitAuthorName": "Fixture Operator", "gitAuthorEmail": "operator@example.test",
+	}
+	sendFrame(t, reconnected, finalize)
+	if ack := nextFrame(t, reconnected, "workspace_finalize_ack"); ack["ok"] != false || ack["requestId"] != "finalize-active" {
+		t.Fatalf("active workspace finalize returned wrong response: %v", ack)
+	}
 	sendFrame(t, reconnected, frame{"type": "finish", "sessionId": "project-2"})
 	nextFrame(t, reconnected, "exit")
+	finalize["requestId"] = "finalize-finished"
+	sendFrame(t, reconnected, finalize)
+	if ack := nextFrame(t, reconnected, "workspace_finalize_ack"); ack["ok"] != true || ack["requestId"] != "finalize-finished" {
+		t.Fatalf("finished workspace finalize returned wrong response: %v", ack)
+	}
 	query["requestId"], query["action"], query["path"] = "query-finished", "tree", ""
 	sendFrame(t, reconnected, query)
 	if ack := nextFrame(t, reconnected, "workspace_query_ack"); ack["ok"] != true || ack["requestId"] != "query-finished" {

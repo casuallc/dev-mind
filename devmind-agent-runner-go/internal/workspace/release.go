@@ -13,6 +13,15 @@ import (
 // Release discards one idle workspace using the repository snapshot supplied
 // by the caller. A failed repository can be retried after earlier repos release.
 func (m *Manager) Release(ctx context.Context, project, owner, key string, repos []Repository, deleteRemote bool) (string, error) {
+	return m.operateIdle(ctx, project, owner, key, repos, true, func(shared *os.Root, cache, code string, repo Repository) (string, error) {
+		return m.releaseOne(ctx, shared, cache, code, repo, deleteRemote)
+	})
+}
+
+// operateIdle negotiates the shared layout and holds the same lease used by
+// session launch while applying a workspace operation to each repository.
+func (m *Manager) operateIdle(ctx context.Context, project, owner, key string, repos []Repository, pruneAggregate bool,
+	operation func(*os.Root, string, string, Repository) (string, error)) (string, error) {
 	if !validComponent(project) || !validComponent(owner) || (key != "" && !validComponent(key)) {
 		return "", errors.New("invalid project, workspace owner or workspace key")
 	}
@@ -55,7 +64,7 @@ func (m *Manager) Release(ctx context.Context, project, owner, key string, repos
 			cachePath = filepath.Join(repo.Name, "main")
 			codePath = filepath.Join(path, repo.Name)
 		}
-		message, err := m.releaseOne(ctx, shared, cachePath, codePath, repo, deleteRemote)
+		message, err := operation(shared, cachePath, codePath, repo)
 		if err != nil {
 			failures = append(failures, fmt.Errorf("%s: %w", filepath.ToSlash(codePath), err))
 		}
@@ -63,7 +72,7 @@ func (m *Manager) Release(ctx context.Context, project, owner, key string, repos
 			detail = append(detail, filepath.ToSlash(codePath)+": "+message)
 		}
 	}
-	if multi && len(failures) == 0 {
+	if multi && pruneAggregate && len(failures) == 0 {
 		// Remove the aggregate directory only if it is empty. It can contain
 		// other worktrees or platform context files, which must be preserved.
 		_ = shared.Remove(path)
@@ -119,11 +128,11 @@ func (m *Manager) releaseOne(ctx context.Context, shared *os.Root, cachePath, co
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return "", errors.New("could not inspect the worktree path")
 	}
-	local, err := git(ctx, cache, "for-each-ref", "--format=%(refname)", ref)
+	present, err := localBranchExists(ctx, cache, ref)
 	if err != nil {
 		return "", err
 	}
-	if local == ref {
+	if present {
 		if _, err := git(ctx, cache, "branch", "-D", "--", repo.Branch); err != nil {
 			return "", err
 		}
@@ -141,14 +150,26 @@ func (m *Manager) releaseOne(ctx context.Context, shared *os.Root, cachePath, co
 }
 
 func (r Repository) deleteRemoteBranch(ctx context.Context, cache, ref string) error {
+	commit, err := r.remoteBranchTip(ctx, cache, ref)
+	if err != nil || commit == "" {
+		return err
+	}
+	return r.deleteRemoteBranchAt(ctx, cache, ref, commit)
+}
+
+func (r Repository) remoteBranchTip(ctx context.Context, cache, ref string) (string, error) {
 	output, err := r.networkGit(ctx, time.Minute, cache, "ls-remote", "--heads", "origin", ref)
 	if err != nil || output == "" {
-		return err
+		return "", err
 	}
 	commit, resolved, ok := strings.Cut(output, "\t")
 	if !ok || resolved != ref {
-		return errors.New("could not verify remote branch")
+		return "", errors.New("could not verify remote branch")
 	}
-	_, err = r.networkGit(ctx, time.Minute, cache, "push", "--force-with-lease="+ref+":"+commit, "origin", ":"+ref)
+	return commit, nil
+}
+
+func (r Repository) deleteRemoteBranchAt(ctx context.Context, cache, ref, commit string) error {
+	_, err := r.networkGit(ctx, time.Minute, cache, "push", "--force-with-lease="+ref+":"+commit, "origin", ":"+ref)
 	return err
 }
