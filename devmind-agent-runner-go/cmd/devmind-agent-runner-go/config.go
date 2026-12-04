@@ -1,0 +1,121 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+
+	"devmind-agent-runner-go/internal/runner"
+)
+
+const tokenEnv = "DEVMIND_RUNNER_TOKEN"
+
+type settings struct {
+	ServerURL       string `json:"serverUrl"`
+	WorkspaceRoot   string `json:"workspaceRoot"`
+	ClaudePath      string `json:"claudePath"`
+	ClaudeConfigDir string `json:"claudeConfigDir"`
+	TokenFile       string `json:"tokenFile"`
+	LogFile         string `json:"logFile"`
+	MaxConcurrent   int    `json:"maxConcurrent"`
+}
+
+func readSettings(path string) (settings, error) {
+	cfg := settings{ClaudePath: "claude", MaxConcurrent: 2}
+	absolute, err := filepath.Abs(path)
+	if err != nil {
+		return cfg, err
+	}
+	raw, err := os.ReadFile(absolute)
+	if err != nil {
+		return cfg, fmt.Errorf("read configuration: %w", err)
+	}
+	decoder := json.NewDecoder(bytes.NewReader(bytes.TrimPrefix(raw, []byte{0xef, 0xbb, 0xbf})))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&cfg); err != nil {
+		return cfg, errors.New("invalid runner configuration JSON")
+	}
+	if err := decoder.Decode(new(any)); err != io.EOF {
+		return cfg, errors.New("expected one configuration object")
+	}
+	base := filepath.Dir(absolute)
+	for _, field := range []*string{&cfg.WorkspaceRoot, &cfg.ClaudeConfigDir, &cfg.TokenFile, &cfg.LogFile} {
+		if *field != "" && !filepath.IsAbs(*field) {
+			*field = filepath.Join(base, *field)
+		}
+	}
+	if strings.ContainsAny(cfg.ClaudePath, "/\\") && !filepath.IsAbs(cfg.ClaudePath) {
+		cfg.ClaudePath = filepath.Join(base, cfg.ClaudePath)
+	}
+	return cfg, nil
+}
+
+func (cfg settings) options() (runner.Options, error) {
+	var opts runner.Options
+	endpoint, err := url.Parse(cfg.ServerURL)
+	if err != nil || (endpoint.Scheme != "ws" && endpoint.Scheme != "wss") ||
+		endpoint.Hostname() == "" || endpoint.User != nil || endpoint.Fragment != "" || endpoint.Query().Has("token") {
+		return opts, errors.New("server URL must use ws:// or wss:// and omit user info, token and fragment")
+	}
+	token := strings.TrimSpace(os.Getenv(tokenEnv))
+	if token == "" && cfg.TokenFile != "" {
+		file, err := os.Open(cfg.TokenFile)
+		if err != nil {
+			return opts, fmt.Errorf("open token file: %w", err)
+		}
+		defer file.Close()
+		raw, err := io.ReadAll(io.LimitReader(file, 4097))
+		if err != nil || len(raw) > 4096 {
+			return opts, errors.New("cannot read the token file or it exceeds 4096 bytes")
+		}
+		token = strings.TrimSpace(strings.TrimPrefix(string(raw), "\ufeff"))
+	}
+	if token == "" || strings.ContainsAny(token, "\r\n\x00") {
+		return opts, errors.New("set " + tokenEnv + " or configure a single token in tokenFile")
+	}
+	if err := os.Unsetenv(tokenEnv); err != nil {
+		return opts, errors.New("could not remove the node token from the child environment")
+	}
+	query := endpoint.Query()
+	query.Set("token", token)
+	endpoint.RawQuery = query.Encode()
+
+	if cfg.WorkspaceRoot == "" || cfg.MaxConcurrent < 1 || cfg.MaxConcurrent > 16 {
+		return opts, errors.New("set workspaceRoot and choose maxConcurrent between 1 and 16")
+	}
+	executable, err := exec.LookPath(cfg.ClaudePath)
+	if err != nil {
+		return opts, errors.New("Claude CLI executable unavailable; check claudePath")
+	}
+	executable, err = filepath.Abs(executable)
+	if err != nil {
+		return opts, errors.New("could not resolve the Claude CLI executable")
+	}
+	switch strings.ToLower(filepath.Ext(executable)) {
+	case ".cmd", ".bat":
+		return opts, errors.New("use the native Claude executable")
+	}
+	workspace, err := filepath.Abs(cfg.WorkspaceRoot)
+	if err != nil {
+		return opts, err
+	}
+	configDir := cfg.ClaudeConfigDir
+	if configDir == "" {
+		configDir = filepath.Join(workspace, "claude-config")
+	}
+	configDir, err = filepath.Abs(configDir)
+	if err != nil {
+		return opts, err
+	}
+	return runner.Options{
+		Endpoint: endpoint, Token: token, Claude: executable, ClaudeConfigDir: configDir,
+		WorkspaceRoot: workspace, MaxConcurrent: cfg.MaxConcurrent, Version: version,
+	}, nil
+}

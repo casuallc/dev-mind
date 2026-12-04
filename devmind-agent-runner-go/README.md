@@ -1,0 +1,90 @@
+# DevMind Go Agent Runner
+
+Go runner 通过现有的 `/ws/agent` 接口接入 DevMind。目标节点需要安装 Claude CLI 并配置可用的 Claude 账号。发布包内的 runner 无需 Go 或 Java 运行时。
+
+## 项目结构
+
+| 目录 | 职责 |
+| --- | --- |
+| `cmd/devmind-agent-runner-go` | 命令行入口、配置解析和 Windows 服务入口 |
+| `internal/runner` | DevMind WebSocket 协议、心跳重连、会话和工作目录 |
+| `internal/claude` | Claude 输出解析及各操作系统的进程管理 |
+| `cmd/package-runner` | 跨平台构建、发布归档和 SHA-256 清单 |
+| `deploy` | 配置模板和三种服务管理脚本 |
+
+## 构建
+
+从仓库的 `devmind-agent-runner-go` 目录执行，构建机使用 Go 1.25 或更新版本。
+
+```text
+go test ./...
+go run ./cmd/package-runner -version v0.1.0
+```
+
+默认输出到 `../tmp/go-runner/release`。Windows 生成 ZIP，Linux 和 macOS 生成 tar.gz，均覆盖 amd64 和 arm64。归档包含 runner、对应平台的服务脚本、配置模板和许可证。可使用 `-target darwin/arm64` 等参数构建单个平台，或用 `-output` 指定输出目录。
+
+开发时可以直接运行 `go build ./cmd/devmind-agent-runner-go`。本仓库验证时使用 `-o ../tmp/go-runner/<文件名>` 将二进制放到 `tmp/`。
+
+## 配置
+
+1. 解压对应平台的包到长期使用的本地目录。在 DevMind 平台创建独立节点。
+2. 将 `runner.example.json` 复制为 `runner.json`。填写实际 `serverUrl`，跨机器使用 `wss://`。服务模式建议为 `claudePath` 配置绝对路径，并将 `claudeConfigDir` 指向运行账号可用的 Claude 配置目录。
+3. 将节点 token 写入 `runner.token`，用 UTF-8 保存为单行，并将读取权限限于运行账号和管理员。运行账号需要能写工作目录及 Windows、macOS 的日志目录。
+
+配置文件中的相对路径基于该配置文件所在目录。可先用 `-config runner.json -check-config` 检查配置、token 和 Claude CLI 路径。省略 `-check-config` 即以前台模式运行。前台调试还可以用 `DEVMIND_RUNNER_TOKEN` 注入 token，以及用 `-server-url`、`-workspace-root` 等命令行选项覆盖配置。
+
+## 安装为服务
+
+在解压目录中运行下列命令。三套脚本都提供 `start`、`stop`、`restart`、`status`、`logs` 和 `uninstall`。升级时先停止服务，在原目录替换 runner 二进制，再启动；卸载服务会保留配置、token 和工作区。
+
+### Linux systemd
+
+```bash
+sudo ./service-linux.sh install devmind
+./service-linux.sh status
+./service-linux.sh logs
+```
+
+将 `devmind` 换成已有的运行账号。安装后开机启动，进程异常退出后由 systemd 重启，日志由 journald 管理。
+
+### Windows 服务
+
+在管理员 PowerShell 中执行，输入将运行 Claude 的 Windows 账号凭据，并确保该账号有“作为服务登录”的权限。
+
+```powershell
+./service-windows.ps1 install -Credential (Get-Credential)
+./service-windows.ps1 status
+./service-windows.ps1 logs
+```
+
+Go runner 直接接入 Windows Service Control Manager。安装后开机启动并配置失败重启，运行日志位于 `logs/runner.log`。Windows 节点需要原生 `claude.exe`，服务账号还要能访问 Claude 的登录配置。
+
+### macOS launchd
+
+由已登录图形会话、持有 Claude 配置的用户执行。
+
+```bash
+./service-macos.sh install
+./service-macos.sh status
+./service-macos.sh logs
+```
+
+脚本安装用户级 LaunchAgent，登录时自启，进程退出时由 launchd 拉起，日志位于 `logs/runner.log`。 [Apple LaunchAgent 文档](https://developer.apple.com/library/archive/documentation/MacOSX/Conceptual/BPSystemStartup/Chapters/CreatingLaunchdJobs.html)
+
+## 支持范围
+
+- 普通 Claude 问答支持图文输入、授权回复、同节点续接、结束、取消、心跳和重连对账。
+- 仓库工作区、场景上下文包、普通文件附件、节点代理、终端、构建、文件浏览和平台自升级由 Java runner 提供。
+
+## 隔离回归
+
+先按仓库 E2E 指南构建服务端。在本目录执行下列 Windows 示例，使用实际 DevMind 服务端和模拟 Claude CLI 验证图文问答。
+
+```powershell
+go build -o ../tmp/go-runner/devmind-agent-runner-go.exe ./cmd/devmind-agent-runner-go
+go test -c -o ../tmp/go-runner/claude-fixture.exe ./internal/runner
+$env:E2E_GO_RUNNER = (Resolve-Path ../tmp/go-runner/devmind-agent-runner-go.exe).Path
+$env:E2E_GO_CLAUDE_FIXTURE = (Resolve-Path ../tmp/go-runner/claude-fixture.exe).Path
+python ../tests/e2e/run.py --suite regression --isolated --case regression.chat-first-message-images
+Remove-Item Env:E2E_GO_RUNNER, Env:E2E_GO_CLAUDE_FIXTURE
+```

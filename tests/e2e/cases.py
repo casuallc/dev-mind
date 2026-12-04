@@ -360,10 +360,24 @@ class Regression(unittest.TestCase):
         node_id, _ = self._cap104_issue_node(name)
         return node_id
 
-    def _cap104_start_runner(self, name):
+    def _cap104_start_runner(self, name, *, go_chat=False):
         node_id, token = self._cap104_issue_node(name)
         folder = self.workspace / ("runner-" + uuid.uuid4().hex[:8])
         folder.mkdir()
+        parsed = urllib.parse.urlsplit(self.api.base)
+        ws_scheme = "wss" if parsed.scheme == "https" else "ws"
+        server_url = urllib.parse.urlunsplit((ws_scheme, parsed.netloc, "/ws/agent", "", ""))
+        if go_chat:
+            runner = Path(os.environ["E2E_GO_RUNNER"]).resolve()
+            claude = os.environ.get("E2E_GO_CLAUDE_FIXTURE")
+            self.assertTrue(runner.is_file(), "E2E_GO_RUNNER must name the built Go runner")
+            self.assertTrue(claude and Path(claude).is_file(),
+                            "E2E_GO_CLAUDE_FIXTURE must name the Go test executable")
+            environment = dict(os.environ, DEVMIND_RUNNER_TOKEN=token)
+            return self._start_runner_process(node_id, folder, [
+                str(runner), "-server-url", server_url, "-workspace-root", str(folder / "workspaces"),
+                "-claude-path", str(Path(claude).resolve()),
+            ], environment, min_protocol=1)
         jar_source = ROOT / "devmind-agent-runner" / "target" / "devmind-agent-runner.jar"
         self.assertTrue(jar_source.is_file(),
                         "runner jar missing; build with mvn -q install -DskipTests")
@@ -373,12 +387,9 @@ class Regression(unittest.TestCase):
         bash = shutil.which("bash")
         self.assertTrue(java, "java not found on PATH")
         self.assertTrue(bash, "bash not found on PATH")
-        parsed = urllib.parse.urlsplit(self.api.base)
-        port = parsed.port or (443 if parsed.scheme == "https" else 80)
-        ws_scheme = "wss" if parsed.scheme == "https" else "ws"
         config = folder / "agent.properties"
         config.write_text("\n".join([
-            f"serverUrl={ws_scheme}://{parsed.hostname}:{port}/ws/agent",
+            f"serverUrl={server_url}",
             f"token={token}",
             "executor=fake",
             "execAllowlist=bash",
@@ -394,10 +405,14 @@ class Regression(unittest.TestCase):
         ]) + "\n", encoding="utf-8")
         env = os.environ.copy()
         env["PATH"] = str(Path(bash).parent) + os.pathsep + env.get("PATH", "")
+        return self._start_runner_process(node_id, folder, [java, "-jar", str(jar), str(config)], env,
+                                          min_protocol=24)
+
+    def _start_runner_process(self, node_id, folder, command, env, *, min_protocol):
         log = (folder / "runner.log").open("w", encoding="utf-8")
-        proc = subprocess.Popen([java, "-jar", str(jar), str(config)], cwd=folder, env=env,
-                                stdout=log, stderr=subprocess.STDOUT,
-                                start_new_session=os.name != "nt")
+        with log:
+            proc = subprocess.Popen(command, cwd=folder, env=env, stdout=log, stderr=subprocess.STDOUT,
+                                    start_new_session=os.name != "nt")
         stopped = {"value": False}
 
         def stop():
@@ -420,15 +435,13 @@ class Regression(unittest.TestCase):
                         proc.wait(timeout=15)
             except subprocess.TimeoutExpired:
                 proc.kill()
-            finally:
-                log.close()
 
         self.addCleanup(stop)
         deadline = time.monotonic() + 90
         while True:
             nodes = self.api.request("GET", "/agent-nodes")
             node = next((n for n in nodes if str(n["id"]) == node_id), None)
-            if node and node.get("status") == "ONLINE" and (node.get("protocolVersion") or 0) >= 24:
+            if node and node.get("status") == "ONLINE" and (node.get("protocolVersion") or 0) >= min_protocol:
                 return node_id
             self.assertIsNone(proc.poll(), "runner exited before ONLINE; see tmp runner.log")
             self.assertLess(time.monotonic(), deadline, "runner did not reach ONLINE within 90s")
@@ -1032,7 +1045,8 @@ printf '%s' '{"contractVersion":"1","status":"pass","message":"e2e program pass"
         ref = {"attachmentId": att["attachmentId"], "name": "e2e-first-image.png",
                "contentType": "image/png"}
 
-        node_id = self._cap104_start_runner("e2e-chatimg-" + uuid.uuid4().hex[:8])
+        go_chat = bool(os.environ.get("E2E_GO_RUNNER"))
+        node_id = self._cap104_start_runner("e2e-chatimg-" + uuid.uuid4().hex[:8], go_chat=go_chat)
 
         # MODEL 执行体带图 → 400（不静默丢图；拒绝先于端点解析，无需登记端点）
         self.api.request("POST", "/chats",
@@ -1051,6 +1065,7 @@ printf '%s' '{"contractVersion":"1","status":"pass","message":"e2e program pass"
                     pass  # 已终态/已删：清理尽力而为
         self.addCleanup(cleanup_chat)
 
+        expected_echo = "image:,text:首条带图提问" if go_chat else "收到：首条带图提问"
         deadline = time.monotonic() + 60
         while True:
             events = self.api.request("GET", f"/chats/{chat_id}/events?afterSeq=-1")
@@ -1059,7 +1074,7 @@ printf '%s' '{"contractVersion":"1","status":"pass","message":"e2e program pass"
                 and any(a.get("attachmentId") == att["attachmentId"]
                         for a in (ev.get("payload") or {}).get("attachments") or [])
                 for ev in events)
-            seen_echo = any("收到：首条带图提问" in (ev.get("content") or "") for ev in events)
+            seen_echo = any(expected_echo in (ev.get("content") or "") for ev in events)
             if seen_user and seen_echo:
                 break
             self.assertLess(time.monotonic(), deadline,

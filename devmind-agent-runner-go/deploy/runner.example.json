@@ -1,0 +1,8 @@
+{
+  "serverUrl": "wss://devmind.example/ws/agent",
+  "workspaceRoot": "workspaces",
+  "claudePath": "claude",
+  "claudeConfigDir": "claude-config",
+  "tokenFile": "runner.token",
+  "maxConcurrent": 2
+}
