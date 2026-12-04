@@ -36,7 +36,7 @@ type Launch struct {
 	PermissionMode  string            `json:"permissionMode"`
 	ResumeSessionID string            `json:"resumeSessionId"`
 	Repo            *Repository       `json:"repo"`
-	Repos           []json.RawMessage `json:"repos"`
+	Repos           []Repository      `json:"repos"`
 	ContextManifest json.RawMessage   `json:"contextManifest"`
 	Env             map[string]string `json:"env"`
 	Proxy           struct {
@@ -49,6 +49,7 @@ type Repository struct {
 	BaseBranch string `json:"baseBranch"`
 	Branch     string `json:"branch"`
 	Token      string `json:"token"`
+	Name       string `json:"name"`
 }
 
 type Input struct {
@@ -73,6 +74,14 @@ type Authorize struct {
 	Scope    string `json:"scope"`
 }
 
+type WorkspaceRelease struct {
+	ProjectID          string       `json:"projectId"`
+	WorkspaceOwner     string       `json:"workspaceOwner"`
+	WorkspaceKey       string       `json:"workspaceKey"`
+	Repos              []Repository `json:"repos"`
+	DeleteRemoteBranch bool         `json:"deleteRemoteBranch"`
+}
+
 func DecodeCommand(data []byte) (Command, error) {
 	var command Command
 	if err := json.Unmarshal(data, &command); err != nil {
@@ -85,6 +94,8 @@ func DecodeCommand(data []byte) (Command, error) {
 		command.Payload = new(Input)
 	case "authorize":
 		command.Payload = new(Authorize)
+	case "workspace_release":
+		command.Payload = new(WorkspaceRelease)
 	}
 	command.Size = len(data)
 	if command.Payload != nil {

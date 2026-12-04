@@ -251,6 +251,51 @@ func TestControlAndClaudeSession(t *testing.T) {
 		t.Fatalf("repository session failed to exit: %v", exit)
 	}
 	assertFile(t, dir, "app/user/worktrees/req-1/CLAUDE.local.md", "context\n")
+	repos := []frame{
+		{"name": "frontend", "remoteUrl": filepath.ToSlash(origin), "baseBranch": "main", "branch": "feature/req-2"},
+		{"name": "backend", "remoteUrl": filepath.ToSlash(origin), "baseBranch": "main", "branch": "feature/req-2"},
+	}
+	sendFrame(t, reconnected, frame{
+		"type": "launch", "sessionId": "project-2", "kind": "session", "taskSpec": "multi-repo session",
+		"projectId": "app", "workspaceOwner": "user", "workspaceKey": "req-2", "contextManifest": manifest,
+		"repo": repos[0], "repos": repos,
+	})
+	if ack := nextFrame(t, reconnected, "launched"); ack["ok"] != true {
+		t.Fatalf("multi-repository launch rejected: %v", ack)
+	}
+	if init := nextFrame(t, reconnected, "event"); init["eventType"] != "system" {
+		t.Fatalf("missing CLI init for multi-repository session: %v", init)
+	}
+	if reply := nextFrame(t, reconnected, "event"); !strings.Contains(reply["content"].(string), "【代码目录】worktrees/req-2/") {
+		t.Fatalf("missing aggregate route in first prompt: %v", reply)
+	}
+	nextFrame(t, reconnected, "event")
+	assertFile(t, dir, "app/user/worktrees/req-2/CLAUDE.local.md", "context\n")
+	for _, repo := range []string{"frontend", "backend"} {
+		if _, err := os.Stat(filepath.Join(dir, "app", "user", "worktrees", "req-2", repo, ".git")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	release := frame{
+		"type": "workspace_release", "sessionId": "project-2", "requestId": "release-active",
+		"projectId": "app", "workspaceOwner": "user", "workspaceKey": "req-2", "repos": repos,
+	}
+	sendFrame(t, reconnected, release)
+	if ack := nextFrame(t, reconnected, "workspace_release_ack"); ack["ok"] != false || ack["requestId"] != "release-active" {
+		t.Fatalf("active workspace release returned wrong response: %v", ack)
+	}
+	sendFrame(t, reconnected, frame{"type": "finish", "sessionId": "project-2"})
+	nextFrame(t, reconnected, "exit")
+	release["requestId"] = "release-finished"
+	sendFrame(t, reconnected, release)
+	if ack := nextFrame(t, reconnected, "workspace_release_ack"); ack["ok"] != true || ack["requestId"] != "release-finished" {
+		t.Fatalf("finished workspace release returned wrong response: %v", ack)
+	}
+	for _, repo := range []string{"frontend", "backend"} {
+		if _, err := os.Stat(filepath.Join(dir, "app", "user", "worktrees", "req-2", repo)); !os.IsNotExist(err) {
+			t.Fatalf("released repository %s is still present: %v", repo, err)
+		}
+	}
 }
 
 func assertFile(t *testing.T, root, name, want string) {

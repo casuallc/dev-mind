@@ -14,7 +14,7 @@ Go runner 通过现有的 `/ws/agent` 接口接入 DevMind。目标节点需要�
 | `cmd/devmind-agent-runner-go` | 命令行入口、配置解析和 Windows 服务入口 |
 | `internal/protocol`、`internal/control` | 下行帧类型、控制连接、心跳重连和上行队列 |
 | `internal/runner` | 命令分发和会话编排 |
-| `internal/workspace` | 问答沙箱、项目路径映射及单仓 worktree 准备 |
+| `internal/workspace` | 问答沙箱、项目路径映射及单仓、多仓 worktree 准备 |
 | `internal/claude`、`internal/process` | Claude CLI 参数和流式消息、跨平台进程管理 |
 | `internal/sessionio`、`internal/transfer` | 上下文和附件落盘、DevMind HTTP 下载及校验 |
 | `cmd/package-runner` | 跨平台构建、发布归档和 SHA-256 清单 |
@@ -87,7 +87,7 @@ Go runner 直接接入 Windows Service Control Manager。安装后开机启动�
 
 - Claude 问答支持图文和文件输入、场景上下文包（schema 1/2，最大 64 MiB）、授权回复、同节点续接、结束、取消、心跳和重连对账。
 - 无远程仓库的项目会话支持本地项目路径映射及 Git 提交署名。
-- 单仓 worktree 的准备和复用可通过 Go 模块验证。平台的仓库会话继续由 Java runner 提供，Go 仍上报 v1。
+- 单仓和多仓 worktree 的准备、复用及释放可通过 Go 模块验证。多仓独立缓存位于 `<project>/<owner>/<repo>/main`，代码位于 `worktrees/<key>/<repo>`，无工作区键的存量会话继续使用 `work/<repo>`。释放帧拒绝活动工作区，默认保留远端分支。平台的仓库会话继续由 Java runner 提供，Go 仍上报 v1。
 - 节点代理、终端、构建、文件浏览和平台自升级由 Java runner 提供。
 
 ## 隔离回归

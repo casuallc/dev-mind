@@ -21,17 +21,37 @@ var workspaceID = regexp.MustCompile(`^[a-zA-Z0-9._-]{1,150}$`)
 
 type Repository struct {
 	RemoteURL, BaseBranch, Branch, Token string
+	Name                                 string
 }
 
 type Managed struct {
 	Directory
 	Code     *os.Root
 	CodePath string
+	repos    []repositoryWorktree
 }
 
-func (m *Managed) HasLocalChanges(ctx context.Context) (bool, error) {
-	output, err := git(ctx, m.Code.Name(), "status", "--porcelain", "--untracked-files=normal")
-	return output != "", err
+type repositoryWorktree struct {
+	name, cache, code, branch string
+}
+
+// Changes lists the repository names with local modifications. A single
+// repository uses its worktree path relative to the shared workspace.
+func (m *Managed) Changes(ctx context.Context) ([]string, error) {
+	var dirty []string
+	var statusErr error
+	for _, repo := range m.repos {
+		output, err := git(ctx, repo.code, "status", "--porcelain", "--untracked-files=normal")
+		statusErr = errors.Join(statusErr, err)
+		if output != "" {
+			name := repo.name
+			if name == "" {
+				name = m.CodePath
+			}
+			dirty = append(dirty, name)
+		}
+	}
+	return dirty, statusErr
 }
 
 func (m *Managed) Close() error {
@@ -39,10 +59,15 @@ func (m *Managed) Close() error {
 }
 
 func (m *Manager) OpenRepository(ctx context.Context, project, owner, key string, repo Repository) (*Managed, error) {
+	return m.OpenRepositories(ctx, project, owner, key, []Repository{repo})
+}
+
+func (m *Manager) OpenRepositories(ctx context.Context, project, owner, key string, repos []Repository) (*Managed, error) {
 	if !validComponent(project) || !validComponent(owner) || (key != "" && !validComponent(key)) {
 		return nil, errors.New("invalid project, workspace owner or workspace key")
 	}
-	if err := repo.validate(); err != nil {
+	multi := len(repos) > 1
+	if err := validateRepositories(repos, multi); err != nil {
 		return nil, err
 	}
 	relative := filepath.Join(project, owner)
@@ -53,10 +78,7 @@ func (m *Manager) OpenRepository(ctx context.Context, project, owner, key string
 	if err != nil {
 		return nil, errors.New("could not open the project workspace")
 	}
-	codePath := "work"
-	if key != "" {
-		codePath = filepath.Join("worktrees", key)
-	}
+	codePath := worktreePath(key)
 	leaseKey := pathKey(filepath.Join(shared.Name(), codePath))
 	if !m.acquire(leaseKey) {
 		shared.Close()
@@ -66,54 +88,159 @@ func (m *Manager) OpenRepository(ctx context.Context, project, owner, key string
 		m.active.Delete(leaseKey)
 		return nil
 	}}
-	code, err := m.prepareRepository(ctx, shared, codePath, repo)
+	code, worktrees, err := m.prepareRepositories(ctx, shared, codePath, repos, multi)
 	if err != nil {
 		dir.Close()
 		return nil, err
 	}
-	return &Managed{Directory: dir, Code: code, CodePath: filepath.ToSlash(codePath)}, nil
+	return &Managed{Directory: dir, Code: code, CodePath: filepath.ToSlash(codePath), repos: worktrees}, nil
 }
 
-func (m *Manager) prepareRepository(ctx context.Context, shared *os.Root, codePath string, repo Repository) (*os.Root, error) {
-	cache := filepath.Join(shared.Name(), "main")
+func worktreePath(key string) string {
+	if key == "" {
+		return "work"
+	}
+	return filepath.Join("worktrees", key)
+}
+
+func validateRepositories(repos []Repository, multi bool) error {
+	if len(repos) == 0 {
+		return errors.New("repository workspace requires at least one repository")
+	}
+	names := make(map[string]struct{}, len(repos))
+	for _, repo := range repos {
+		if err := repo.validate(); err != nil {
+			return err
+		}
+		if multi {
+			if !validComponent(repo.Name) {
+				return errors.New("invalid repository workspace name")
+			}
+			name := strings.ToLower(repo.Name)
+			if _, exists := names[name]; exists {
+				return errors.New("duplicate repository workspace name")
+			}
+			names[name] = struct{}{}
+		}
+	}
+	return nil
+}
+
+func (m *Manager) prepareRepositories(ctx context.Context, shared *os.Root, codePath string, repos []Repository,
+	multi bool) (_ *os.Root, _ []repositoryWorktree, err error) {
+	if filepath.Dir(codePath) != "." {
+		if err := makeDirectory(shared, filepath.Dir(codePath)); err != nil {
+			return nil, nil, errors.New("could not create the worktrees directory")
+		}
+	}
+	var createdAggregate bool
+	if multi {
+		if _, err := shared.Lstat(codePath); errors.Is(err, os.ErrNotExist) {
+			createdAggregate = true
+		}
+		if err := makeDirectory(shared, codePath); err != nil {
+			return nil, nil, errors.New("invalid aggregate workspace directory")
+		}
+		if _, err := shared.Lstat(filepath.Join(codePath, ".git")); !errors.Is(err, os.ErrNotExist) {
+			return nil, nil, errors.New("aggregate path is occupied by a single repository workspace")
+		}
+	}
+	var created []repositoryWorktree
+	defer func() {
+		if err != nil {
+			cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+			defer cancel()
+			for i := len(created) - 1; i >= 0; i-- {
+				err = errors.Join(err, m.rollbackWorktree(cleanupCtx, created[i]))
+			}
+			if createdAggregate {
+				err = errors.Join(err, shared.Remove(codePath))
+			}
+		}
+	}()
+	worktrees := make([]repositoryWorktree, 0, len(repos))
+	for _, repo := range repos {
+		cachePath, repoPath, name := "main", codePath, ""
+		if multi {
+			if err := makeDirectory(shared, repo.Name); err != nil {
+				return nil, nil, errors.New("invalid repository cache directory")
+			}
+			cachePath = filepath.Join(repo.Name, "main")
+			repoPath = filepath.Join(codePath, repo.Name)
+			name = repo.Name
+		}
+		tree := repositoryWorktree{name: name, cache: filepath.Join(shared.Name(), cachePath),
+			code: filepath.Join(shared.Name(), repoPath), branch: repo.Branch}
+		fresh, err := m.prepareWorktree(ctx, shared, cachePath, repoPath, tree, repo)
+		if fresh {
+			created = append(created, tree)
+		}
+		if err != nil {
+			if name != "" {
+				err = fmt.Errorf("%s: %w", name, err)
+			}
+			return nil, nil, err
+		}
+		worktrees = append(worktrees, tree)
+	}
+	if err := writeRoutingFile(shared); err != nil {
+		return nil, nil, err
+	}
+	code, err := shared.OpenRoot(codePath)
+	if err != nil {
+		return nil, nil, errors.New("could not open the code workspace")
+	}
+	return code, worktrees, nil
+}
+
+func (m *Manager) lockCache(ctx context.Context, cache string) (func(), error) {
 	value, _ := m.caches.LoadOrStore(pathKey(cache), make(chan struct{}, 1))
 	lock := value.(chan struct{})
 	select {
 	case lock <- struct{}{}:
-		defer func() { <-lock }()
+		return func() { <-lock }, nil
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	}
-	if err := repo.ensureCache(ctx, shared, cache); err != nil {
-		return nil, err
-	}
-	if strings.ContainsRune(codePath, filepath.Separator) {
-		if err := makeDirectory(shared, "worktrees"); err != nil {
-			return nil, errors.New("could not create the worktrees directory")
-		}
-	}
-	if err := repo.ensureWorktree(ctx, shared, cache, codePath); err != nil {
-		return nil, err
-	}
-	code, err := shared.OpenRoot(codePath)
+}
+
+func (m *Manager) prepareWorktree(ctx context.Context, shared *os.Root, cachePath, codePath string,
+	tree repositoryWorktree, repo Repository) (bool, error) {
+	unlock, err := m.lockCache(ctx, tree.cache)
 	if err != nil {
-		return nil, errors.New("could not open the code worktree")
+		return false, err
 	}
-	tracked, err := git(ctx, code.Name(), "ls-files", "--", "CLAUDE.local.md", ".devmind/docs", ".devmind/input", ".devmind/incoming")
+	defer unlock()
+	if err := repo.ensureCache(ctx, shared, cachePath); err != nil {
+		return false, err
+	}
+	fresh, err := repo.ensureWorktree(ctx, shared, tree.cache, codePath)
+	if err != nil {
+		return false, err
+	}
+	tracked, err := git(ctx, tree.code, "ls-files", "--", "CLAUDE.local.md", ".devmind/docs", ".devmind/input", ".devmind/incoming")
 	if err != nil || tracked != "" {
-		code.Close()
-		return nil, errors.New("could not reserve platform context paths in the worktree")
+		return fresh, errors.New("could not reserve platform context paths in the worktree")
 	}
-	if err := writeRoutingFile(shared); err != nil {
-		code.Close()
-		return nil, err
+	return fresh, nil
+}
+
+func (m *Manager) rollbackWorktree(ctx context.Context, tree repositoryWorktree) error {
+	unlock, err := m.lockCache(ctx, tree.cache)
+	if err != nil {
+		return err
 	}
-	return code, nil
+	defer unlock()
+	if !isWorktree(ctx, tree.cache, tree.code, tree.branch) {
+		return errors.New("worktree rollback could not verify repository ownership")
+	}
+	_, err = git(ctx, tree.cache, "worktree", "remove", "--", tree.code)
+	return err
 }
 
 func (r Repository) validate() error {
 	if r.RemoteURL == "" || strings.HasPrefix(r.RemoteURL, "-") || strings.ContainsAny(r.RemoteURL, "\r\n\x00") ||
-		r.Branch == "" || strings.ContainsAny(r.Branch, "\r\n\x00") {
+		!sessionBranch(r.Branch) || strings.ContainsAny(r.Branch, "\r\n\x00") {
 		return errors.New("invalid Git repository or branch")
 	}
 	if filepath.IsAbs(r.RemoteURL) {
@@ -134,9 +261,14 @@ func (r Repository) validate() error {
 	return nil
 }
 
-func (r Repository) ensureCache(ctx context.Context, shared *os.Root, cache string) error {
-	if info, err := shared.Lstat("main"); errors.Is(err, os.ErrNotExist) {
-		temp, err := os.MkdirTemp(shared.Name(), ".clone-")
+func sessionBranch(name string) bool {
+	return strings.HasPrefix(name, "feature/") || strings.HasPrefix(name, "terminal/")
+}
+
+func (r Repository) ensureCache(ctx context.Context, shared *os.Root, cachePath string) error {
+	cache := filepath.Join(shared.Name(), cachePath)
+	if info, err := shared.Lstat(cachePath); errors.Is(err, os.ErrNotExist) {
+		temp, err := os.MkdirTemp(filepath.Dir(cache), ".clone-")
 		if err != nil {
 			return errors.New("could not create temporary clone directory")
 		}
@@ -144,15 +276,29 @@ func (r Repository) ensureCache(ctx context.Context, shared *os.Root, cache stri
 		if _, err := r.networkGit(ctx, 30*time.Minute, shared.Name(), "clone", "--no-local", "--", r.RemoteURL, temp); err != nil {
 			return err
 		}
-		if err := shared.Rename(filepath.Base(temp), "main"); err != nil {
+		if err := shared.Rename(filepath.Join(filepath.Dir(cachePath), filepath.Base(temp)), cachePath); err != nil {
 			return errors.New("could not publish the Git clone cache")
 		}
 	} else if err != nil || !info.IsDir() {
 		return errors.New("invalid Git clone cache directory")
 	}
-	if info, err := shared.Lstat("main/.git"); err != nil || !info.IsDir() {
+	if err := r.verifyCache(ctx, shared, cachePath); err != nil {
+		return err
+	}
+	if _, err := r.networkGit(ctx, 5*time.Minute, cache, "fetch", "--prune", "origin"); err != nil {
+		return err
+	}
+	return excludePlatformFiles(shared, filepath.Join(cachePath, ".git", "info", "exclude"))
+}
+
+func (r Repository) verifyCache(ctx context.Context, shared *os.Root, cachePath string) error {
+	if err := existingDirectories(shared, cachePath); err != nil {
+		return errors.New("invalid Git clone cache directory")
+	}
+	if info, err := shared.Lstat(filepath.Join(cachePath, ".git")); err != nil || !info.IsDir() {
 		return errors.New("clone cache has no local Git metadata directory")
 	}
+	cache := filepath.Join(shared.Name(), cachePath)
 	check, err := git(ctx, cache, "rev-parse", "--show-toplevel")
 	if err != nil || pathKey(check) != pathKey(cache) {
 		return errors.New("clone cache is not a Git repository")
@@ -160,28 +306,40 @@ func (r Repository) ensureCache(ctx context.Context, shared *os.Root, cache stri
 	if origin, err := git(ctx, cache, "config", "--local", "--get", "remote.origin.url"); err != nil || origin != r.RemoteURL {
 		return errors.New("clone cache origin differs from the requested repository")
 	}
-	if _, err := r.networkGit(ctx, 5*time.Minute, cache, "fetch", "--prune", "origin"); err != nil {
-		return err
-	}
-	return excludePlatformFiles(shared)
+	return nil
 }
 
-func (r Repository) ensureWorktree(ctx context.Context, shared *os.Root, cache, codePath string) error {
+func existingDirectories(root *os.Root, relative string) error {
+	path := ""
+	for _, part := range strings.Split(relative, string(filepath.Separator)) {
+		path = filepath.Join(path, part)
+		info, err := root.Lstat(path)
+		if err != nil {
+			return err
+		}
+		if !info.IsDir() {
+			return errors.New("workspace path must be a directory")
+		}
+	}
+	return nil
+}
+
+func (r Repository) ensureWorktree(ctx context.Context, shared *os.Root, cache, codePath string) (bool, error) {
 	if _, err := git(ctx, cache, "check-ref-format", "refs/heads/"+r.Branch); err != nil || strings.HasPrefix(r.Branch, "-") {
-		return errors.New("invalid session Git branch")
+		return false, errors.New("invalid session Git branch")
 	}
 	code := filepath.Join(shared.Name(), codePath)
 	if info, err := shared.Lstat(codePath); err == nil {
 		if !info.IsDir() || !isWorktree(ctx, cache, code, r.Branch) {
-			return errors.New("worktree path is occupied by another repository or branch")
+			return false, errors.New("worktree path is occupied by another repository or branch")
 		}
-		return nil
+		return false, nil
 	} else if !errors.Is(err, os.ErrNotExist) {
-		return errors.New("could not inspect the worktree path")
+		return false, errors.New("could not inspect the worktree path")
 	}
 	if hasRef(ctx, cache, "refs/heads/"+r.Branch) {
 		_, err := git(ctx, cache, "worktree", "add", "--", code, r.Branch)
-		return err
+		return err == nil, err
 	}
 	start := "refs/remotes/origin/" + r.Branch
 	if !hasRef(ctx, cache, start) {
@@ -189,12 +347,12 @@ func (r Repository) ensureWorktree(ctx context.Context, shared *os.Root, cache, 
 		if r.BaseBranch != "" {
 			start = "refs/remotes/origin/" + r.BaseBranch
 			if _, err := git(ctx, cache, "check-ref-format", "refs/heads/"+r.BaseBranch); err != nil || !hasRef(ctx, cache, start) {
-				return errors.New("baseline branch does not exist")
+				return false, errors.New("baseline branch does not exist")
 			}
 		}
 	}
 	_, err := git(ctx, cache, "worktree", "add", "-b", r.Branch, "--", code, start)
-	return err
+	return err == nil, err
 }
 
 func isWorktree(ctx context.Context, cache, code, branch string) bool {
@@ -260,8 +418,7 @@ func validComponent(value string) bool {
 	return workspaceID.MatchString(value) && filepath.IsLocal(value) && !strings.HasSuffix(value, ".")
 }
 
-func excludePlatformFiles(shared *os.Root) error {
-	const path = "main/.git/info/exclude"
+func excludePlatformFiles(shared *os.Root, path string) error {
 	existing, err := shared.ReadFile(path)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return errors.New("could not read Git worktree excludes")

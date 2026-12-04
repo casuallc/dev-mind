@@ -116,9 +116,12 @@ func (r *runner) runClaude(ctx context.Context, s *session, id string, f *protoc
 }
 
 func (r *runner) openWorkspace(ctx context.Context, id string, f *protocol.Launch) (shared, code *os.Root, task string, cleanup func() error, err error) {
-	if f.Repo != nil {
-		managed, err := r.workspaces.OpenRepository(ctx, f.ProjectID, f.WorkspaceOwner, f.WorkspaceKey,
-			workspace.Repository(*f.Repo))
+	repos := f.Repos
+	if len(repos) <= 1 && f.Repo != nil {
+		repos = []protocol.Repository{*f.Repo}
+	}
+	if len(repos) > 0 {
+		managed, err := r.workspaces.OpenRepositories(ctx, f.ProjectID, f.WorkspaceOwner, f.WorkspaceKey, repositorySpecs(repos))
 		if err != nil {
 			return nil, nil, "", nil, err
 		}
@@ -129,8 +132,9 @@ func (r *runner) openWorkspace(ctx context.Context, id string, f *protocol.Launc
 		return managed.Root, managed.Code, task, func() error {
 			checkCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 			defer cancel()
-			if dirty, err := managed.HasLocalChanges(checkCtx); err == nil && dirty {
-				r.emit(event(id, "system", "工作区存在未提交改动，已保留在节点", "stdout", nil))
+			dirty, _ := managed.Changes(checkCtx)
+			for _, name := range dirty {
+				r.emit(event(id, "system", "["+name+"] 工作区存在未提交改动，已保留在节点", "stdout", nil))
 			}
 			return managed.Close()
 		}, nil

@@ -56,15 +56,16 @@ func Run(ctx context.Context, opts Options) error {
 
 type runner struct {
 	config
-	workspaces   *workspace.Manager
-	version      string
-	tlsConfig    *tls.Config
-	transfers    *transfer.Client
-	mu           sync.Mutex
-	link         *control.Link
-	sessions     map[string]*session
-	children     sync.WaitGroup
-	pendingBytes int
+	workspaces    *workspace.Manager
+	version       string
+	tlsConfig     *tls.Config
+	transfers     *transfer.Client
+	mu            sync.Mutex
+	link          *control.Link
+	sessions      map[string]*session
+	children      sync.WaitGroup
+	pendingBytes  int
+	workspaceJobs int
 }
 
 func (r *runner) run(ctx context.Context) {
@@ -108,7 +109,8 @@ func (r *runner) dispatch(ctx context.Context, l *control.Link, command protocol
 		ack := frame{"type": "launched", "sessionId": command.SessionID, "ok": false}
 		switch {
 		case (f.Kind != "chat" && f.Kind != "session" && f.Kind != "") ||
-			(f.Kind == "chat" && f.Repo != nil) || len(f.Repos) > 0 || !validLaunchEnv(f.Env) || f.Proxy.URL != "":
+			(f.Kind == "chat" && (f.Repo != nil || len(f.Repos) > 0)) ||
+			!validLaunchEnv(f.Env) || f.Proxy.URL != "":
 			ack["error"] = unsupported
 		case !workspace.ValidSessionID(command.SessionID) ||
 			(f.ResumeSessionID != "" && !resumeID.MatchString(f.ResumeSessionID)):
@@ -155,6 +157,8 @@ func (r *runner) dispatch(ctx context.Context, l *control.Link, command protocol
 		l.Send(frame{"type": "exec_exit", "execId": command.ExecID, "code": -1, "error": unsupported})
 	case "collect_output":
 		l.Send(frame{"type": "output_collected", "sessionId": command.SessionID, "ok": false, "error": unsupported})
+	case "workspace_release":
+		r.startWorkspaceRelease(ctx, l, command, s != nil)
 	default:
 		if ack, ok := unsupportedRequests[command.Type]; ok {
 			l.Send(frame{"type": ack, "requestId": command.RequestID, "ok": false, "error": unsupported})
@@ -180,8 +184,8 @@ var unsupportedRequests = map[string]string{
 	"file": "file_ack", "proc": "proc_ack", "pkg": "pkg_ack",
 	"terminal_exec": "terminal_exec_ack", "terminal_complete": "terminal_complete_ack",
 	"terminal_ws_prepare": "terminal_ws_prepare_ack", "workspace_file_write": "workspace_file_write_ack",
-	"workspace_finalize": "workspace_finalize_ack", "workspace_release": "workspace_release_ack",
-	"workspace_query": "workspace_query_ack", "worklog_push": "worklog_push_ack",
+	"workspace_finalize": "workspace_finalize_ack",
+	"workspace_query":    "workspace_query_ack", "worklog_push": "worklog_push_ack",
 	"verify_push": "verify_ack", "verify_pack": "verify_ack", "verify_patch": "verify_ack",
 }
 
