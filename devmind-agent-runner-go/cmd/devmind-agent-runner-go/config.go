@@ -2,6 +2,8 @@ package main
 
 import (
 	"bytes"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -23,6 +25,7 @@ type settings struct {
 	ClaudePath      string `json:"claudePath"`
 	ClaudeConfigDir string `json:"claudeConfigDir"`
 	TokenFile       string `json:"tokenFile"`
+	CAFile          string `json:"caFile"`
 	LogFile         string `json:"logFile"`
 	MaxConcurrent   int    `json:"maxConcurrent"`
 }
@@ -46,7 +49,7 @@ func readSettings(path string) (settings, error) {
 		return cfg, errors.New("expected one configuration object")
 	}
 	base := filepath.Dir(absolute)
-	for _, field := range []*string{&cfg.WorkspaceRoot, &cfg.ClaudeConfigDir, &cfg.TokenFile, &cfg.LogFile} {
+	for _, field := range []*string{&cfg.WorkspaceRoot, &cfg.ClaudeConfigDir, &cfg.TokenFile, &cfg.CAFile, &cfg.LogFile} {
 		if *field != "" && !filepath.IsAbs(*field) {
 			*field = filepath.Join(base, *field)
 		}
@@ -63,6 +66,21 @@ func (cfg settings) options() (runner.Options, error) {
 	if err != nil || (endpoint.Scheme != "ws" && endpoint.Scheme != "wss") ||
 		endpoint.Hostname() == "" || endpoint.User != nil || endpoint.Fragment != "" || endpoint.Query().Has("token") {
 		return opts, errors.New("server URL must use ws:// or wss:// and omit user info, token and fragment")
+	}
+	var tlsConfig *tls.Config
+	if cfg.CAFile != "" {
+		if endpoint.Scheme != "wss" {
+			return opts, errors.New("caFile requires a wss:// server URL")
+		}
+		certificates, err := os.ReadFile(cfg.CAFile)
+		if err != nil {
+			return opts, fmt.Errorf("read TLS certificates: %w", err)
+		}
+		roots := x509.NewCertPool()
+		if !roots.AppendCertsFromPEM(certificates) {
+			return opts, errors.New("caFile must contain a PEM certificate")
+		}
+		tlsConfig = &tls.Config{RootCAs: roots}
 	}
 	token := strings.TrimSpace(os.Getenv(tokenEnv))
 	if token == "" && cfg.TokenFile != "" {
@@ -115,7 +133,7 @@ func (cfg settings) options() (runner.Options, error) {
 		return opts, err
 	}
 	return runner.Options{
-		Endpoint: endpoint, Token: token, Claude: executable, ClaudeConfigDir: configDir,
+		Endpoint: endpoint, TLSConfig: tlsConfig, Token: token, Claude: executable, ClaudeConfigDir: configDir,
 		WorkspaceRoot: workspace, MaxConcurrent: cfg.MaxConcurrent, Version: version,
 	}, nil
 }

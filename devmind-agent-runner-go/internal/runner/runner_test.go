@@ -3,6 +3,7 @@ package runner
 import (
 	"bufio"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -61,10 +62,27 @@ func TestMain(m *testing.M) {
 }
 
 func TestControlAndClaudeSession(t *testing.T) {
+	const pkg = `{"schemaVersion":2,"claudeMd":"  context  ","settingsLocalJson":"{}",
+		"skills":[{"name":"review","files":{"examples/data.bin":"AAE="}}],
+		"docs":[{"docId":"guide","title":"Guide","contentMd":"Example"}],
+		"inputs":[{"path":"attachments/seed.txt","base64":"c2VlZA=="}]}`
+	manifest := frame{"totalBytes": len(pkg), "sha256": fmt.Sprintf("%x", sha256.Sum256([]byte(pkg)))}
 	incoming := make(chan *websocket.Conn, 2)
+	contextReady := make(chan struct{})
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		if req.URL.Query().Get("token") != "fixture-token" {
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		if strings.HasPrefix(req.URL.Path, "/api/agent/context/") {
+			if req.URL.Path == "/api/agent/context/chat-1" {
+				select {
+				case <-contextReady:
+				case <-req.Context().Done():
+					return
+				}
+			}
+			fmt.Fprint(w, pkg)
 			return
 		}
 		upgrader := websocket.Upgrader{}
@@ -106,12 +124,28 @@ func TestControlAndClaudeSession(t *testing.T) {
 	if nextFrame(t, conn, "launched")["ok"] != false {
 		t.Fatal("repository launch should be rejected")
 	}
-	sendFrame(t, conn, frame{"type": "launch", "sessionId": "chat-1", "kind": "chat", "taskSpec": "first"})
+	sendFrame(t, conn, frame{"type": "launch", "sessionId": "chat-1", "kind": "chat", "taskSpec": "first",
+		"contextManifest": manifest})
 	if nextFrame(t, conn, "launched")["ok"] != true {
-		t.Fatal("plain chat launch rejected")
+		t.Fatal("scenario chat launch rejected")
 	}
+	sendFrame(t, conn, frame{"type": "input", "sessionId": "chat-1", "text": "queued"})
+	sendFrame(t, conn, frame{"type": "exec", "execId": "unsupported"})
+	if ack := nextFrame(t, conn, "exec_exit"); ack["execId"] != "unsupported" || ack["code"] != float64(-1) {
+		t.Fatalf("wrong unsupported exec response: %v", ack)
+	}
+	close(contextReady)
 	if init := nextFrame(t, conn, "event"); init["eventType"] != "system" {
 		t.Fatalf("missing CLI init: %v", init)
+	}
+	for name, want := range map[string]string{
+		"CLAUDE.local.md":                         "context\n",
+		".claude/settings.local.json":             "{}",
+		".claude/skills/review/examples/data.bin": "\x00\x01",
+		".devmind/docs/guide.md":                  "# Guide\n\nExample",
+		".devmind/input/attachments/seed.txt":     "seed",
+	} {
+		assertFile(t, dir, "chat-1/"+name, want)
 	}
 	if first := nextFrame(t, conn, "event"); first["content"] != "text:first" {
 		t.Fatalf("missing initial prompt: %v", first)
@@ -120,6 +154,10 @@ func TestControlAndClaudeSession(t *testing.T) {
 	if result["eventType"] != "result" || result["payload"].(map[string]any)["inputTokens"] != float64(5) {
 		t.Fatalf("missing result and usage: %v", result)
 	}
+	if queued := nextFrame(t, conn, "event"); queued["content"] != "text:queued" {
+		t.Fatalf("input queued during context preparation was lost or reordered: %v", queued)
+	}
+	nextFrame(t, conn, "event")
 
 	conn.Close()
 	reconnected := nextConnection(t, incoming)
@@ -129,10 +167,19 @@ func TestControlAndClaudeSession(t *testing.T) {
 		t.Fatalf("incorrect active session list: %v", active)
 	}
 	sendFrame(t, reconnected, frame{"type": "input", "sessionId": "chat-1", "text": "next",
-		"images": []frame{{"mediaType": "image/png", "data": "AA=="}}})
-	if reply := nextFrame(t, reconnected, "event"); reply["content"] != "image:,text:next" {
-		t.Fatalf("wrong image and text order: %v", reply)
+		"images": []frame{{"mediaType": "image/png", "data": "AA=="}},
+		"files": []frame{
+			{"id": "attachment-1", "name": `C:\local\设计稿.txt`, "data": "AAE="},
+			{"id": "attachment-2", "name": "broken.txt", "data": "!"},
+		}})
+	reply := nextFrame(t, reconnected, "event")
+	content, _ := reply["content"].(string)
+	if !strings.HasPrefix(content, "image:,text:next") ||
+		!strings.Contains(content, ".devmind/incoming/attachment-1-设计稿.txt") ||
+		!strings.Contains(content, "broken.txt（未能送达") {
+		t.Fatalf("wrong image, text or attachment note: %v", reply)
 	}
+	assertFile(t, dir, "chat-1/.devmind/incoming/attachment-1-设计稿.txt", "\x00\x01")
 	nextFrame(t, reconnected, "event")
 	sendFrame(t, reconnected, frame{"type": "authorize", "sessionId": "chat-1", "requestId": "action-1", "accepted": true})
 	if permission := nextFrame(t, reconnected, "event"); permission["eventType"] != "permission_result" {
@@ -153,6 +200,28 @@ func TestControlAndClaudeSession(t *testing.T) {
 	sendFrame(t, reconnected, frame{"type": "kill", "sessionId": "chat-2"})
 	if exit := nextFrame(t, reconnected, "exit"); exit["code"] == float64(0) {
 		t.Fatalf("unexpected normal exit after cancellation: %v", exit)
+	}
+	manifest["sha256"] = strings.Repeat("0", 64)
+	sendFrame(t, reconnected, frame{"type": "launch", "sessionId": "chat-3", "kind": "chat",
+		"contextManifest": manifest})
+	nextFrame(t, reconnected, "launched")
+	if failure := nextFrame(t, reconnected, "event"); failure["eventType"] != "error" ||
+		!strings.Contains(failure["content"].(string), "checksum mismatch") {
+		t.Fatalf("expected context checksum failure before Claude starts: %v", failure)
+	}
+	if exit := nextFrame(t, reconnected, "exit"); exit["code"] == float64(0) {
+		t.Fatalf("unexpected normal exit after context failure: %v", exit)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "chat-3")); !os.IsNotExist(err) {
+		t.Fatalf("failed session workspace still exists or cannot be checked: %v", err)
+	}
+}
+
+func assertFile(t *testing.T, root, name, want string) {
+	t.Helper()
+	got, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(name)))
+	if err != nil || string(got) != want {
+		t.Fatalf("file %s = %q, %v, want %q", name, got, err, want)
 	}
 }
 

@@ -4,39 +4,40 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"os"
 	"os/exec"
-	"path/filepath"
 	"strings"
 	"time"
 
 	"devmind-agent-runner-go/internal/claude"
+	"devmind-agent-runner-go/internal/process"
+	"devmind-agent-runner-go/internal/protocol"
+	"devmind-agent-runner-go/internal/sessionio"
 )
 
 type session struct {
 	cancel        context.CancelFunc
-	input         chan []byte
+	input         chan protocol.Command
 	inputFinished bool
 }
 
-func (r *runner) runSession(ctx context.Context, s *session, f wireFrame) {
+func (r *runner) runSession(ctx context.Context, s *session, id string, f *protocol.Launch) {
 	defer r.children.Done()
 	defer s.cancel()
-	id := f.SessionID
-	code := r.runClaude(ctx, s, f)
+	code := r.runClaude(ctx, s, id, f)
 
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	delete(r.sessions, id)
 	for len(s.input) > 0 {
-		r.pendingBytes -= len(<-s.input)
+		r.pendingBytes -= (<-s.input).Size
 	}
 	if r.link != nil {
-		r.link.enqueue(frame{"type": "exit", "sessionId": id, "code": code})
+		r.link.Send(frame{"type": "exit", "sessionId": id, "code": code})
 	}
 }
 
-func (r *runner) runClaude(ctx context.Context, s *session, f wireFrame) int {
-	id := f.SessionID
+func (r *runner) runClaude(ctx context.Context, s *session, id string, f *protocol.Launch) int {
 	fail := func(message string) int {
 		if ctx.Err() != nil {
 			return -1
@@ -52,11 +53,21 @@ func (r *runner) runClaude(ctx context.Context, s *session, f wireFrame) int {
 			r.emit(event(id, "system", "Could not clean the session workspace", "stderr", nil))
 		}
 	}()
+	work, err := r.root.OpenRoot(id)
+	if err != nil {
+		return fail("Could not open the session workspace")
+	}
+	defer work.Close()
+	if protocol.Present(f.ContextManifest) {
+		if err := r.prepareContext(ctx, work, id, f.ContextManifest); err != nil {
+			return fail("Could not prepare the session context: " + err.Error())
+		}
+	}
 	cmd := exec.CommandContext(ctx, r.claude, claude.Args(f.Model, f.PermissionMode, f.ResumeSessionID)...)
-	cmd.Dir = filepath.Join(r.root.Name(), id)
+	cmd.Dir = work.Name()
 	cmd.Env = append(cmd.Environ(), "CLAUDE_CONFIG_DIR="+r.claudeConfigDir)
 	cmd.WaitDelay = 2 * time.Second
-	attach, release, err := claude.PrepareProcess(cmd)
+	attach, release, err := process.Prepare(cmd)
 	if err != nil {
 		return fail("Could not prepare Claude process containment")
 	}
@@ -88,7 +99,7 @@ func (r *runner) runClaude(ctx context.Context, s *session, f wireFrame) int {
 				return
 			}
 		}
-		r.writeInput(ctx, s, stdin)
+		r.writeInput(ctx, s, work, stdin)
 	}()
 	waitErr := cmd.Wait()
 	// Wait closes the stdin pipe, which releases a writer blocked on a dead child.
@@ -104,18 +115,19 @@ func (r *runner) runClaude(ctx context.Context, s *session, f wireFrame) int {
 	return code
 }
 
-func (r *runner) writeInput(ctx context.Context, s *session, stdin io.Writer) {
+func (r *runner) writeInput(ctx context.Context, s *session, work *os.Root, stdin io.Writer) {
+	encoder := json.NewEncoder(stdin)
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case line, ok := <-s.input:
+		case input, ok := <-s.input:
 			if !ok {
 				return
 			}
-			_, err := stdin.Write(line)
+			err := encoder.Encode(inputMessage(work, input))
 			r.mu.Lock()
-			r.pendingBytes -= len(line)
+			r.pendingBytes -= input.Size
 			r.mu.Unlock()
 			if err != nil {
 				return
@@ -124,9 +136,18 @@ func (r *runner) writeInput(ctx context.Context, s *session, stdin io.Writer) {
 	}
 }
 
-func inputMessage(f wireFrame) frame {
-	if f.Type == "authorize" {
-		return claude.PermissionResult(f.RequestID, f.Accepted, f.Scope)
+func inputMessage(work *os.Root, command protocol.Command) frame {
+	if response, ok := command.Payload.(*protocol.Authorize); ok {
+		return claude.PermissionResult(command.RequestID, response.Accepted, response.Scope)
 	}
-	return claude.UserMessage(f.Text, f.Images)
+	input := command.Payload.(*protocol.Input)
+	images := make([]claude.Image, len(input.Images))
+	for i, image := range input.Images {
+		images[i] = claude.Image{MediaType: image.MediaType, Data: image.Data}
+	}
+	files := make([]sessionio.InputFile, len(input.Files))
+	for i, file := range input.Files {
+		files[i] = sessionio.InputFile(file)
+	}
+	return claude.UserMessage(sessionio.WithInputFiles(work, input.Text, files), images)
 }

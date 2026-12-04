@@ -138,6 +138,13 @@
       "cap": "CAP-32"
     },
     {
+      "id": "regression.chat-scenario-context",
+      "test": "Regression.test_chat_scenario_context",
+      "suite": "regression",
+      "owner": "chat",
+      "cap": "CAP-33"
+    },
+    {
       "id": "regression.session-create-attachments-in-view",
       "test": "Regression.test_session_create_attachments_in_view",
       "suite": "regression",

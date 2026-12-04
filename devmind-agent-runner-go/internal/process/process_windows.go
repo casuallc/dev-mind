@@ -1,4 +1,4 @@
-package claude
+package process
 
 import (
 	"os/exec"
@@ -7,7 +7,7 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-func PrepareProcess(cmd *exec.Cmd) (attach func() error, release func(), err error) {
+func Prepare(cmd *exec.Cmd) (attach func() error, release func(), err error) {
 	job, err := windows.CreateJobObject(nil, nil)
 	if err != nil {
 		return nil, nil, err

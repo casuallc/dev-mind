@@ -1,6 +1,6 @@
 //go:build linux || darwin
 
-package claude
+package process
 
 import (
 	"errors"
@@ -9,7 +9,7 @@ import (
 	"syscall"
 )
 
-func PrepareProcess(cmd *exec.Cmd) (attach func() error, release func(), err error) {
+func Prepare(cmd *exec.Cmd) (attach func() error, release func(), err error) {
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Cancel = func() error {
 		err := syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)

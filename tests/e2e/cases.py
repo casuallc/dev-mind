@@ -1081,6 +1081,28 @@ printf '%s' '{"contractVersion":"1","status":"pass","message":"e2e program pass"
                             "首条带图：user 事件附件引用 / fake 回显 60s 内未出现")
             time.sleep(1)
 
+    def test_chat_scenario_context(self):
+        code = "e2e-context-" + uuid.uuid4().hex[:8]
+        marker = "场景背景校验 " + code
+        scenario = self.api.request("POST", "/scenarios", {
+            "code": code, "name": code, "enabled": True, "extraContextMd": marker})
+        self.addCleanup(self.api.request, "DELETE", f"/scenarios/{scenario['id']}")
+        node_id = self._cap104_start_runner(code, go_chat=bool(os.environ.get("E2E_GO_RUNNER")))
+        chat = self.api.request("POST", "/chats", {
+            "message": "e2e-场景问答", "agentNodeId": node_id, "scenarioCode": code})
+        chat_id = chat["id"]
+        self.addCleanup(self.api.request, "DELETE", f"/chats/{chat_id}")
+
+        manifest = self.api.request("GET", f"/chats/{chat_id}/context")
+        self.assertEqual(manifest["scenarioCode"], code)
+        deadline = time.monotonic() + 30
+        while True:
+            for injection in self.workspace.glob(f"runner-*/workspaces/_chat/{chat_id}/CLAUDE.local.md"):
+                if marker in injection.read_text(encoding="utf-8"):
+                    return
+            self.assertLess(time.monotonic(), deadline, "runner 未将场景背景物化到问答工作区")
+            time.sleep(0.2)
+
     def test_session_create_attachments_in_view(self):
         # CAP-68 FR-07 补充：创建附带附件要随 SessionView 回显（开场任务气泡的数据源），
         # 列表预览版同样下发；已删附件的条目不出现在视图里（raw 链接必 404，展示无意义）。

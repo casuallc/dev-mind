@@ -12,8 +12,10 @@ Go runner 通过现有的 `/ws/agent` 接口接入 DevMind。目标节点需要�
 | 目录 | 职责 |
 | --- | --- |
 | `cmd/devmind-agent-runner-go` | 命令行入口、配置解析和 Windows 服务入口 |
-| `internal/runner` | DevMind WebSocket 协议、心跳重连、会话和工作目录 |
-| `internal/claude` | Claude 输出解析及各操作系统的进程管理 |
+| `internal/protocol`、`internal/control` | 下行帧类型、控制连接、心跳重连和上行队列 |
+| `internal/runner` | 命令分发、会话编排和工作目录 |
+| `internal/claude`、`internal/process` | Claude CLI 参数和流式消息、跨平台进程管理 |
+| `internal/sessionio`、`internal/transfer` | 上下文和附件落盘、DevMind HTTP 下载及校验 |
 | `cmd/package-runner` | 跨平台构建、发布归档和 SHA-256 清单 |
 | `deploy` | 配置模板和三种服务管理脚本 |
 
@@ -37,6 +39,8 @@ go run ./cmd/package-runner -version v0.1.0
 3. 将节点 token 写入 `runner.token`，用 UTF-8 保存为单行，并将读取权限限于运行账号和管理员。运行账号需要能写工作目录及 Windows、macOS 的日志目录。
 
 配置文件中的相对路径基于该配置文件所在目录。可先用 `-config runner.json -check-config` 检查配置、token 和 Claude CLI 路径。省略 `-check-config` 即以前台模式运行。前台调试还可以用 `DEVMIND_RUNNER_TOKEN` 注入 token，以及用 `-server-url`、`-workspace-root` 等命令行选项覆盖配置。
+
+使用私有 CA 或自签名证书的 `wss://` 节点可通过 `caFile` 或 `-ca-file` 配置经独立渠道核验过的 PEM 证书。该设置仅用于此 runner 的 DevMind 连接，仍校验主机名与证书有效期。
 
 ## 安装为服务
 
@@ -78,18 +82,18 @@ Go runner 直接接入 Windows Service Control Manager。安装后开机启动�
 
 ## 支持范围
 
-- 普通 Claude 问答支持图文输入、授权回复、同节点续接、结束、取消、心跳和重连对账。
-- 仓库工作区、场景上下文包、普通文件附件、节点代理、终端、构建、文件浏览和平台自升级由 Java runner 提供。
+- Claude 问答支持图文和文件输入、场景上下文包（schema 1/2，最大 64 MiB）、授权回复、同节点续接、结束、取消、心跳和重连对账。
+- 仓库工作区、节点代理、终端、构建、文件浏览和平台自升级由 Java runner 提供。
 
 ## 隔离回归
 
-先按仓库 E2E 指南构建服务端。在本目录执行下列 Windows 示例，使用实际 DevMind 服务端和模拟 Claude CLI 验证图文问答。
+先按仓库 E2E 指南构建服务端。在本目录执行下列 Windows 示例，使用实际 DevMind 服务端和模拟 Claude CLI 验证图文问答及场景上下文。
 
 ```powershell
 go build -o ../tmp/go-runner/devmind-agent-runner-go.exe ./cmd/devmind-agent-runner-go
 go test -c -o ../tmp/go-runner/claude-fixture.exe ./internal/runner
 $env:E2E_GO_RUNNER = (Resolve-Path ../tmp/go-runner/devmind-agent-runner-go.exe).Path
 $env:E2E_GO_CLAUDE_FIXTURE = (Resolve-Path ../tmp/go-runner/claude-fixture.exe).Path
-python ../tests/e2e/run.py --suite regression --isolated --case regression.chat-first-message-images
+python ../tests/e2e/run.py --suite regression --isolated --case regression.chat-
 Remove-Item Env:E2E_GO_RUNNER, Env:E2E_GO_CLAUDE_FIXTURE
 ```

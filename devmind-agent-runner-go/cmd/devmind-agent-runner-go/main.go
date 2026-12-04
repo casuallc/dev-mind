@@ -32,6 +32,7 @@ func run() error {
 	flag.StringVar(&cli.ClaudePath, "claude-path", "claude", "Claude CLI executable")
 	flag.StringVar(&cli.ClaudeConfigDir, "claude-config-dir", "", "Claude CLI configuration directory")
 	flag.StringVar(&cli.TokenFile, "token-file", "", "file containing the node token")
+	flag.StringVar(&cli.CAFile, "ca-file", "", "PEM certificate bundle for this wss endpoint")
 	flag.StringVar(&cli.LogFile, "log-file", "", "append logs to a file")
 	flag.IntVar(&cli.MaxConcurrent, "max-concurrent", 2, "maximum concurrent Claude processes (1–16)")
 	showVersion := flag.Bool("version", false, "print version and exit")
@@ -64,6 +65,8 @@ func run() error {
 				cfg.ClaudeConfigDir = cli.ClaudeConfigDir
 			case "token-file":
 				cfg.TokenFile = cli.TokenFile
+			case "ca-file":
+				cfg.CAFile = cli.CAFile
 			case "log-file":
 				cfg.LogFile = cli.LogFile
 			case "max-concurrent":
