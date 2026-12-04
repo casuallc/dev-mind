@@ -27,7 +27,7 @@ type contextPackage struct {
 	}
 }
 
-func MaterializeContext(work *os.Root, body []byte) error {
+func MaterializeContext(shared, code *os.Root, body []byte) error {
 	var pkg contextPackage
 	if err := json.Unmarshal(body, &pkg); err != nil {
 		return errors.New("invalid context package")
@@ -35,17 +35,17 @@ func MaterializeContext(work *os.Root, body []byte) error {
 	if pkg.SchemaVersion < 1 || pkg.SchemaVersion > 2 {
 		return fmt.Errorf("unsupported context package schema %d", pkg.SchemaVersion)
 	}
-	return pkg.materialize(work)
+	return pkg.materialize(shared, code)
 }
 
-func (p contextPackage) materialize(work *os.Root) error {
+func (p contextPackage) materialize(shared, code *os.Root) error {
 	if injection := strings.TrimSpace(p.ClaudeMd); injection != "" {
-		if err := writeContextFile(work, "CLAUDE.local.md", []byte(injection+"\n")); err != nil {
+		if err := writeContextFile(code, "CLAUDE.local.md", []byte(injection+"\n")); err != nil {
 			return err
 		}
 	}
 	if strings.TrimSpace(p.SettingsLocalJSON) != "" {
-		if err := writeContextFile(work, ".claude/settings.local.json", []byte(p.SettingsLocalJSON)); err != nil {
+		if err := writeContextFile(shared, ".claude/settings.local.json", []byte(p.SettingsLocalJSON)); err != nil {
 			return err
 		}
 	}
@@ -58,7 +58,7 @@ func (p contextPackage) materialize(work *os.Root) error {
 				strings.Contains(name, "..") || !filepath.IsLocal(filepath.FromSlash(name)) {
 				return errors.New("invalid context skill file path")
 			}
-			if err := writeContextFile(work, ".claude/skills/"+skill.Name+"/"+name, data); err != nil {
+			if err := writeContextFile(shared, ".claude/skills/"+skill.Name+"/"+name, data); err != nil {
 				return err
 			}
 		}
@@ -72,7 +72,7 @@ func (p contextPackage) materialize(work *os.Root) error {
 			title = doc.DocID
 		}
 		body := "# " + title + "\n\n" + doc.ContentMd
-		if err := writeContextFile(work, ".devmind/docs/"+doc.DocID+".md", []byte(body)); err != nil {
+		if err := writeContextFile(code, ".devmind/docs/"+doc.DocID+".md", []byte(body)); err != nil {
 			return err
 		}
 	}
@@ -82,7 +82,7 @@ func (p contextPackage) materialize(work *os.Root) error {
 				return errors.New("invalid context attachment path")
 			}
 		}
-		if err := writeContextFile(work, ".devmind/input/"+input.Path, input.Base64); err != nil {
+		if err := writeContextFile(code, ".devmind/input/"+input.Path, input.Base64); err != nil {
 			return err
 		}
 	}

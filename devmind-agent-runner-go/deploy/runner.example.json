@@ -1,6 +1,7 @@
 {
   "serverUrl": "wss://devmind.example/ws/agent",
   "workspaceRoot": "workspaces",
+  "projectPaths": {},
   "claudePath": "claude",
   "claudeConfigDir": "claude-config",
   "tokenFile": "runner.token",

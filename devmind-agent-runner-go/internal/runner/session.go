@@ -13,6 +13,7 @@ import (
 	"devmind-agent-runner-go/internal/process"
 	"devmind-agent-runner-go/internal/protocol"
 	"devmind-agent-runner-go/internal/sessionio"
+	"devmind-agent-runner-go/internal/workspace"
 )
 
 type session struct {
@@ -45,27 +46,26 @@ func (r *runner) runClaude(ctx context.Context, s *session, id string, f *protoc
 		r.emit(event(id, "error", message, "stderr", nil))
 		return 2
 	}
-	if err := r.root.Mkdir(id, 0700); err != nil {
-		return fail("Could not create the session workspace (it may already exist)")
+	shared, code, task, cleanup, err := r.openWorkspace(ctx, id, f)
+	if err != nil {
+		return fail(err.Error())
 	}
 	defer func() {
-		if err := r.root.RemoveAll(id); err != nil {
+		if err := cleanup(); err != nil {
 			r.emit(event(id, "system", "Could not clean the session workspace", "stderr", nil))
 		}
 	}()
-	work, err := r.root.OpenRoot(id)
-	if err != nil {
-		return fail("Could not open the session workspace")
-	}
-	defer work.Close()
 	if protocol.Present(f.ContextManifest) {
-		if err := r.prepareContext(ctx, work, id, f.ContextManifest); err != nil {
+		if err := r.prepareContext(ctx, shared, code, id, f.ContextManifest); err != nil {
 			return fail("Could not prepare the session context: " + err.Error())
 		}
 	}
 	cmd := exec.CommandContext(ctx, r.claude, claude.Args(f.Model, f.PermissionMode, f.ResumeSessionID)...)
-	cmd.Dir = work.Name()
+	cmd.Dir = shared.Name()
 	cmd.Env = append(cmd.Environ(), "CLAUDE_CONFIG_DIR="+r.claudeConfigDir)
+	for key, value := range f.Env {
+		cmd.Env = append(cmd.Env, key+"="+value)
+	}
 	cmd.WaitDelay = 2 * time.Second
 	attach, release, err := process.Prepare(cmd)
 	if err != nil {
@@ -94,12 +94,12 @@ func (r *runner) runClaude(ctx context.Context, s *session, id string, f *protoc
 	go func() {
 		defer close(inputDone)
 		defer stdin.Close()
-		if f.ResumeSessionID == "" && strings.TrimSpace(f.TaskSpec) != "" {
-			if err := json.NewEncoder(stdin).Encode(claude.UserMessage(f.TaskSpec, nil)); err != nil {
+		if f.ResumeSessionID == "" && strings.TrimSpace(task) != "" {
+			if err := json.NewEncoder(stdin).Encode(claude.UserMessage(task, nil)); err != nil {
 				return
 			}
 		}
-		r.writeInput(ctx, s, work, stdin)
+		r.writeInput(ctx, s, code, stdin)
 	}()
 	waitErr := cmd.Wait()
 	// Wait closes the stdin pipe, which releases a writer blocked on a dead child.
@@ -107,12 +107,44 @@ func (r *runner) runClaude(ctx context.Context, s *session, id string, f *protoc
 	<-inputDone
 	stdout.Flush()
 	stderr.Flush()
-	code := cmd.ProcessState.ExitCode()
-	if waitErr != nil && code == 0 {
+	exitCode := cmd.ProcessState.ExitCode()
+	if waitErr != nil && exitCode == 0 {
 		r.emit(event(id, "error", "Claude stream interrupted", "stderr", nil))
 		return 2
 	}
-	return code
+	return exitCode
+}
+
+func (r *runner) openWorkspace(ctx context.Context, id string, f *protocol.Launch) (shared, code *os.Root, task string, cleanup func() error, err error) {
+	if f.Repo != nil {
+		managed, err := r.workspaces.OpenRepository(ctx, f.ProjectID, f.WorkspaceOwner, f.WorkspaceKey,
+			workspace.Repository(*f.Repo))
+		if err != nil {
+			return nil, nil, "", nil, err
+		}
+		task := "【代码目录】" + managed.CodePath + "/\n请先进入此目录，读取其中的 CLAUDE.local.md，再执行 Git 命令和代码操作。"
+		if strings.TrimSpace(f.TaskSpec) != "" {
+			task += "\n\n" + f.TaskSpec
+		}
+		return managed.Root, managed.Code, task, func() error {
+			checkCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			defer cancel()
+			if dirty, err := managed.HasLocalChanges(checkCtx); err == nil && dirty {
+				r.emit(event(id, "system", "工作区存在未提交改动，已保留在节点", "stdout", nil))
+			}
+			return managed.Close()
+		}, nil
+	}
+	var dir *workspace.Directory
+	if f.Kind == "chat" {
+		dir, err = r.workspaces.OpenChat(id)
+	} else {
+		dir, err = r.workspaces.OpenProject(f.ProjectID, id)
+	}
+	if err != nil {
+		return nil, nil, "", nil, err
+	}
+	return dir.Root, dir.Root, f.TaskSpec, dir.Close, nil
 }
 
 func (r *runner) writeInput(ctx context.Context, s *session, work *os.Root, stdin io.Writer) {

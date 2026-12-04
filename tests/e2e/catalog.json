@@ -145,6 +145,13 @@
       "cap": "CAP-33"
     },
     {
+      "id": "regression.session-mapped-workspace",
+      "test": "Regression.test_session_mapped_workspace",
+      "suite": "regression",
+      "owner": "session",
+      "cap": "CAP-34"
+    },
+    {
       "id": "regression.session-create-attachments-in-view",
       "test": "Regression.test_session_create_attachments_in_view",
       "suite": "regression",

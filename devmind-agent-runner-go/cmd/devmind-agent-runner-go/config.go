@@ -20,14 +20,15 @@ import (
 const tokenEnv = "DEVMIND_RUNNER_TOKEN"
 
 type settings struct {
-	ServerURL       string `json:"serverUrl"`
-	WorkspaceRoot   string `json:"workspaceRoot"`
-	ClaudePath      string `json:"claudePath"`
-	ClaudeConfigDir string `json:"claudeConfigDir"`
-	TokenFile       string `json:"tokenFile"`
-	CAFile          string `json:"caFile"`
-	LogFile         string `json:"logFile"`
-	MaxConcurrent   int    `json:"maxConcurrent"`
+	ServerURL       string            `json:"serverUrl"`
+	WorkspaceRoot   string            `json:"workspaceRoot"`
+	ProjectPaths    map[string]string `json:"projectPaths"`
+	ClaudePath      string            `json:"claudePath"`
+	ClaudeConfigDir string            `json:"claudeConfigDir"`
+	TokenFile       string            `json:"tokenFile"`
+	CAFile          string            `json:"caFile"`
+	LogFile         string            `json:"logFile"`
+	MaxConcurrent   int               `json:"maxConcurrent"`
 }
 
 func readSettings(path string) (settings, error) {
@@ -56,6 +57,14 @@ func readSettings(path string) (settings, error) {
 	}
 	if strings.ContainsAny(cfg.ClaudePath, "/\\") && !filepath.IsAbs(cfg.ClaudePath) {
 		cfg.ClaudePath = filepath.Join(base, cfg.ClaudePath)
+	}
+	for id, path := range cfg.ProjectPaths {
+		if strings.TrimSpace(id) == "" || strings.TrimSpace(path) == "" || strings.ContainsRune(path, 0) {
+			return cfg, errors.New("projectPaths requires nonempty project IDs and paths")
+		}
+		if !filepath.IsAbs(path) {
+			cfg.ProjectPaths[id] = filepath.Join(base, path)
+		}
 	}
 	return cfg, nil
 }
@@ -134,6 +143,6 @@ func (cfg settings) options() (runner.Options, error) {
 	}
 	return runner.Options{
 		Endpoint: endpoint, TLSConfig: tlsConfig, Token: token, Claude: executable, ClaudeConfigDir: configDir,
-		WorkspaceRoot: workspace, MaxConcurrent: cfg.MaxConcurrent, Version: version,
+		WorkspaceRoot: workspace, ProjectPaths: cfg.ProjectPaths, MaxConcurrent: cfg.MaxConcurrent, Version: version,
 	}, nil
 }

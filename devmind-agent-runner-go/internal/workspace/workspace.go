@@ -1,0 +1,108 @@
+package workspace
+
+import (
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"regexp"
+	"runtime"
+	"strings"
+	"sync"
+)
+
+var sessionID = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,100}$`)
+
+func ValidSessionID(id string) bool {
+	return sessionID.MatchString(id) && filepath.IsLocal(id)
+}
+
+type Manager struct {
+	root     *os.Root
+	projects map[string]string
+	active   sync.Map
+	caches   sync.Map
+}
+
+func Open(path string, projects map[string]string) (*Manager, error) {
+	if err := os.MkdirAll(path, 0700); err != nil {
+		return nil, fmt.Errorf("create runner workspace root: %w", err)
+	}
+	root, err := os.OpenRoot(path)
+	if err != nil {
+		return nil, fmt.Errorf("open runner workspace root: %w", err)
+	}
+	return &Manager{root: root, projects: projects}, nil
+}
+
+func (m *Manager) Close() error {
+	return m.root.Close()
+}
+
+func (m *Manager) OpenChat(id string) (*Directory, error) {
+	return m.openSandbox("_chat", id)
+}
+
+func (m *Manager) OpenProject(projectID, id string) (*Directory, error) {
+	if path, ok := m.projects[projectID]; ok {
+		resolved, err := filepath.EvalSymlinks(path)
+		if err != nil {
+			return nil, errors.New("configured project directory is unavailable")
+		}
+		root, err := os.OpenRoot(resolved)
+		if err != nil {
+			return nil, errors.New("configured project directory is unavailable")
+		}
+		key := pathKey(resolved)
+		if !m.acquire(key) {
+			root.Close()
+			return nil, errors.New("configured project directory is in use")
+		}
+		return &Directory{Root: root, cleanup: func() error {
+			m.active.Delete(key)
+			return nil
+		}}, nil
+	}
+	return m.openSandbox("_session", id)
+}
+
+func (m *Manager) openSandbox(bucket, id string) (*Directory, error) {
+	if !ValidSessionID(id) {
+		return nil, errors.New("invalid session identifier")
+	}
+	if err := m.root.MkdirAll(bucket, 0700); err != nil {
+		return nil, errors.New("could not create the workspace bucket")
+	}
+	target := filepath.Join(bucket, id)
+	if err := m.root.Mkdir(target, 0700); err != nil {
+		return nil, errors.New("could not create the session workspace (it may already exist)")
+	}
+	root, err := m.root.OpenRoot(target)
+	if err != nil {
+		_ = m.root.RemoveAll(target)
+		return nil, errors.New("could not open the session workspace")
+	}
+	return &Directory{Root: root, cleanup: func() error { return m.root.RemoveAll(target) }}, nil
+}
+
+func (m *Manager) acquire(key string) bool {
+	_, busy := m.active.LoadOrStore(key, struct{}{})
+	return !busy
+}
+
+func pathKey(path string) string {
+	path = filepath.Clean(path)
+	if runtime.GOOS == "windows" {
+		return strings.ToLower(path)
+	}
+	return path
+}
+
+type Directory struct {
+	Root    *os.Root
+	cleanup func() error
+}
+
+func (d *Directory) Close() error {
+	return errors.Join(d.Root.Close(), d.cleanup())
+}

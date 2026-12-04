@@ -10,11 +10,13 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"devmind-agent-runner-go/internal/workspace"
 	"github.com/gorilla/websocket"
 )
 
@@ -96,18 +98,18 @@ func TestControlAndClaudeSession(t *testing.T) {
 		t.Fatal(err)
 	}
 	dir := t.TempDir()
-	root, err := os.OpenRoot(dir)
+	workspaces, err := workspace.Open(dir, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer root.Close()
+	defer workspaces.Close()
 	executable, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
 	}
 	r := runner{
-		config: config{endpoint: endpoint, token: "fixture-token", claude: executable, maxConcurrent: 1},
-		root:   root, sessions: make(map[string]*session),
+		config:     config{endpoint: endpoint, token: "fixture-token", claude: executable, maxConcurrent: 1},
+		workspaces: workspaces, sessions: make(map[string]*session),
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
@@ -145,7 +147,7 @@ func TestControlAndClaudeSession(t *testing.T) {
 		".devmind/docs/guide.md":                  "# Guide\n\nExample",
 		".devmind/input/attachments/seed.txt":     "seed",
 	} {
-		assertFile(t, dir, "chat-1/"+name, want)
+		assertFile(t, dir, "_chat/chat-1/"+name, want)
 	}
 	if first := nextFrame(t, conn, "event"); first["content"] != "text:first" {
 		t.Fatalf("missing initial prompt: %v", first)
@@ -179,7 +181,7 @@ func TestControlAndClaudeSession(t *testing.T) {
 		!strings.Contains(content, "broken.txt（未能送达") {
 		t.Fatalf("wrong image, text or attachment note: %v", reply)
 	}
-	assertFile(t, dir, "chat-1/.devmind/incoming/attachment-1-设计稿.txt", "\x00\x01")
+	assertFile(t, dir, "_chat/chat-1/.devmind/incoming/attachment-1-设计稿.txt", "\x00\x01")
 	nextFrame(t, reconnected, "event")
 	sendFrame(t, reconnected, frame{"type": "authorize", "sessionId": "chat-1", "requestId": "action-1", "accepted": true})
 	if permission := nextFrame(t, reconnected, "event"); permission["eventType"] != "permission_result" {
@@ -189,7 +191,7 @@ func TestControlAndClaudeSession(t *testing.T) {
 	if exit := nextFrame(t, reconnected, "exit"); exit["code"] != float64(0) {
 		t.Fatalf("wrong exit: %v", exit)
 	}
-	if _, err := os.Stat(filepath.Join(dir, "chat-1")); !os.IsNotExist(err) {
+	if _, err := os.Stat(filepath.Join(dir, "_chat", "chat-1")); !os.IsNotExist(err) {
 		t.Fatalf("session workspace still exists or cannot be checked: %v", err)
 	}
 	sendFrame(t, reconnected, frame{"type": "launch", "sessionId": "chat-2", "kind": "chat"})
@@ -212,9 +214,43 @@ func TestControlAndClaudeSession(t *testing.T) {
 	if exit := nextFrame(t, reconnected, "exit"); exit["code"] == float64(0) {
 		t.Fatalf("unexpected normal exit after context failure: %v", exit)
 	}
-	if _, err := os.Stat(filepath.Join(dir, "chat-3")); !os.IsNotExist(err) {
+	if _, err := os.Stat(filepath.Join(dir, "_chat", "chat-3")); !os.IsNotExist(err) {
 		t.Fatalf("failed session workspace still exists or cannot be checked: %v", err)
 	}
+	origin := t.TempDir()
+	for _, args := range [][]string{
+		{"init", "--initial-branch=main"},
+		{"-c", "user.name=Fixture", "-c", "user.email=fixture@example.test", "commit", "--allow-empty", "-m", "baseline"},
+	} {
+		cmd := exec.Command("git", args...)
+		cmd.Dir = origin
+		if output, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("creating fixture Git repository: %v: %s", err, output)
+		}
+	}
+	manifest["sha256"] = fmt.Sprintf("%x", sha256.Sum256([]byte(pkg)))
+	sendFrame(t, reconnected, frame{
+		"type": "launch", "sessionId": "project-1", "kind": "session", "taskSpec": "repository session",
+		"projectId": "app", "workspaceOwner": "user", "workspaceKey": "req-1", "contextManifest": manifest,
+		"repo": frame{"remoteUrl": filepath.ToSlash(origin), "baseBranch": "main", "branch": "feature/req-1"},
+	})
+	if ack := nextFrame(t, reconnected, "launched"); ack["ok"] != true {
+		t.Fatalf("single repository launch rejected: %v", ack)
+	}
+	if init := nextFrame(t, reconnected, "event"); init["eventType"] != "system" {
+		t.Fatalf("missing CLI init for repository session: %v", init)
+	}
+	if reply := nextFrame(t, reconnected, "event"); !strings.Contains(reply["content"].(string), "【代码目录】worktrees/req-1/") {
+		t.Fatalf("missing worktree route in first prompt: %v", reply)
+	}
+	nextFrame(t, reconnected, "event")
+	assertFile(t, dir, "app/user/.claude/settings.local.json", "{}")
+	assertFile(t, dir, "app/user/worktrees/req-1/CLAUDE.local.md", "context\n")
+	sendFrame(t, reconnected, frame{"type": "finish", "sessionId": "project-1"})
+	if exit := nextFrame(t, reconnected, "exit"); exit["code"] != float64(0) {
+		t.Fatalf("repository session failed to exit: %v", exit)
+	}
+	assertFile(t, dir, "app/user/worktrees/req-1/CLAUDE.local.md", "context\n")
 }
 
 func assertFile(t *testing.T, root, name, want string) {

@@ -12,7 +12,7 @@ import (
 
 const contextLimit = 64 << 20
 
-func (r *runner) prepareContext(ctx context.Context, work *os.Root, id string, raw json.RawMessage) error {
+func (r *runner) prepareContext(ctx context.Context, shared, code *os.Root, id string, raw json.RawMessage) error {
 	var manifest transfer.Manifest
 	if err := json.Unmarshal(raw, &manifest); err != nil {
 		return errors.New("invalid context manifest")
@@ -21,5 +21,5 @@ func (r *runner) prepareContext(ctx context.Context, work *os.Root, id string, r
 	if err != nil {
 		return err
 	}
-	return sessionio.MaterializeContext(work, body)
+	return sessionio.MaterializeContext(shared, code, body)
 }

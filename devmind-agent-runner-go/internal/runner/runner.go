@@ -3,10 +3,7 @@ package runner
 import (
 	"context"
 	"crypto/tls"
-	"fmt"
 	"net/url"
-	"os"
-	"path/filepath"
 	"regexp"
 	"runtime"
 	"strings"
@@ -15,9 +12,10 @@ import (
 	"devmind-agent-runner-go/internal/control"
 	"devmind-agent-runner-go/internal/protocol"
 	"devmind-agent-runner-go/internal/transfer"
+	"devmind-agent-runner-go/internal/workspace"
 )
 
-const unsupported = "This Go runner supports Claude chat only"
+const unsupported = "This Go runner does not support this operation"
 
 type frame = protocol.Frame
 
@@ -29,6 +27,7 @@ type Options struct {
 	ClaudeConfigDir string
 	MaxConcurrent   int
 	WorkspaceRoot   string
+	ProjectPaths    map[string]string
 	Version         string
 }
 
@@ -42,18 +41,14 @@ type config struct {
 
 // Run manages the workspace and blocks until the host cancels the runner.
 func Run(ctx context.Context, opts Options) error {
-	chatRoot := filepath.Join(opts.WorkspaceRoot, "_chat")
-	if err := os.MkdirAll(chatRoot, 0700); err != nil {
-		return fmt.Errorf("create workspace: %w", err)
-	}
-	root, err := os.OpenRoot(chatRoot)
+	workspaces, err := workspace.Open(opts.WorkspaceRoot, opts.ProjectPaths)
 	if err != nil {
-		return fmt.Errorf("open workspace: %w", err)
+		return err
 	}
-	defer root.Close()
+	defer workspaces.Close()
 	r := runner{
-		config: config{opts.Endpoint, opts.Token, opts.Claude, opts.ClaudeConfigDir, opts.MaxConcurrent},
-		root:   root, version: opts.Version, tlsConfig: opts.TLSConfig, sessions: make(map[string]*session),
+		config:     config{opts.Endpoint, opts.Token, opts.Claude, opts.ClaudeConfigDir, opts.MaxConcurrent},
+		workspaces: workspaces, version: opts.Version, tlsConfig: opts.TLSConfig, sessions: make(map[string]*session),
 	}
 	r.run(ctx)
 	return nil
@@ -61,7 +56,7 @@ func Run(ctx context.Context, opts Options) error {
 
 type runner struct {
 	config
-	root         *os.Root
+	workspaces   *workspace.Manager
 	version      string
 	tlsConfig    *tls.Config
 	transfers    *transfer.Client
@@ -101,7 +96,6 @@ func (r *runner) disconnected() {
 	r.link = nil
 }
 
-var sessionID = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,100}$`)
 var resumeID = regexp.MustCompile(`^[[:xdigit:]]{8}-[[:xdigit:]]{4}-[[:xdigit:]]{4}-[[:xdigit:]]{4}-[[:xdigit:]]{12}$`)
 
 func (r *runner) dispatch(ctx context.Context, l *control.Link, command protocol.Command) {
@@ -113,10 +107,10 @@ func (r *runner) dispatch(ctx context.Context, l *control.Link, command protocol
 		f := command.Payload.(*protocol.Launch)
 		ack := frame{"type": "launched", "sessionId": command.SessionID, "ok": false}
 		switch {
-		case f.Kind != "chat" || protocol.Present(f.Repo) || len(f.Repos) > 0 ||
-			len(f.Env) > 0 || f.Proxy.URL != "":
+		case (f.Kind != "chat" && f.Kind != "session" && f.Kind != "") ||
+			(f.Kind == "chat" && f.Repo != nil) || len(f.Repos) > 0 || !validLaunchEnv(f.Env) || f.Proxy.URL != "":
 			ack["error"] = unsupported
-		case !sessionID.MatchString(command.SessionID) || !filepath.IsLocal(command.SessionID) ||
+		case !workspace.ValidSessionID(command.SessionID) ||
 			(f.ResumeSessionID != "" && !resumeID.MatchString(f.ResumeSessionID)):
 			ack["error"] = "Invalid session identifier"
 		case strings.HasPrefix(f.Model, "-") || strings.HasPrefix(f.PermissionMode, "-"):
@@ -166,6 +160,20 @@ func (r *runner) dispatch(ctx context.Context, l *control.Link, command protocol
 			l.Send(frame{"type": ack, "requestId": command.RequestID, "ok": false, "error": unsupported})
 		}
 	}
+}
+
+func validLaunchEnv(env map[string]string) bool {
+	for key, value := range env {
+		switch key {
+		case "GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_COMMITTER_NAME", "GIT_COMMITTER_EMAIL":
+			if strings.ContainsRune(value, 0) {
+				return false
+			}
+		default:
+			return false
+		}
+	}
+	return true
 }
 
 var unsupportedRequests = map[string]string{

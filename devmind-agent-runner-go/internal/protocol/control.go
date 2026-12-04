@@ -27,18 +27,28 @@ type Command struct {
 }
 
 type Launch struct {
+	ProjectID       string            `json:"projectId"`
+	WorkspaceOwner  string            `json:"workspaceOwner"`
+	WorkspaceKey    string            `json:"workspaceKey"`
 	Kind            string            `json:"kind"`
 	TaskSpec        string            `json:"taskSpec"`
 	Model           string            `json:"model"`
 	PermissionMode  string            `json:"permissionMode"`
 	ResumeSessionID string            `json:"resumeSessionId"`
-	Repo            json.RawMessage   `json:"repo"`
+	Repo            *Repository       `json:"repo"`
 	Repos           []json.RawMessage `json:"repos"`
 	ContextManifest json.RawMessage   `json:"contextManifest"`
 	Env             map[string]string `json:"env"`
 	Proxy           struct {
 		URL string `json:"url"`
 	} `json:"proxy"`
+}
+
+type Repository struct {
+	RemoteURL  string `json:"remoteUrl"`
+	BaseBranch string `json:"baseBranch"`
+	Branch     string `json:"branch"`
+	Token      string `json:"token"`
 }
 
 type Input struct {

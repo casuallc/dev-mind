@@ -360,7 +360,7 @@ class Regression(unittest.TestCase):
         node_id, _ = self._cap104_issue_node(name)
         return node_id
 
-    def _cap104_start_runner(self, name, *, go_chat=False):
+    def _cap104_start_runner(self, name, *, go_chat=False, project_paths=None):
         node_id, token = self._cap104_issue_node(name)
         folder = self.workspace / ("runner-" + uuid.uuid4().hex[:8])
         folder.mkdir()
@@ -374,8 +374,11 @@ class Regression(unittest.TestCase):
             self.assertTrue(claude and Path(claude).is_file(),
                             "E2E_GO_CLAUDE_FIXTURE must name the Go test executable")
             environment = dict(os.environ, DEVMIND_RUNNER_TOKEN=token)
+            config = folder / "runner.json"
+            config.write_text(json.dumps({"projectPaths": project_paths or {}}), encoding="utf-8")
             return self._start_runner_process(node_id, folder, [
-                str(runner), "-server-url", server_url, "-workspace-root", str(folder / "workspaces"),
+                str(runner), "-config", str(config), "-server-url", server_url,
+                "-workspace-root", str(folder / "workspaces"),
                 "-claude-path", str(Path(claude).resolve()),
             ], environment, min_protocol=1)
         jar_source = ROOT / "devmind-agent-runner" / "target" / "devmind-agent-runner.jar"
@@ -388,7 +391,7 @@ class Regression(unittest.TestCase):
         self.assertTrue(java, "java not found on PATH")
         self.assertTrue(bash, "bash not found on PATH")
         config = folder / "agent.properties"
-        config.write_text("\n".join([
+        properties = [
             f"serverUrl={server_url}",
             f"token={token}",
             "executor=fake",
@@ -402,7 +405,10 @@ class Regression(unittest.TestCase):
             "gcInitialDelayMinutes=600",
             "gcIntervalMinutes=600",
             "partialMessages=false",
-        ]) + "\n", encoding="utf-8")
+        ]
+        properties.extend(f"project.{key}={Path(path).as_posix()}"
+                          for key, path in (project_paths or {}).items())
+        config.write_text("\n".join(properties) + "\n", encoding="utf-8")
         env = os.environ.copy()
         env["PATH"] = str(Path(bash).parent) + os.pathsep + env.get("PATH", "")
         return self._start_runner_process(node_id, folder, [java, "-jar", str(jar), str(config)], env,
@@ -1101,6 +1107,39 @@ printf '%s' '{"contractVersion":"1","status":"pass","message":"e2e program pass"
                 if marker in injection.read_text(encoding="utf-8"):
                     return
             self.assertLess(time.monotonic(), deadline, "runner 未将场景背景物化到问答工作区")
+            time.sleep(0.2)
+
+    def test_session_mapped_workspace(self):
+        project_id = self._cap104_project()
+        marker = "映射工作区 " + uuid.uuid4().hex[:8]
+        code = "e2e-mapped-" + uuid.uuid4().hex[:8]
+        scenario = self.api.request("POST", "/scenarios", {
+            "code": code, "name": code, "enabled": True, "extraContextMd": marker,
+            "promptSkeleton": "{{task}}"})
+        self.addCleanup(self.api.request, "DELETE", f"/scenarios/{scenario['id']}")
+        mapped = self.workspace / code
+        mapped.mkdir()
+        node = self._cap104_start_runner(code, go_chat=bool(os.environ.get("E2E_GO_RUNNER")),
+                                         project_paths={project_id: str(mapped)})
+        session = self.api.request("POST", "/sessions", {
+            "projectId": project_id, "agentNodeId": node, "taskSpec": code, "scenarioCode": code})
+        sid = session["id"]
+        injection = mapped / "CLAUDE.local.md"
+
+        def cleanup_session():
+            self.api.request("DELETE", f"/sessions/{sid}")
+            self.assertTrue(mapped.is_dir(), "删除会话必须保留配置的项目目录")
+
+        self.addCleanup(cleanup_session)
+
+        deadline = time.monotonic() + 30
+        while True:
+            events = self.api.request("GET", f"/sessions/{sid}/events?afterSeq=-1")
+            if injection.is_file() and marker in injection.read_text(encoding="utf-8") and any(
+                    ev["type"] == "assistant" and code in (ev.get("content") or "") for ev in events):
+                break
+            observed = [(ev["type"], (ev.get("content") or "")[:200]) for ev in events[-5:]]
+            self.assertLess(time.monotonic(), deadline, f"项目映射会话未就绪，最后事件 {observed}")
             time.sleep(0.2)
 
     def test_session_create_attachments_in_view(self):
