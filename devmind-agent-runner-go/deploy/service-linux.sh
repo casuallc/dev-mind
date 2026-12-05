@@ -35,6 +35,7 @@ Wants=network-online.target
 [Service]
 Type=simple
 User=$user
+Environment=DEVMIND_RUNNER_SERVICE_NAME=%n
 ExecStart=$executable -config $configuration
 Restart=on-failure
 RestartSec=5

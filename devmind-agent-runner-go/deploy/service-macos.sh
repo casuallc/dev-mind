@@ -29,6 +29,10 @@ render() {
         <string>-config</string>
         <string>$(xml_escape "$config")</string>
     </array>
+    <key>EnvironmentVariables</key>
+    <dict>
+        <key>DEVMIND_RUNNER_SERVICE_NAME</key><string>$label</string>
+    </dict>
     <key>WorkingDirectory</key><string>$(xml_escape "$home_dir")</string>
     <key>RunAtLoad</key><true/>
     <key>KeepAlive</key><true/>

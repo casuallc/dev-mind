@@ -21,6 +21,11 @@ func TestToolchainHeartbeatAndReconnect(t *testing.T) {
 		t.Fatal(err)
 	}
 	scale := t.TempDir()
+	workspace := t.TempDir()
+	if err := os.WriteFile(filepath.Join(workspace, "workspace-file"), []byte("report usage"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("DEVMIND_RUNNER_SERVICE_NAME", "")
 	versionPath := filepath.Join(scale, "version")
 	t.Setenv("PATH", scale)
 	t.Setenv("JAVA_HOME", "")
@@ -49,9 +54,9 @@ func TestToolchainHeartbeatAndReconnect(t *testing.T) {
 	done := make(chan error, 1)
 	go func() {
 		done <- Run(ctx, Options{
-			Endpoint: endpoint, Claude: binary, WorkspaceRoot: scale, MaxConcurrent: 1,
+			Endpoint: endpoint, Claude: binary, WorkspaceRoot: workspace, MaxConcurrent: 1,
 			Labels: []string{"test", "build"}, ToolchainPaths: map[string]string{"java": binary},
-			ToolchainRefresh: time.Second,
+			ToolchainRefresh: time.Second, ServiceName: "fixture-runner",
 		})
 	}()
 	defer func() {
@@ -66,6 +71,14 @@ func TestToolchainHeartbeatAndReconnect(t *testing.T) {
 	if !reflect.DeepEqual(hello["labels"], []any{"test", "build"}) {
 		t.Fatalf("hello omitted configured labels: %v", hello)
 	}
+	workDir, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	mode, _ := hello["serviceMode"].(string)
+	if hello["serviceName"] != "fixture-runner" || mode == "" || hello["workDir"] != workDir {
+		t.Fatalf("hello omitted runtime identity: %v", hello)
+	}
 	if err := first.SetReadDeadline(time.Now().Add(20 * time.Second)); err != nil {
 		t.Fatal(err)
 	}
@@ -77,6 +90,9 @@ func TestToolchainHeartbeatAndReconnect(t *testing.T) {
 	if heartbeat["type"] != "heartbeat" || !reflect.DeepEqual(heartbeat["toolchain"], want) &&
 		!reflect.DeepEqual(hello["toolchain"], want) {
 		t.Fatalf("initial snapshot missing from hello and heartbeat: %v %v", hello, heartbeat)
+	}
+	if heartbeat["workspaceBytes"] != float64(len("report usage")) {
+		t.Fatalf("heartbeat omitted workspace usage: %v", heartbeat)
 	}
 	writeVersion("21.0.8")
 	if err := first.SetReadDeadline(time.Now().Add(20 * time.Second)); err != nil {

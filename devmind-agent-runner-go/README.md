@@ -49,6 +49,10 @@ go run ./cmd/package-runner -version v0.1.0
 
 `labels` 配置节点标签数组。只在非空时随 hello 上报，服务端据此更新节点标签。
 
+hello 上报进程运行账号、托管方式、可识别的服务名和进程工作目录。Windows 服务名来自服务启动参数，systemd 和 LaunchAgent 模板提供服务名。自定义部署可通过 `DEVMIND_RUNNER_SERVICE_NAME` 或配置文件的 `serviceName` 提供名称。LaunchAgent 沿用服务端现有的 `process` 类型。
+
+Runner 启动后在后台统计 `workspaceRoot` 下普通文件的逻辑大小，每 10 分钟刷新，hello 和 heartbeat 使用最近成功的统计。符号链接目标和根目录外的映射项目、工作日志目录均排除。
+
 `toolchainPaths` 可为 `java`、`mvn`、`node`、`npm`、`docker`、`git` 或 `python` 指定可执行文件或 bin 目录，例如 `{"toolchainPaths":{"java":"./jdk/bin"}}`。启动探测优先使用配置路径，找不到版本时回退到节点 PATH。Go 默认每 10 分钟重探测，`toolchainRefreshMinutes: 0` 只保留启动探测。非空工具链快照随 hello 上报，探测变化也随下一次 heartbeat 上报。
 
 使用私有 CA 或自签名证书的 `wss://` 节点可通过 `caFile` 或 `-ca-file` 配置经独立渠道核验过的 PEM 证书。该设置仅用于此 runner 的 DevMind 连接，仍校验主机名与证书有效期。

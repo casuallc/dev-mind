@@ -23,6 +23,7 @@ const tokenEnv = "DEVMIND_RUNNER_TOKEN"
 const defaultToolchainRefreshMinutes = 10
 
 type settings struct {
+	ServiceName             string            `json:"serviceName"`
 	ServerURL               string            `json:"serverUrl"`
 	WorkspaceRoot           string            `json:"workspaceRoot"`
 	WorklogRoot             string            `json:"worklogRoot"`
@@ -183,7 +184,7 @@ func (cfg settings) options() (runner.Options, error) {
 		Endpoint: endpoint, TLSConfig: tlsConfig, Token: token, Claude: executable, ClaudeConfigDir: configDir,
 		WorkspaceRoot: workspace, WorklogRoot: worklog, ProjectPaths: cfg.ProjectPaths,
 		ExecAllowlist: cfg.ExecAllowlist, MaxConcurrent: cfg.MaxConcurrent, Version: version,
-		Labels: labels, ToolchainPaths: cfg.ToolchainPaths,
+		Labels: labels, ToolchainPaths: cfg.ToolchainPaths, ServiceName: cfg.ServiceName,
 		ToolchainRefresh: time.Duration(cfg.ToolchainRefreshMinutes) * time.Minute,
 	}, nil
 }

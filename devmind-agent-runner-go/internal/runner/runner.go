@@ -35,6 +35,8 @@ type Options struct {
 	Labels           []string
 	ToolchainPaths   map[string]string
 	ToolchainRefresh time.Duration
+	ServiceName      string
+	WindowsService   string
 	Version          string
 }
 
@@ -61,6 +63,8 @@ func Run(ctx context.Context, opts Options) error {
 		labels:            opts.Labels,
 		toolchainDetector: toolchain.Detector{Paths: opts.ToolchainPaths},
 		toolchainRefresh:  opts.ToolchainRefresh,
+		identity:          detectRuntimeIdentity(opts.ServiceName, opts.WindowsService),
+		workspaceBytes:    -1,
 	}
 	r.run(ctx)
 	return nil
@@ -88,14 +92,17 @@ type runner struct {
 	toolchainRefresh  time.Duration
 	toolchainSnapshot map[string]string
 	toolchainDirty    bool
+	identity          runtimeIdentity
+	workspaceBytes    int64
 }
 
 func (r *runner) run(ctx context.Context) {
 	r.transfers = transfer.New(r.endpoint, r.token, r.tlsConfig)
 	defer r.transfers.CloseIdleConnections()
 	defer r.children.Wait()
-	r.children.Add(1)
+	r.children.Add(2)
 	go r.refreshToolchain(ctx)
+	go r.refreshWorkspaceUsage(ctx, workspaceUsageInterval)
 	control.Run(ctx, control.Options{Endpoint: r.endpoint, TLSConfig: r.tlsConfig, Token: r.token}, control.Callbacks{
 		Connected:    r.connected,
 		Command:      func(link *control.Link, command protocol.Command) { r.dispatch(ctx, link, command) },
@@ -118,6 +125,8 @@ func (r *runner) connected(link *control.Link) {
 		hello["labels"] = r.labels
 	}
 	r.appendToolchain(hello)
+	r.appendWorkspaceUsage(hello)
+	r.identity.appendHello(hello)
 	link.Send(hello)
 	r.link = link
 }

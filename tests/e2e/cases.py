@@ -360,10 +360,14 @@ class Regression(unittest.TestCase):
         node_id, _ = self._cap104_issue_node(name)
         return node_id
 
-    def _cap104_start_runner(self, name, *, go_chat=False, project_paths=None):
+    def _cap104_start_runner(self, name, *, go_chat=False, project_paths=None, workspace_seed=None):
         node_id, token = self._cap104_issue_node(name)
         folder = self.workspace / ("runner-" + uuid.uuid4().hex[:8])
         folder.mkdir()
+        if workspace_seed is not None:
+            workspace_root = folder / "workspaces"
+            workspace_root.mkdir()
+            (workspace_root / "e2e-usage.txt").write_bytes(workspace_seed)
         parsed = urllib.parse.urlsplit(self.api.base)
         ws_scheme = "wss" if parsed.scheme == "https" else "ws"
         server_url = urllib.parse.urlunsplit((ws_scheme, parsed.netloc, "/ws/agent", "", ""))
@@ -1119,8 +1123,21 @@ printf '%s' '{"contractVersion":"1","status":"pass","message":"e2e program pass"
         self.addCleanup(self.api.request, "DELETE", f"/scenarios/{scenario['id']}")
         mapped = self.workspace / code
         mapped.mkdir()
+        workspace_seed = b"e2e workspace usage"
         node = self._cap104_start_runner(code, go_chat=bool(os.environ.get("E2E_GO_RUNNER")),
-                                         project_paths={project_id: str(mapped)})
+                                         project_paths={project_id: str(mapped)},
+                                         workspace_seed=workspace_seed)
+        deadline = time.monotonic() + 25
+        while True:
+            detail = next(n for n in self.api.request("GET", "/agent-nodes") if str(n["id"]) == node)
+            if detail.get("workspaceBytes") == len(workspace_seed):
+                break
+            self.assertLess(time.monotonic(), deadline, "节点未上报已知大小的工作区")
+            time.sleep(0.5)
+        self.assertTrue(detail.get("runUser"), "节点未上报运行账号")
+        self.assertIn(detail.get("serviceMode"), ("process", "systemd", "windows-service"))
+        self.assertTrue(detail.get("workDir"), "节点未上报进程目录")
+        self.assertEqual(Path(detail["workDir"]).resolve().parent, self.workspace.resolve())
         session = self.api.request("POST", "/sessions", {
             "projectId": project_id, "agentNodeId": node, "taskSpec": code, "scenarioCode": code})
         sid = session["id"]

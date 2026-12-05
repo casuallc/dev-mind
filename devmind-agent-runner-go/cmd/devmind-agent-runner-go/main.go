@@ -107,6 +107,7 @@ func runConfigured(cfg settings, service string, check bool) error {
 		fmt.Println("configuration OK")
 		return nil
 	}
+	opts.WindowsService = service
 	start := func(ctx context.Context) error { return runner.Run(ctx, opts) }
 	if service != "" {
 		return runService(service, start)

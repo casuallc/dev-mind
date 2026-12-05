@@ -52,5 +52,6 @@ func (r *runner) heartbeat() frame {
 	if r.toolchainDirty {
 		r.appendToolchain(heartbeat)
 	}
+	r.appendWorkspaceUsage(heartbeat)
 	return heartbeat
 }
