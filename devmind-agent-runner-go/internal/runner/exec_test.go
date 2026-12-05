@@ -1,6 +1,8 @@
 package runner
 
 import (
+	"archive/zip"
+	"bytes"
 	"context"
 	"net/http"
 	"net/http/httptest"
@@ -34,7 +36,30 @@ func TestExecStreamsExitAndReusesDetachedWorkspace(t *testing.T) {
 		}
 	}
 	incoming := make(chan *websocket.Conn, 1)
+	validBundle := zipFixture(t, map[string]string{
+		"bundle.json": `{"entry":"entry script.py"}`, "entry script.py": "script fixture",
+		"payload.json": `{"dataset":"fixture"}`, "_common.py": "# companion module",
+	})
+	badBundle := zipFixture(t, map[string]string{
+		"bundle.json": `{"entry":"entry.py"}`, "entry.py": "# entry", "payload.json": "{}",
+		"../outside.py": "# unwanted",
+	})
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if strings.HasPrefix(req.URL.Path, "/api/agent/decision-lab/bundles/") {
+			if req.Method != http.MethodGet || req.URL.Query().Get("token") != "fixture-token" {
+				http.Error(w, "unauthorized", http.StatusUnauthorized)
+				return
+			}
+			switch req.URL.Path {
+			case "/api/agent/decision-lab/bundles/evaluation/1", "/api/agent/decision-lab/bundles/finetune/1":
+				_, _ = w.Write(validBundle)
+			case "/api/agent/decision-lab/bundles/evaluation/2":
+				_, _ = w.Write(badBundle)
+			default:
+				http.NotFound(w, req)
+			}
+			return
+		}
 		upgrader := websocket.Upgrader{}
 		if ws, err := upgrader.Upgrade(w, req, nil); err == nil {
 			incoming <- ws
@@ -116,4 +141,41 @@ func TestExecStreamsExitAndReusesDetachedWorkspace(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(root, "repo", "builds", "chain-1", ".git")); err != nil {
 		t.Fatal(err)
 	}
+	labCommand := program + ` exec-fixture lab "$DEVMIND_LAB_SCRIPT" --payload "$DEVMIND_LAB_PAYLOAD" '$DEVMIND_LAB_SCRIPT'`
+	for _, kind := range []string{"evaluation", "finetune"} {
+		logs, exit := run(frame{"execId": kind, "command": labCommand, "bundle": frame{"kind": kind, "id": "1"},
+			"env": frame{"DEVMIND_LAB_SCRIPT": "ignored requested path"}})
+		if exit["code"] != float64(0) || !strings.Contains(strings.Join(logs["stdout"], "\n"),
+			"script fixture\n{\"dataset\":\"fixture\"}") {
+			t.Fatalf("bundle %s failed: %v, %v", kind, exit, logs)
+		}
+	}
+	for _, bad := range []string{"2", "3", "../1"} {
+		logs, exit := run(frame{"execId": bad, "command": labCommand, "bundle": frame{"kind": "evaluation", "id": bad}})
+		if exit["code"] != float64(-1) || len(logs["stdout"]) != 0 {
+			t.Fatalf("invalid bundle started a program: %v, %v", exit, logs)
+		}
+	}
+	if entries, err := os.ReadDir(filepath.Join(root, "_exec")); err != nil || len(entries) != 0 {
+		t.Fatalf("execution bundle files survived exec_exit: %v, %v", entries, err)
+	}
+}
+
+func zipFixture(t *testing.T, files map[string]string) []byte {
+	t.Helper()
+	var body bytes.Buffer
+	archive := zip.NewWriter(&body)
+	for name, content := range files {
+		entry, err := archive.Create(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := entry.Write([]byte(content)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := archive.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return body.Bytes()
 }

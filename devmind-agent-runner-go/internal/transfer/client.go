@@ -57,7 +57,23 @@ func (c *Client) DownloadVerified(ctx context.Context, path string, manifest Man
 	if manifest.TotalBytes > limit {
 		return nil, fmt.Errorf("bundle exceeds %d MiB", limit>>20)
 	}
-	ctx, cancel := context.WithTimeout(ctx, 60*time.Second)
+	body, err := c.DownloadBounded(ctx, path, manifest.TotalBytes, 60*time.Second)
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(body)) != manifest.TotalBytes {
+		return nil, errors.New("bundle size mismatch or incomplete download")
+	}
+	actual := sha256.Sum256(body)
+	if !bytes.Equal(actual[:], digest) {
+		return nil, errors.New("bundle checksum mismatch")
+	}
+	return body, nil
+}
+
+// DownloadBounded retrieves an authenticated DevMind payload of unknown size.
+func (c *Client) DownloadBounded(ctx context.Context, path string, limit int64, timeout time.Duration) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	req, err := c.request(ctx, http.MethodGet, path, nil, nil)
 	if err != nil {
@@ -72,13 +88,15 @@ func (c *Client) DownloadVerified(ctx context.Context, path string, manifest Man
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("bundle download returned HTTP %d", resp.StatusCode)
 	}
-	body, err := io.ReadAll(io.LimitReader(resp.Body, manifest.TotalBytes+1))
-	if err != nil || int64(len(body)) != manifest.TotalBytes {
-		return nil, errors.New("bundle size mismatch or incomplete download")
+	if resp.ContentLength > limit {
+		return nil, errors.New("bundle exceeds download limit")
 	}
-	actual := sha256.Sum256(body)
-	if !bytes.Equal(actual[:], digest) {
-		return nil, errors.New("bundle checksum mismatch")
+	body, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
+	if err != nil {
+		return nil, errors.New("incomplete bundle download")
+	}
+	if int64(len(body)) > limit {
+		return nil, errors.New("bundle exceeds download limit")
 	}
 	return body, nil
 }

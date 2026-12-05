@@ -64,8 +64,8 @@ func (r *runner) startExec(ctx context.Context, link *control.Link, command prot
 }
 
 func (r *runner) executeJob(ctx context.Context, req *protocol.Exec, emit func(string, string)) (int, error) {
-	if protocol.Present(req.Bundle) || req.Proxy.URL != "" || req.Env["DEVMIND_SCAN_ENGINE"] != "" {
-		return -1, errors.New("execution bundles, configured proxies and scan engines are unsupported")
+	if req.Proxy.URL != "" || req.Env["DEVMIND_SCAN_ENGINE"] != "" {
+		return -1, errors.New("configured proxies and scan engines are unsupported")
 	}
 	timeout := 1800 * time.Second
 	if req.TimeoutSec != nil {
@@ -84,6 +84,30 @@ func (r *runner) executeJob(ctx context.Context, req *protocol.Exec, emit func(s
 	}
 	preparation, cancelPrep := context.WithTimeout(ctx, 120*time.Second)
 	defer cancelPrep()
+	var bindings map[string]string
+	if req.Bundle != nil {
+		path, err := execjob.LabBundlePath(req.Bundle.Kind, req.Bundle.ID)
+		if err != nil {
+			return -1, err
+		}
+		scratch, err := r.workspaces.NewExecScratch()
+		if err != nil {
+			return -1, err
+		}
+		defer func() {
+			if err := scratch.Close(); err != nil {
+				emit("stderr", "[runner] could not clean the execution bundle")
+			}
+		}()
+		bindings, err = execjob.MaterializeLabBundle(preparation, r.transfers, scratch.Root, path)
+		if err != nil {
+			return -1, err
+		}
+		for key, value := range bindings {
+			env = append(env, key+"="+value)
+		}
+		emit("stdout", "[runner] decision lab bundle is ready")
+	}
 	var base *workspace.Directory
 	if req.Repo != nil {
 		repo := req.Repo
@@ -107,7 +131,7 @@ func (r *runner) executeJob(ctx context.Context, req *protocol.Exec, emit func(s
 	defer dir.Close()
 	job, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	code, err := execjob.Run(job, dir.Name(), steps, env, emit)
+	code, err := execjob.Run(job, dir.Name(), steps, env, bindings, emit)
 	if errors.Is(err, context.DeadlineExceeded) {
 		emit("stderr", "[runner] execution timed out")
 	}

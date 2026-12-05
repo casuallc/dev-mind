@@ -36,6 +36,19 @@ func TestMain(m *testing.M) {
 				} else {
 					os.Exit(1)
 				}
+			case "lab":
+				if len(os.Args) != 7 || os.Args[3] != os.Getenv("DEVMIND_LAB_SCRIPT") ||
+					os.Args[4] != "--payload" || os.Args[5] != os.Getenv("DEVMIND_LAB_PAYLOAD") ||
+					os.Args[6] != "$DEVMIND_LAB_SCRIPT" {
+					os.Exit(2)
+				}
+				for _, name := range []string{os.Args[3], os.Args[5]} {
+					data, err := os.ReadFile(name)
+					if err != nil {
+						os.Exit(2)
+					}
+					fmt.Println(string(data))
+				}
 			}
 			os.Exit(0)
 		}

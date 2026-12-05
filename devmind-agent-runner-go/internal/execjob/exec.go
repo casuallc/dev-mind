@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"os/exec"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"time"
@@ -16,7 +17,12 @@ var envName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 
 type Step struct {
 	program string
-	args    []string
+	args    []argument
+}
+
+type argument struct {
+	value   string
+	binding string
 }
 
 // Prepare validates the entire command before workspace or process side effects.
@@ -41,8 +47,9 @@ func Prepare(script string, allow []string) ([]Step, error) {
 		if len(tokens) == 0 {
 			continue
 		}
-		name := tokens[0]
-		if _, ok := allowed[name]; !ok || strings.ContainsAny(name, "/\\:") || name == "" {
+		name := tokens[0].value
+		if _, ok := allowed[name]; !ok || name == "" ||
+			(strings.ContainsAny(name, "/\\:") && !filepath.IsAbs(name)) {
 			return nil, errors.New("exec program is not in the node allowlist")
 		}
 		program, err := exec.LookPath(name)
@@ -58,12 +65,22 @@ func Prepare(script string, allow []string) ([]Step, error) {
 	return steps, nil
 }
 
-func literalArgs(line string) ([]string, error) {
-	var args []string
+func literalArgs(line string) ([]argument, error) {
+	var args []argument
 	var token strings.Builder
 	var quote rune
 	started := false
-	for _, ch := range line {
+	start := 0
+	appendToken := func(raw string) {
+		arg := argument{value: token.String()}
+		name := strings.TrimPrefix(arg.value, "$")
+		if raw == `"$`+name+`"` && envName.MatchString(name) {
+			arg.binding = name
+		}
+		args = append(args, arg)
+		token.Reset()
+	}
+	for i, ch := range line {
 		if ch == 0 {
 			return nil, errors.New("invalid exec argument")
 		}
@@ -80,15 +97,20 @@ func literalArgs(line string) ([]string, error) {
 			return args, nil
 		case unicode.IsSpace(ch):
 			if started {
-				args = append(args, token.String())
-				token.Reset()
+				appendToken(line[start:i])
 				started = false
 			}
 		case ch == '\'' || ch == '"':
+			if !started {
+				start = i
+			}
 			started, quote = true, ch
 		case strings.ContainsRune(";&|<>$*?`()", ch):
 			return nil, errors.New("shell syntax is unsupported in a literal exec command")
 		default:
+			if !started {
+				start = i
+			}
 			started = true
 			token.WriteRune(ch)
 		}
@@ -97,7 +119,7 @@ func literalArgs(line string) ([]string, error) {
 		return nil, errors.New("unterminated exec argument quote")
 	}
 	if started {
-		args = append(args, token.String())
+		appendToken(line[start:])
 	}
 	return args, nil
 }
@@ -114,14 +136,22 @@ func Environment(values map[string]string) ([]string, error) {
 	return result, nil
 }
 
-func Run(ctx context.Context, dir string, steps []Step, env []string, emit func(string, string)) (int, error) {
+func Run(ctx context.Context, dir string, steps []Step, env []string, bindings map[string]string, emit func(string, string)) (int, error) {
 	code := 0
 	for _, step := range steps {
 		if ctx.Err() != nil {
 			return -1, ctx.Err()
 		}
 		var err error
-		code, err = runStep(ctx, dir, step, env, emit)
+		args := make([]string, 0, len(step.args))
+		for _, arg := range step.args {
+			value := arg.value
+			if bound, ok := bindings[arg.binding]; ok {
+				value = bound
+			}
+			args = append(args, value)
+		}
+		code, err = runStep(ctx, dir, step.program, args, env, emit)
 		if err != nil {
 			return code, err
 		}
@@ -129,8 +159,8 @@ func Run(ctx context.Context, dir string, steps []Step, env []string, emit func(
 	return code, nil
 }
 
-func runStep(ctx context.Context, dir string, step Step, env []string, emit func(string, string)) (int, error) {
-	cmd := exec.CommandContext(ctx, step.program, step.args...)
+func runStep(ctx context.Context, dir, program string, args, env []string, emit func(string, string)) (int, error) {
+	cmd := exec.CommandContext(ctx, program, args...)
 	cmd.Dir = dir
 	cmd.Env = append(cmd.Environ(), env...)
 	cmd.WaitDelay = 2 * time.Second

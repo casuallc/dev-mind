@@ -103,10 +103,15 @@ type Exec struct {
 	TimeoutSec  *int64            `json:"timeoutSec"`
 	Env         map[string]string `json:"env"`
 	Repo        *BuildRepository  `json:"repo"`
-	Bundle      json.RawMessage   `json:"bundle"`
+	Bundle      *ExecBundle       `json:"bundle"`
 	Proxy       struct {
 		URL string `json:"url"`
 	} `json:"proxy"`
+}
+
+type ExecBundle struct {
+	Kind string `json:"kind"`
+	ID   string `json:"id"`
 }
 
 type BuildRepository struct {

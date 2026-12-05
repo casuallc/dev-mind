@@ -425,7 +425,7 @@ func makeDirectory(root *os.Root, path string) error {
 
 func validComponent(value string) bool {
 	switch strings.ToLower(value) {
-	case ".", "..", "main", "sessions", "builds", "_chat", "_session", "work", "worktrees":
+	case ".", "..", "main", "sessions", "builds", "_chat", "_session", "_exec", "work", "worktrees":
 		return false
 	}
 	return workspaceID.MatchString(value) && filepath.IsLocal(value) && !strings.HasSuffix(value, ".")
