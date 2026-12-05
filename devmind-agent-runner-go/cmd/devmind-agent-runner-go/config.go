@@ -13,28 +13,34 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"devmind-agent-runner-go/internal/runner"
+	"devmind-agent-runner-go/internal/toolchain"
 )
 
 const tokenEnv = "DEVMIND_RUNNER_TOKEN"
+const defaultToolchainRefreshMinutes = 10
 
 type settings struct {
-	ServerURL       string            `json:"serverUrl"`
-	WorkspaceRoot   string            `json:"workspaceRoot"`
-	WorklogRoot     string            `json:"worklogRoot"`
-	ProjectPaths    map[string]string `json:"projectPaths"`
-	ExecAllowlist   []string          `json:"execAllowlist"`
-	ClaudePath      string            `json:"claudePath"`
-	ClaudeConfigDir string            `json:"claudeConfigDir"`
-	TokenFile       string            `json:"tokenFile"`
-	CAFile          string            `json:"caFile"`
-	LogFile         string            `json:"logFile"`
-	MaxConcurrent   int               `json:"maxConcurrent"`
+	ServerURL               string            `json:"serverUrl"`
+	WorkspaceRoot           string            `json:"workspaceRoot"`
+	WorklogRoot             string            `json:"worklogRoot"`
+	ProjectPaths            map[string]string `json:"projectPaths"`
+	ExecAllowlist           []string          `json:"execAllowlist"`
+	Labels                  []string          `json:"labels"`
+	ToolchainPaths          map[string]string `json:"toolchainPaths"`
+	ToolchainRefreshMinutes int               `json:"toolchainRefreshMinutes"`
+	ClaudePath              string            `json:"claudePath"`
+	ClaudeConfigDir         string            `json:"claudeConfigDir"`
+	TokenFile               string            `json:"tokenFile"`
+	CAFile                  string            `json:"caFile"`
+	LogFile                 string            `json:"logFile"`
+	MaxConcurrent           int               `json:"maxConcurrent"`
 }
 
 func readSettings(path string) (settings, error) {
-	cfg := settings{ClaudePath: "claude", MaxConcurrent: 2}
+	cfg := settings{ClaudePath: "claude", MaxConcurrent: 2, ToolchainRefreshMinutes: defaultToolchainRefreshMinutes}
 	absolute, err := filepath.Abs(path)
 	if err != nil {
 		return cfg, err
@@ -68,11 +74,34 @@ func readSettings(path string) (settings, error) {
 			cfg.ProjectPaths[id] = filepath.Join(base, path)
 		}
 	}
+	for key, path := range cfg.ToolchainPaths {
+		path = strings.TrimSpace(path)
+		if !toolchain.ValidKey(key) || path == "" || strings.ContainsRune(path, 0) {
+			return cfg, errors.New("toolchainPaths requires supported tool keys and nonempty paths")
+		}
+		if !filepath.IsAbs(path) {
+			path = filepath.Join(base, path)
+		}
+		cfg.ToolchainPaths[key] = path
+	}
 	return cfg, nil
 }
 
 func (cfg settings) options() (runner.Options, error) {
 	var opts runner.Options
+	if cfg.ToolchainRefreshMinutes < 0 || int64(cfg.ToolchainRefreshMinutes) > int64((1<<63-1)/time.Minute) {
+		return opts, errors.New("toolchainRefreshMinutes must be a nonnegative duration in minutes")
+	}
+	labels := make([]string, 0, len(cfg.Labels))
+	for _, label := range cfg.Labels {
+		label = strings.TrimSpace(label)
+		if strings.ContainsAny(label, ",\r\n\x00") {
+			return opts, errors.New("labels entries must be individual node labels")
+		}
+		if label != "" {
+			labels = append(labels, label)
+		}
+	}
 	endpoint, err := url.Parse(cfg.ServerURL)
 	if err != nil || (endpoint.Scheme != "ws" && endpoint.Scheme != "wss") ||
 		endpoint.Hostname() == "" || endpoint.User != nil || endpoint.Fragment != "" || endpoint.Query().Has("token") {
@@ -154,5 +183,7 @@ func (cfg settings) options() (runner.Options, error) {
 		Endpoint: endpoint, TLSConfig: tlsConfig, Token: token, Claude: executable, ClaudeConfigDir: configDir,
 		WorkspaceRoot: workspace, WorklogRoot: worklog, ProjectPaths: cfg.ProjectPaths,
 		ExecAllowlist: cfg.ExecAllowlist, MaxConcurrent: cfg.MaxConcurrent, Version: version,
+		Labels: labels, ToolchainPaths: cfg.ToolchainPaths,
+		ToolchainRefresh: time.Duration(cfg.ToolchainRefreshMinutes) * time.Minute,
 	}, nil
 }

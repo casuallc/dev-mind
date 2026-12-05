@@ -21,6 +21,14 @@ import (
 )
 
 func TestMain(m *testing.M) {
+	if len(os.Args) == 2 && os.Args[1] == "-version" && os.Getenv("FIXTURE_JAVA_VERSION_FILE") != "" {
+		version, err := os.ReadFile(os.Getenv("FIXTURE_JAVA_VERSION_FILE"))
+		if err != nil || os.Getenv("DEVMIND_RUNNER_TOKEN") != "" {
+			os.Exit(2)
+		}
+		fmt.Fprintf(os.Stderr, "openjdk version %q\n", string(version))
+		os.Exit(0)
+	}
 	if len(os.Args) > 1 && os.Args[1] == "exec-fixture" {
 		if len(os.Args) > 2 {
 			switch os.Args[2] {

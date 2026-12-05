@@ -17,6 +17,7 @@ Go runner 的目标是在现有 DevMind 服务端上逐步承接 Java runner 的
 | `internal/workspace` | 工作目录解析、作用域校验、Git worktree、收口、释放和重启对账 | 先统一问答沙箱，再接项目映射及托管工作区 |
 | `internal/transfer`、`internal/sessionio` | `transfer` 负责 DevMind HTTP 传输、认证和校验。`sessionio` 负责上下文、文件附件和会话产物的目录布局 | 随上下文和产物链路迁出 `runner` 中的实现 |
 | `internal/execjob`、`internal/terminal` | 执行任务、构建和测试包流程，以及终端会话和命令生命周期 | 共用工作区和进程管理，按协议分别收尾 |
+| `internal/toolchain` | 节点工具链探测、版本解析和执行期运行时选择 | 共用进程树控制，探测只使用节点授权的路径 |
 | `internal/nodeops`、`internal/tunnel`、`internal/update` | 节点文件和受管服务操作、出口数据通道、发布包安装与回滚 | 各自实现相应控制帧及本地边界 |
 | `cmd/package-runner`、`deploy` | 跨平台构建、发布归档、校验清单和服务安装 | 保留发布与部署入口 |
 
@@ -47,6 +48,7 @@ Go runner 的目标是在现有 DevMind 服务端上逐步承接 Java runner 的
 - 保留控制连接关闭码语义。1008 走认证失败退避，4000 走重复实例退避。应用心跳、控制帧和任务输出由单写路径有序发送。
 - 无法处理的请求按已知契约返回明确失败。对涉及仓库、代理、权限或强制产物的字段，完整执行对应特性或显式失败。
 - 程序型用例包由 `exec.bundle.kind=test-program` 和资产 ID 标识，服务端门控为 v24。程序执行前校验下载哈希、清单、目标平台和运行时。程序执行后通过 `exec_log` 上报带哈希的结果和附件分片，再发送 `exec_exit`。执行异常和超时沿用 exec 终态，解包工作区在终态上报前清理。回传批次在执行 goroutine 上等待控制通道队列，控制读循环继续处理入站消息。Go 的 WebSocket 集成测试覆盖失败终态和超过队列长度的附件批次。
+- 节点标签随 hello 上报。工具链在后台启动探测并按配置周期刷新，hello 带最新非空快照，heartbeat 只带发生变化的非空快照，遵循服务端现有的可选字段语义。协议集成测试覆盖首次上报、刷新和重连。
 
 ## 资源与权限边界
 

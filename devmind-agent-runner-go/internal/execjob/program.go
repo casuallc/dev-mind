@@ -208,6 +208,13 @@ func PrepareProgramInput(root *os.Root, values map[string]string) ([]string, err
 	}
 	env := make(map[string]string, len(values)+len(overrides))
 	for k, v := range values {
+		switch strings.ToUpper(k) {
+		case "PATH", "JAVA_HOME":
+			k = strings.ToUpper(k)
+			if prior, ok := env[k]; ok && prior != v {
+				return nil, errors.New("[toolchain] conflicting test program runtime environment variables")
+			}
+		}
 		if _, reserved := overrides[strings.ToUpper(k)]; !reserved && !strings.EqualFold(k, programInputEnv) {
 			env[k] = v
 		}

@@ -27,6 +27,11 @@ func TestExecStreamsExitAndReusesDetachedWorkspace(t *testing.T) {
 	}
 	program := filepath.Base(executable)
 	t.Setenv("PATH", filepath.Dir(executable)+string(os.PathListSeparator)+os.Getenv("PATH"))
+	javaVersion := filepath.Join(t.TempDir(), "java-version")
+	if err := os.WriteFile(javaVersion, []byte("21.0.7"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("FIXTURE_JAVA_VERSION_FILE", javaVersion)
 	origin := t.TempDir()
 	for _, args := range [][]string{
 		{"init", "--initial-branch=main"},
@@ -47,12 +52,15 @@ func TestExecStreamsExitAndReusesDetachedWorkspace(t *testing.T) {
 		"bundle.json": `{"entry":"entry.py"}`, "entry.py": "# entry", "payload.json": "{}",
 		"../outside.py": "# unwanted",
 	})
-	const manifest = `{"contractVersion":"1","name":"fixture","version":"1.0","runtime":"SHELL","entrypoint":"bin/run.sh"}`
+	const manifest = `{"contractVersion":"1","name":"fixture","version":"1.0","runtime":"JAVA","runtimeVersion":">=21","entrypoint":"bin/run.sh"}`
 	programBundle := zipFixture(t, map[string]string{
 		".devmind-program.json": manifest, "bin/run.sh": "# fixture", "lib/fixture.txt": "companion",
 	})
 	programTraversal := zipFixture(t, map[string]string{
 		".devmind-program.json": manifest, "bin/run.sh": "# fixture", "bin/../outside.sh": "# unwanted",
+	})
+	programRequiresNewerJava := zipFixture(t, map[string]string{
+		".devmind-program.json": strings.Replace(manifest, ">=21", ">21.0.7", 1), "bin/run.sh": "# fixture",
 	})
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		if strings.HasPrefix(req.URL.Path, "/api/agent/test-program/") {
@@ -72,6 +80,9 @@ func TestExecStreamsExitAndReusesDetachedWorkspace(t *testing.T) {
 				_, _ = w.Write(programTraversal)
 			case "/api/agent/test-program/assets/4/bundle":
 				_, _ = w.Write(programBundle)
+			case "/api/agent/test-program/assets/5/bundle":
+				w.Header().Set("X-Content-Sha256", fmt.Sprintf("%x", sha256.Sum256(programRequiresNewerJava)))
+				_, _ = w.Write(programRequiresNewerJava)
 			default:
 				http.NotFound(w, req)
 			}
@@ -107,7 +118,8 @@ func TestExecStreamsExitAndReusesDetachedWorkspace(t *testing.T) {
 	root := t.TempDir()
 	go func() {
 		done <- Run(ctx, Options{Endpoint: endpoint, Token: "fixture-token", Claude: executable,
-			WorkspaceRoot: root, MaxConcurrent: 1, ExecAllowlist: []string{"git", program}})
+			WorkspaceRoot: root, MaxConcurrent: 1, ExecAllowlist: []string{"git", program},
+			ToolchainPaths: map[string]string{"java": executable}})
 	}()
 	defer func() {
 		cancel()
@@ -202,6 +214,7 @@ func TestExecStreamsExitAndReusesDetachedWorkspace(t *testing.T) {
 			{"2", encoded, "checksum mismatch"},
 			{"3", encoded, "ZIP entry"},
 			{"4", encoded, "SHA-256 digest"},
+			{"5", encoded, "[toolchain] detected java 21.0.7 does not satisfy"},
 			{"1", "!!!", "invalid test program input"},
 		} {
 			logs, exit := run(command(scenario.id, scenario.input))

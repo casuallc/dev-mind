@@ -8,9 +8,11 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"time"
 
 	"devmind-agent-runner-go/internal/control"
 	"devmind-agent-runner-go/internal/protocol"
+	"devmind-agent-runner-go/internal/toolchain"
 	"devmind-agent-runner-go/internal/transfer"
 	"devmind-agent-runner-go/internal/workspace"
 )
@@ -20,17 +22,20 @@ const unsupported = "This Go runner does not support this operation"
 type frame = protocol.Frame
 
 type Options struct {
-	Endpoint        *url.URL
-	TLSConfig       *tls.Config
-	Token           string
-	Claude          string
-	ClaudeConfigDir string
-	MaxConcurrent   int
-	WorkspaceRoot   string
-	WorklogRoot     string
-	ProjectPaths    map[string]string
-	ExecAllowlist   []string
-	Version         string
+	Endpoint         *url.URL
+	TLSConfig        *tls.Config
+	Token            string
+	Claude           string
+	ClaudeConfigDir  string
+	MaxConcurrent    int
+	WorkspaceRoot    string
+	WorklogRoot      string
+	ProjectPaths     map[string]string
+	ExecAllowlist    []string
+	Labels           []string
+	ToolchainPaths   map[string]string
+	ToolchainRefresh time.Duration
+	Version          string
 }
 
 type config struct {
@@ -51,8 +56,11 @@ func Run(ctx context.Context, opts Options) error {
 	r := runner{
 		config:     config{opts.Endpoint, opts.Token, opts.Claude, opts.ClaudeConfigDir, opts.MaxConcurrent},
 		workspaces: workspaces, version: opts.Version, tlsConfig: opts.TLSConfig, sessions: make(map[string]*session),
-		worklogRoot:   opts.WorklogRoot,
-		execAllowlist: opts.ExecAllowlist,
+		worklogRoot:       opts.WorklogRoot,
+		execAllowlist:     opts.ExecAllowlist,
+		labels:            opts.Labels,
+		toolchainDetector: toolchain.Detector{Paths: opts.ToolchainPaths},
+		toolchainRefresh:  opts.ToolchainRefresh,
 	}
 	r.run(ctx)
 	return nil
@@ -60,31 +68,39 @@ func Run(ctx context.Context, opts Options) error {
 
 type runner struct {
 	config
-	workspaces    *workspace.Manager
-	worklogRoot   string
-	version       string
-	tlsConfig     *tls.Config
-	transfers     *transfer.Client
-	mu            sync.Mutex
-	link          *control.Link
-	sessions      map[string]*session
-	recentViews   map[string]*workspace.View
-	recentIDs     []string
-	children      sync.WaitGroup
-	pendingBytes  int
-	workspaceJobs int
-	execAllowlist []string
-	executions    map[string]struct{}
+	workspaces        *workspace.Manager
+	worklogRoot       string
+	version           string
+	tlsConfig         *tls.Config
+	transfers         *transfer.Client
+	mu                sync.Mutex
+	link              *control.Link
+	sessions          map[string]*session
+	recentViews       map[string]*workspace.View
+	recentIDs         []string
+	children          sync.WaitGroup
+	pendingBytes      int
+	workspaceJobs     int
+	execAllowlist     []string
+	executions        map[string]struct{}
+	labels            []string
+	toolchainDetector toolchain.Detector
+	toolchainRefresh  time.Duration
+	toolchainSnapshot map[string]string
+	toolchainDirty    bool
 }
 
 func (r *runner) run(ctx context.Context) {
 	r.transfers = transfer.New(r.endpoint, r.token, r.tlsConfig)
 	defer r.transfers.CloseIdleConnections()
 	defer r.children.Wait()
+	r.children.Add(1)
+	go r.refreshToolchain(ctx)
 	control.Run(ctx, control.Options{Endpoint: r.endpoint, TLSConfig: r.tlsConfig, Token: r.token}, control.Callbacks{
 		Connected:    r.connected,
 		Command:      func(link *control.Link, command protocol.Command) { r.dispatch(ctx, link, command) },
 		Disconnected: r.disconnected,
+		Heartbeat:    r.heartbeat,
 	})
 }
 
@@ -96,8 +112,13 @@ func (r *runner) connected(link *control.Link) {
 		active = append(active, id)
 		r.sessions[id].requestStatus()
 	}
-	link.Send(frame{"type": "hello", "os": runtime.GOOS + " / " + runtime.GOARCH,
-		"capabilities": "claude", "version": r.version, "protocolVersion": protocol.Version, "activeSessions": active})
+	hello := frame{"type": "hello", "os": runtime.GOOS + " / " + runtime.GOARCH,
+		"capabilities": "claude", "version": r.version, "protocolVersion": protocol.Version, "activeSessions": active}
+	if len(r.labels) != 0 {
+		hello["labels"] = r.labels
+	}
+	r.appendToolchain(hello)
+	link.Send(hello)
 	r.link = link
 }
 

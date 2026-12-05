@@ -24,6 +24,7 @@ type Callbacks struct {
 	Connected    func(*Link)
 	Command      func(*Link, protocol.Command)
 	Disconnected func()
+	Heartbeat    func() protocol.Frame
 }
 
 type Link struct {
@@ -101,7 +102,7 @@ func connect(ctx context.Context, opts Options, callbacks Callbacks) (time.Durat
 	go func() {
 		defer close(finished)
 		defer conn.Close()
-		l.writeLoop()
+		l.writeLoop(callbacks.Heartbeat)
 	}()
 	defer func() {
 		callbacks.Disconnected()
@@ -128,7 +129,7 @@ func connect(ctx context.Context, opts Options, callbacks Callbacks) (time.Durat
 	}
 }
 
-func (l *Link) writeLoop() {
+func (l *Link) writeLoop(heartbeat func() protocol.Frame) {
 	ticker := time.NewTicker(15 * time.Second)
 	defer ticker.Stop()
 	for {
@@ -142,6 +143,9 @@ func (l *Link) writeLoop() {
 				return
 			}
 			next = protocol.Frame{"type": "heartbeat"}
+			if heartbeat != nil {
+				next = heartbeat()
+			}
 		}
 		_ = l.conn.SetWriteDeadline(time.Now().Add(writeTimeout))
 		if l.conn.WriteJSON(next) != nil {

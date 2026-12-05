@@ -196,7 +196,7 @@ func (r *runner) executeProgram(ctx context.Context, req *protocol.Exec, steps [
 	if err != nil {
 		return -1, err
 	}
-	if err := execjob.CheckProgramRuntime(preparation, manifest, req.Env); err != nil {
+	if err := execjob.CheckProgramRuntime(preparation, manifest, req.Env, r.toolchainDetector); err != nil {
 		return -1, err
 	}
 	emit("stdout", "[runner] test program bundle is ready")
