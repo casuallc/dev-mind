@@ -1,0 +1,164 @@
+package execjob
+
+import (
+	"context"
+	"errors"
+	"os/exec"
+	"regexp"
+	"strings"
+	"time"
+	"unicode"
+
+	"devmind-agent-runner-go/internal/process"
+)
+
+var envName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+
+type Step struct {
+	program string
+	args    []string
+}
+
+// Prepare validates the entire command before workspace or process side effects.
+// This entry point accepts literal command lines, with quotes for arguments.
+func Prepare(script string, allow []string) ([]Step, error) {
+	if len(allow) == 0 {
+		return nil, errors.New("execAllowlist is empty")
+	}
+	if len(script) > 64<<10 {
+		return nil, errors.New("exec command is too large")
+	}
+	allowed := make(map[string]struct{}, len(allow))
+	for _, name := range allow {
+		allowed[name] = struct{}{}
+	}
+	var steps []Step
+	for _, line := range strings.Split(script, "\n") {
+		tokens, err := literalArgs(strings.TrimSpace(line))
+		if err != nil {
+			return nil, err
+		}
+		if len(tokens) == 0 {
+			continue
+		}
+		name := tokens[0]
+		if _, ok := allowed[name]; !ok || strings.ContainsAny(name, "/\\:") || name == "" {
+			return nil, errors.New("exec program is not in the node allowlist")
+		}
+		program, err := exec.LookPath(name)
+		if err != nil || strings.HasSuffix(strings.ToLower(program), ".cmd") ||
+			strings.HasSuffix(strings.ToLower(program), ".bat") {
+			return nil, errors.New("approved exec program is unavailable as a native executable")
+		}
+		steps = append(steps, Step{program: program, args: tokens[1:]})
+	}
+	if len(steps) == 0 {
+		return nil, errors.New("exec command is empty")
+	}
+	return steps, nil
+}
+
+func literalArgs(line string) ([]string, error) {
+	var args []string
+	var token strings.Builder
+	var quote rune
+	started := false
+	for _, ch := range line {
+		if ch == 0 {
+			return nil, errors.New("invalid exec argument")
+		}
+		if quote != 0 {
+			if ch == quote {
+				quote = 0
+			} else {
+				token.WriteRune(ch)
+			}
+			continue
+		}
+		switch {
+		case ch == '#' && !started:
+			return args, nil
+		case unicode.IsSpace(ch):
+			if started {
+				args = append(args, token.String())
+				token.Reset()
+				started = false
+			}
+		case ch == '\'' || ch == '"':
+			started, quote = true, ch
+		case strings.ContainsRune(";&|<>$*?`()", ch):
+			return nil, errors.New("shell syntax is unsupported in a literal exec command")
+		default:
+			started = true
+			token.WriteRune(ch)
+		}
+	}
+	if quote != 0 {
+		return nil, errors.New("unterminated exec argument quote")
+	}
+	if started {
+		args = append(args, token.String())
+	}
+	return args, nil
+}
+
+func Environment(values map[string]string) ([]string, error) {
+	result := make([]string, 0, len(values))
+	for key, value := range values {
+		if !envName.MatchString(key) || strings.ContainsRune(value, 0) ||
+			strings.EqualFold(key, "DEVMIND_RUNNER_TOKEN") {
+			return nil, errors.New("invalid exec environment")
+		}
+		result = append(result, key+"="+value)
+	}
+	return result, nil
+}
+
+func Run(ctx context.Context, dir string, steps []Step, env []string, emit func(string, string)) (int, error) {
+	code := 0
+	for _, step := range steps {
+		if ctx.Err() != nil {
+			return -1, ctx.Err()
+		}
+		var err error
+		code, err = runStep(ctx, dir, step, env, emit)
+		if err != nil {
+			return code, err
+		}
+	}
+	return code, nil
+}
+
+func runStep(ctx context.Context, dir string, step Step, env []string, emit func(string, string)) (int, error) {
+	cmd := exec.CommandContext(ctx, step.program, step.args...)
+	cmd.Dir = dir
+	cmd.Env = append(cmd.Environ(), env...)
+	cmd.WaitDelay = 2 * time.Second
+	attach, release, err := process.Prepare(cmd)
+	if err != nil {
+		return -1, errors.New("could not prepare exec process containment")
+	}
+	defer release()
+	stdout := process.NewLineWriter(func(line string) { emit("stdout", strings.TrimSuffix(line, "\r")) })
+	stderr := process.NewLineWriter(func(line string) { emit("stderr", strings.TrimSuffix(line, "\r")) })
+	cmd.Stdout, cmd.Stderr = stdout, stderr
+	if err := cmd.Start(); err != nil {
+		return -1, errors.New("could not start exec program")
+	}
+	if err := attach(); err != nil {
+		_ = cmd.Cancel()
+		_ = cmd.Wait()
+		return -1, errors.New("could not contain exec process")
+	}
+	err = cmd.Wait()
+	stdout.Flush()
+	stderr.Flush()
+	if ctx.Err() != nil {
+		return -1, ctx.Err()
+	}
+	var exit *exec.ExitError
+	if err != nil && !errors.As(err, &exit) {
+		return -1, errors.New("exec process output did not drain")
+	}
+	return cmd.ProcessState.ExitCode(), nil
+}

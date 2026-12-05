@@ -95,6 +95,27 @@ type WorkspaceQuery struct {
 	Path   string `json:"path"`
 }
 
+type Exec struct {
+	ProjectID   string            `json:"projectId"`
+	WorkspaceID string            `json:"workspaceId"`
+	Command     string            `json:"command"`
+	WorkingDir  string            `json:"workingDir"`
+	TimeoutSec  *int64            `json:"timeoutSec"`
+	Env         map[string]string `json:"env"`
+	Repo        *BuildRepository  `json:"repo"`
+	Bundle      json.RawMessage   `json:"bundle"`
+	Proxy       struct {
+		URL string `json:"url"`
+	} `json:"proxy"`
+}
+
+type BuildRepository struct {
+	RemoteURL string `json:"remoteUrl"`
+	Branch    string `json:"branch"`
+	Commit    string `json:"commit"`
+	Token     string `json:"token"`
+}
+
 func DecodeCommand(data []byte) (Command, error) {
 	var command Command
 	if err := json.Unmarshal(data, &command); err != nil {
@@ -111,6 +132,8 @@ func DecodeCommand(data []byte) (Command, error) {
 		command.Payload = new(WorkspaceMutation)
 	case "workspace_query":
 		command.Payload = new(WorkspaceQuery)
+	case "exec":
+		command.Payload = new(Exec)
 	}
 	command.Size = len(data)
 	if command.Payload != nil {

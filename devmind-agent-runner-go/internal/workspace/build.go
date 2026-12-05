@@ -1,0 +1,103 @@
+package workspace
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"regexp"
+)
+
+var buildCommit = regexp.MustCompile(`^(?:[[:xdigit:]]{7,40}|[[:xdigit:]]{64})$`)
+
+// OpenBuild prepares the detached workspace shared by the steps of one build.
+func (m *Manager) OpenBuild(ctx context.Context, project, id, branch, commit string, repo Repository) (*Directory, error) {
+	if !validComponent(project) || !validComponent(id) {
+		return nil, errors.New("invalid build project or workspace identifier")
+	}
+	if err := repo.validateRemote(); err != nil {
+		return nil, err
+	}
+	if commit != "" && !buildCommit.MatchString(commit) {
+		return nil, errors.New("invalid build commit")
+	}
+	if err := m.makeDirectories(filepath.Join(project, "builds")); err != nil {
+		return nil, errors.New("could not create the build workspace parent")
+	}
+	projectRoot, err := m.root.OpenRoot(project)
+	if err != nil {
+		return nil, errors.New("could not open the build project")
+	}
+	defer projectRoot.Close()
+	relative := filepath.Join("builds", id)
+	dir := filepath.Join(projectRoot.Name(), relative)
+	lease := pathKey(dir)
+	if !m.acquire(lease) {
+		return nil, errors.New("build workspace is already in use")
+	}
+	root, err := m.prepareBuild(ctx, projectRoot, relative, branch, commit, repo)
+	if err != nil {
+		m.active.Delete(lease)
+		return nil, err
+	}
+	return &Directory{Root: root, cleanup: func() error {
+		m.active.Delete(lease)
+		return nil
+	}}, nil
+}
+
+func (m *Manager) prepareBuild(ctx context.Context, project *os.Root, relative, branch, commit string, repo Repository) (*os.Root, error) {
+	cache := filepath.Join(project.Name(), "main")
+	dir := filepath.Join(project.Name(), relative)
+	unlock, err := m.lockCache(ctx, cache)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
+	if info, err := project.Lstat(relative); err == nil {
+		if !info.IsDir() || repo.verifyCache(ctx, project, "main") != nil || !belongsToCache(ctx, cache, dir) {
+			return nil, errors.New("build directory belongs to another repository")
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return nil, errors.New("could not inspect the build workspace")
+	} else {
+		if branch != "" {
+			if _, err := git(ctx, project.Name(), "check-ref-format", "refs/heads/"+branch); err != nil {
+				return nil, errors.New("invalid build branch")
+			}
+		}
+		if err := repo.ensureCache(ctx, project, "main"); err != nil {
+			return nil, err
+		}
+		revision := "HEAD"
+		if commit != "" {
+			revision = commit
+		} else if branch != "" {
+			revision = "refs/remotes/origin/" + branch
+		}
+		tip, err := git(ctx, cache, "rev-parse", "--verify", revision+"^{commit}")
+		if err != nil {
+			return nil, errors.New("could not resolve build revision")
+		}
+		if _, err := git(ctx, cache, "worktree", "add", "--detach", "--", dir, tip); err != nil {
+			return nil, err
+		}
+	}
+	return project.OpenRoot(relative)
+}
+
+// OpenExec uses a configured project directory or the node's shared work
+// directory for execution chains without a repository.
+func (m *Manager) OpenExec(project string) (*Directory, error) {
+	if _, mapped := m.projects[project]; mapped {
+		return m.OpenProject(project, "")
+	}
+	if err := makeDirectory(m.root, "work"); err != nil {
+		return nil, errors.New("could not create the runner execution directory")
+	}
+	dir, err := m.root.OpenRoot("work")
+	if err != nil {
+		return nil, errors.New("could not open the runner execution directory")
+	}
+	return &Directory{Root: dir}, nil
+}

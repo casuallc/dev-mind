@@ -90,8 +90,8 @@ func (r *runner) runClaude(service, ctx context.Context, s *session, id string, 
 		return fail("Could not open Claude stdin")
 	}
 	defer stdin.Close()
-	stdout := claude.NewLineWriter(func(line string) { r.cliLine(id, "stdout", line) })
-	stderr := claude.NewLineWriter(func(line string) { r.cliLine(id, "stderr", line) })
+	stdout := process.NewLineWriter(func(line string) { r.cliLine(id, "stdout", line) })
+	stderr := process.NewLineWriter(func(line string) { r.cliLine(id, "stderr", line) })
 	cmd.Stdout, cmd.Stderr = stdout, stderr
 	if err := cmd.Start(); err != nil {
 		return fail("Could not start Claude CLI")

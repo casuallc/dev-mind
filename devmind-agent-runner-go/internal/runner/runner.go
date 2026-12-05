@@ -29,6 +29,7 @@ type Options struct {
 	WorkspaceRoot   string
 	WorklogRoot     string
 	ProjectPaths    map[string]string
+	ExecAllowlist   []string
 	Version         string
 }
 
@@ -50,7 +51,8 @@ func Run(ctx context.Context, opts Options) error {
 	r := runner{
 		config:     config{opts.Endpoint, opts.Token, opts.Claude, opts.ClaudeConfigDir, opts.MaxConcurrent},
 		workspaces: workspaces, version: opts.Version, tlsConfig: opts.TLSConfig, sessions: make(map[string]*session),
-		worklogRoot: opts.WorklogRoot,
+		worklogRoot:   opts.WorklogRoot,
+		execAllowlist: opts.ExecAllowlist,
 	}
 	r.run(ctx)
 	return nil
@@ -71,6 +73,8 @@ type runner struct {
 	children      sync.WaitGroup
 	pendingBytes  int
 	workspaceJobs int
+	execAllowlist []string
+	executions    map[string]struct{}
 }
 
 func (r *runner) run(ctx context.Context) {
@@ -162,7 +166,7 @@ func (r *runner) dispatch(ctx context.Context, l *control.Link, command protocol
 	case "upgrade":
 		l.Send(frame{"type": "upgrade_ack", "ok": false, "reason": "Install the Go binary manually"})
 	case "exec":
-		l.Send(frame{"type": "exec_exit", "execId": command.ExecID, "code": -1, "error": unsupported})
+		r.startExec(ctx, l, command)
 	case "collect_output":
 		r.startOutputCollect(ctx, l, s, command.SessionID)
 	case "worklog_push":

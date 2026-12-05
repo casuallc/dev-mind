@@ -21,6 +21,28 @@ import (
 )
 
 func TestMain(m *testing.M) {
+	if len(os.Args) > 1 && os.Args[1] == "exec-fixture" {
+		if len(os.Args) > 2 {
+			switch os.Args[2] {
+			case "wait":
+				time.Sleep(30 * time.Second)
+			case "write":
+				if err := os.WriteFile("fixture.txt", []byte(os.Args[3]), 0600); err != nil {
+					os.Exit(1)
+				}
+			case "read":
+				if data, err := os.ReadFile("fixture.txt"); err == nil {
+					fmt.Println(string(data))
+				} else {
+					os.Exit(1)
+				}
+			}
+			os.Exit(0)
+		}
+		fmt.Println(os.Getenv("FIXTURE_OUTPUT"))
+		fmt.Fprintln(os.Stderr, "fixture stderr")
+		os.Exit(7)
+	}
 	if len(os.Args) > 1 && os.Args[1] == "-p" {
 		// The test executable doubles as a deterministic stream-json CLI.
 		fmt.Println(`{"type":"system","subtype":"init","session_id":"12345678-0000-0000-0000-000000000000"}`)

@@ -3,6 +3,7 @@
   "workspaceRoot": "workspaces",
   "worklogRoot": "",
   "projectPaths": {},
+  "execAllowlist": [],
   "claudePath": "claude",
   "claudeConfigDir": "claude-config",
   "tokenFile": "runner.token",

@@ -239,9 +239,15 @@ func (m *Manager) rollbackWorktree(ctx context.Context, tree repositoryWorktree)
 }
 
 func (r Repository) validate() error {
-	if r.RemoteURL == "" || strings.HasPrefix(r.RemoteURL, "-") || strings.ContainsAny(r.RemoteURL, "\r\n\x00") ||
-		!sessionBranch(r.Branch) || strings.ContainsAny(r.Branch, "\r\n\x00") {
-		return errors.New("invalid Git repository or branch")
+	if !sessionBranch(r.Branch) || strings.ContainsAny(r.Branch, "\r\n\x00") {
+		return errors.New("invalid session branch")
+	}
+	return r.validateRemote()
+}
+
+func (r Repository) validateRemote() error {
+	if r.RemoteURL == "" || strings.HasPrefix(r.RemoteURL, "-") || strings.ContainsAny(r.RemoteURL, "\r\n\x00") {
+		return errors.New("invalid Git repository")
 	}
 	if filepath.IsAbs(r.RemoteURL) {
 		if r.Token == "" {
@@ -356,11 +362,18 @@ func (r Repository) ensureWorktree(ctx context.Context, shared *os.Root, cache, 
 }
 
 func isWorktree(ctx context.Context, cache, code, branch string) bool {
+	if !belongsToCache(ctx, cache, code) {
+		return false
+	}
+	head, err := git(ctx, code, "symbolic-ref", "--quiet", "HEAD")
+	return err == nil && head == "refs/heads/"+branch
+}
+
+func belongsToCache(ctx context.Context, cache, code string) bool {
 	top, topErr := git(ctx, code, "rev-parse", "--show-toplevel")
 	common, commonErr := git(ctx, code, "rev-parse", "--path-format=absolute", "--git-common-dir")
-	head, headErr := git(ctx, code, "symbolic-ref", "--quiet", "HEAD")
 	return topErr == nil && pathKey(top) == pathKey(code) && commonErr == nil &&
-		pathKey(common) == pathKey(filepath.Join(cache, ".git")) && headErr == nil && head == "refs/heads/"+branch
+		pathKey(common) == pathKey(filepath.Join(cache, ".git"))
 }
 
 func hasRef(ctx context.Context, dir, ref string) bool {

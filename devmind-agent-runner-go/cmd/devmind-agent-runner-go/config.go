@@ -24,6 +24,7 @@ type settings struct {
 	WorkspaceRoot   string            `json:"workspaceRoot"`
 	WorklogRoot     string            `json:"worklogRoot"`
 	ProjectPaths    map[string]string `json:"projectPaths"`
+	ExecAllowlist   []string          `json:"execAllowlist"`
 	ClaudePath      string            `json:"claudePath"`
 	ClaudeConfigDir string            `json:"claudeConfigDir"`
 	TokenFile       string            `json:"tokenFile"`
@@ -151,6 +152,7 @@ func (cfg settings) options() (runner.Options, error) {
 	}
 	return runner.Options{
 		Endpoint: endpoint, TLSConfig: tlsConfig, Token: token, Claude: executable, ClaudeConfigDir: configDir,
-		WorkspaceRoot: workspace, WorklogRoot: worklog, ProjectPaths: cfg.ProjectPaths, MaxConcurrent: cfg.MaxConcurrent, Version: version,
+		WorkspaceRoot: workspace, WorklogRoot: worklog, ProjectPaths: cfg.ProjectPaths,
+		ExecAllowlist: cfg.ExecAllowlist, MaxConcurrent: cfg.MaxConcurrent, Version: version,
 	}, nil
 }
