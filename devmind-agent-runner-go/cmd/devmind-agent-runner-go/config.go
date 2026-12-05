@@ -22,6 +22,7 @@ const tokenEnv = "DEVMIND_RUNNER_TOKEN"
 type settings struct {
 	ServerURL       string            `json:"serverUrl"`
 	WorkspaceRoot   string            `json:"workspaceRoot"`
+	WorklogRoot     string            `json:"worklogRoot"`
 	ProjectPaths    map[string]string `json:"projectPaths"`
 	ClaudePath      string            `json:"claudePath"`
 	ClaudeConfigDir string            `json:"claudeConfigDir"`
@@ -50,7 +51,7 @@ func readSettings(path string) (settings, error) {
 		return cfg, errors.New("expected one configuration object")
 	}
 	base := filepath.Dir(absolute)
-	for _, field := range []*string{&cfg.WorkspaceRoot, &cfg.ClaudeConfigDir, &cfg.TokenFile, &cfg.CAFile, &cfg.LogFile} {
+	for _, field := range []*string{&cfg.WorkspaceRoot, &cfg.WorklogRoot, &cfg.ClaudeConfigDir, &cfg.TokenFile, &cfg.CAFile, &cfg.LogFile} {
 		if *field != "" && !filepath.IsAbs(*field) {
 			*field = filepath.Join(base, *field)
 		}
@@ -134,6 +135,13 @@ func (cfg settings) options() (runner.Options, error) {
 		return opts, err
 	}
 	configDir := cfg.ClaudeConfigDir
+	worklog := cfg.WorklogRoot
+	if worklog != "" {
+		worklog, err = filepath.Abs(worklog)
+		if err != nil {
+			return opts, err
+		}
+	}
 	if configDir == "" {
 		configDir = filepath.Join(workspace, "claude-config")
 	}
@@ -143,6 +151,6 @@ func (cfg settings) options() (runner.Options, error) {
 	}
 	return runner.Options{
 		Endpoint: endpoint, TLSConfig: tlsConfig, Token: token, Claude: executable, ClaudeConfigDir: configDir,
-		WorkspaceRoot: workspace, ProjectPaths: cfg.ProjectPaths, MaxConcurrent: cfg.MaxConcurrent, Version: version,
+		WorkspaceRoot: workspace, WorklogRoot: worklog, ProjectPaths: cfg.ProjectPaths, MaxConcurrent: cfg.MaxConcurrent, Version: version,
 	}, nil
 }

@@ -18,10 +18,12 @@ func ValidSessionID(id string) bool {
 }
 
 type Manager struct {
-	root     *os.Root
-	projects map[string]string
-	active   sync.Map
-	caches   sync.Map
+	root      *os.Root
+	projects  map[string]string
+	active    sync.Map
+	caches    sync.Map
+	worklogMu sync.Mutex
+	worklog   *os.Root
 }
 
 func Open(path string, projects map[string]string) (*Manager, error) {
@@ -36,7 +38,13 @@ func Open(path string, projects map[string]string) (*Manager, error) {
 }
 
 func (m *Manager) Close() error {
-	return m.root.Close()
+	m.worklogMu.Lock()
+	defer m.worklogMu.Unlock()
+	var worklogErr error
+	if m.worklog != nil {
+		worklogErr = m.worklog.Close()
+	}
+	return errors.Join(m.root.Close(), worklogErr)
 }
 
 func (m *Manager) OpenChat(id string) (*Directory, error) {
@@ -104,5 +112,9 @@ type Directory struct {
 }
 
 func (d *Directory) Close() error {
-	return errors.Join(d.Root.Close(), d.cleanup())
+	err := d.Root.Close()
+	if d.cleanup != nil {
+		err = errors.Join(err, d.cleanup())
+	}
+	return err
 }

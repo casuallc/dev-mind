@@ -29,6 +29,7 @@ func run() error {
 	service := flag.String("service", "", "Windows service name, supplied by the installer")
 	flag.StringVar(&cli.ServerURL, "server-url", "", "DevMind WebSocket URL")
 	flag.StringVar(&cli.WorkspaceRoot, "workspace-root", "", "dedicated workspace directory")
+	flag.StringVar(&cli.WorklogRoot, "worklog-root", "", "worklog draft root (defaults to ~/worklog)")
 	flag.StringVar(&cli.ClaudePath, "claude-path", "claude", "Claude CLI executable")
 	flag.StringVar(&cli.ClaudeConfigDir, "claude-config-dir", "", "Claude CLI configuration directory")
 	flag.StringVar(&cli.TokenFile, "token-file", "", "file containing the node token")
@@ -59,6 +60,8 @@ func run() error {
 				cfg.ServerURL = cli.ServerURL
 			case "workspace-root":
 				cfg.WorkspaceRoot = cli.WorkspaceRoot
+			case "worklog-root":
+				cfg.WorklogRoot = cli.WorklogRoot
 			case "claude-path":
 				cfg.ClaudePath = cli.ClaudePath
 			case "claude-config-dir":

@@ -22,7 +22,7 @@ var errWorkspaceUnavailable = errors.New("session workspace is unavailable")
 // View remembers the directory's identity so a query for a finished session
 // cannot accidentally read a different worktree later created at that path.
 type View struct {
-	manager  *Manager
+	base     *os.Root
 	relative string
 	identity os.FileInfo
 }
@@ -32,7 +32,19 @@ func (v *View) MatchesRepository(project, owner, key string) bool {
 }
 
 func (m *Manager) Observe(root *os.Root) (*View, error) {
-	rel, err := filepath.Rel(m.root.Name(), root.Name())
+	if view, err := observeBelow(m.root, root); err == nil {
+		return view, nil
+	}
+	m.worklogMu.Lock()
+	defer m.worklogMu.Unlock()
+	if m.worklog == nil {
+		return nil, errWorkspaceUnavailable
+	}
+	return observeBelow(m.worklog, root)
+}
+
+func observeBelow(base, root *os.Root) (*View, error) {
+	rel, err := filepath.Rel(base.Name(), root.Name())
 	if err != nil || !filepath.IsLocal(rel) || rel == "." {
 		return nil, errWorkspaceUnavailable
 	}
@@ -40,11 +52,11 @@ func (m *Manager) Observe(root *os.Root) (*View, error) {
 	if err != nil {
 		return nil, errWorkspaceUnavailable
 	}
-	return &View{manager: m, relative: rel, identity: identity}, nil
+	return &View{base: base, relative: rel, identity: identity}, nil
 }
 
 func (v *View) open() (*os.Root, error) {
-	root, err := v.manager.root.OpenRoot(v.relative)
+	root, err := v.base.OpenRoot(v.relative)
 	if err != nil {
 		return nil, errWorkspaceUnavailable
 	}
@@ -108,6 +120,9 @@ func openViewDir(root *os.Root, name string) (*os.Root, error) {
 		info, err := current.Lstat(part)
 		if err != nil || !info.IsDir() || isGitMetadata(current, info) {
 			current.Close()
+			if errors.Is(err, os.ErrNotExist) {
+				return nil, os.ErrNotExist
+			}
 			return nil, errors.New("workspace directory is unavailable")
 		}
 		next, err := current.OpenRoot(part)
@@ -123,6 +138,15 @@ func openViewDir(root *os.Root, name string) (*os.Root, error) {
 		current = next
 	}
 	return current, nil
+}
+
+// OpenChildDirectory opens a relative directory under root without following links.
+func OpenChildDirectory(root *os.Root, name string) (*os.Root, error) {
+	rel, err := viewPath(name, true)
+	if err != nil {
+		return nil, err
+	}
+	return openViewDir(root, rel)
 }
 
 func isGitMetadata(root *os.Root, info os.FileInfo) bool {
@@ -214,23 +238,11 @@ func viewFile(root *os.Root, name string) (fileResult, error) {
 		return fileResult{}, err
 	}
 	defer dir.Close()
-	base := path.Base(rel)
-	info, err := dir.Lstat(base)
-	if err != nil || !info.Mode().IsRegular() || isGitMetadata(dir, info) {
-		return fileResult{}, errors.New("workspace path is not a regular file")
-	}
-	if info.Size() > fileLimit {
-		return fileResult{}, errors.New("file exceeds the 256 KiB preview limit")
-	}
-	file, err := dir.OpenFile(base, os.O_RDONLY|previewOpenFlags, 0)
+	file, err := OpenRegularFile(dir, path.Base(rel))
 	if err != nil {
-		return fileResult{}, errors.New("could not open workspace file")
+		return fileResult{}, err
 	}
 	defer file.Close()
-	opened, err := file.Stat()
-	if err != nil || !os.SameFile(info, opened) {
-		return fileResult{}, errors.New("workspace file changed during lookup")
-	}
 	data, err := io.ReadAll(io.LimitReader(file, fileLimit+1))
 	if err != nil {
 		return fileResult{}, errors.New("could not read workspace file")
@@ -242,4 +254,26 @@ func viewFile(root *os.Root, name string) (fileResult, error) {
 		return fileResult{}, errors.New("binary files cannot be previewed")
 	}
 	return fileResult{Content: string(data), Size: len(data)}, nil
+}
+
+// OpenRegularFile opens an immediate child without following symbolic links.
+func OpenRegularFile(dir *os.Root, name string) (*os.File, error) {
+	base, err := viewPath(name, false)
+	if err != nil || strings.Contains(base, "/") {
+		return nil, errors.New("invalid workspace file name")
+	}
+	info, err := dir.Lstat(base)
+	if err != nil || !info.Mode().IsRegular() || isGitMetadata(dir, info) {
+		return nil, errors.New("workspace path is not a regular file")
+	}
+	file, err := dir.OpenFile(base, os.O_RDONLY|previewOpenFlags, 0)
+	if err != nil {
+		return nil, errors.New("could not open workspace file")
+	}
+	opened, err := file.Stat()
+	if err != nil || !os.SameFile(info, opened) {
+		file.Close()
+		return nil, errors.New("workspace file changed during lookup")
+	}
+	return file, nil
 }

@@ -37,7 +37,6 @@ func New(endpoint *url.URL, token string, tlsConfig *tls.Config) *Client {
 		token:    token,
 		http: &http.Client{
 			Transport: transport,
-			Timeout:   60 * time.Second,
 			CheckRedirect: func(*http.Request, []*http.Request) error {
 				return http.ErrUseLastResponse
 			},
@@ -58,10 +57,9 @@ func (c *Client) DownloadVerified(ctx context.Context, path string, manifest Man
 	if manifest.TotalBytes > limit {
 		return nil, fmt.Errorf("bundle exceeds %d MiB", limit>>20)
 	}
-	endpoint := c.endpoint
-	endpoint.Path = path
-	endpoint.RawQuery = url.Values{"token": {c.token}}.Encode()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint.String(), nil)
+	ctx, cancel := context.WithTimeout(ctx, 60*time.Second)
+	defer cancel()
+	req, err := c.request(ctx, http.MethodGet, path, nil, nil)
 	if err != nil {
 		return nil, errors.New("invalid bundle request")
 	}
@@ -83,4 +81,17 @@ func (c *Client) DownloadVerified(ctx context.Context, path string, manifest Man
 		return nil, errors.New("bundle checksum mismatch")
 	}
 	return body, nil
+}
+
+func (c *Client) request(ctx context.Context, method, path string, query url.Values, body io.Reader) (*http.Request, error) {
+	endpoint := c.endpoint
+	endpoint.Path = path
+	params := url.Values{"token": {c.token}}
+	for key, values := range query {
+		if key != "token" {
+			params[key] = values
+		}
+	}
+	endpoint.RawQuery = params.Encode()
+	return http.NewRequestWithContext(ctx, method, endpoint.String(), body)
 }

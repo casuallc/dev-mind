@@ -29,6 +29,7 @@ type Command struct {
 type Launch struct {
 	ProjectID       string            `json:"projectId"`
 	WorkspaceOwner  string            `json:"workspaceOwner"`
+	WorklogOwner    string            `json:"worklogOwner"`
 	WorkspaceKey    string            `json:"workspaceKey"`
 	Kind            string            `json:"kind"`
 	TaskSpec        string            `json:"taskSpec"`

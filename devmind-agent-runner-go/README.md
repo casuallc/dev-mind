@@ -43,6 +43,8 @@ go run ./cmd/package-runner -version v0.1.0
 
 使用 `projectPaths` 将 DevMind 项目 ID 映射到节点上的已有目录，例如 `{"projectPaths":{"project-id":"./repositories/app"}}`。路径相对于配置文件解析，对应 Java 的 `project.<id>`。会话关闭后保留映射目录。无仓库且无映射的会话使用 `<workspaceRoot>/_session/<sessionId>` 沙箱。
 
+使用 `worklogRoot` 或 `-worklog-root` 指定工作日志草稿根目录，缺省为服务账号的 `~/worklog`。每个用户使用自己的持久目录，已有草稿和 Git 元数据会保留。
+
 使用私有 CA 或自签名证书的 `wss://` 节点可通过 `caFile` 或 `-ca-file` 配置经独立渠道核验过的 PEM 证书。该设置仅用于此 runner 的 DevMind 连接，仍校验主机名与证书有效期。
 
 ## 安装为服务
@@ -90,6 +92,7 @@ Go runner 直接接入 Windows Service Control Manager。安装后开机启动�
 - 单仓和多仓 worktree 的准备、复用及释放可通过 Go 模块验证。多仓独立缓存位于 `<project>/<owner>/<repo>/main`，代码位于 `worktrees/<key>/<repo>`，无工作区键的存量会话继续使用 `work/<repo>`。释放帧拒绝活动工作区，默认保留远端分支。平台的仓库会话继续由 Java runner 提供，Go 仍上报 v1。
 - 工作区视图处理目录树、文本预览、相对 HEAD 的文件差异和 Git 状态。运行中会话按工具事件和定期轮询推送状态，已结束的托管会话可在同一 runner 进程中继续查询，工作区释放后失效。查询帧的真实平台调用仍受 v11 门控。
 - `workspace_finalize` 校验工作区归属，在临时 worktree 合并并以普通 push 更新基线。冲突和推送失败保留原 worktree，多仓可重试失败项。带工作区键的会话收口后保留 worktree 并尝试快进旧分支，旧布局在成功后清理。平台收口仍受 v7 门控，带工作区键的请求需 v10。操作者署名和远端分支清理沿用 v12、v19 可选字段。
+- 已登记工作目录的会话支持退出前回传 `.devmind/output/`。文本走 JSON，二进制走附件接口，上传失败以事件报告并保留进程退出码。即时回传和工作日志会话可通过 Go 模块验证，平台入口分别受 v4、v5 门控。工作日志回传按会话启动时间过滤历史产物，保留 10 分钟宽限。
 - 节点代理、终端、构建、文件浏览和平台自升级由 Java runner 提供。
 
 ## 隔离回归

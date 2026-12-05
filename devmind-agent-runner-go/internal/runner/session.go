@@ -7,9 +7,11 @@ import (
 	"os"
 	"os/exec"
 	"strings"
+	"sync"
 	"time"
 
 	"devmind-agent-runner-go/internal/claude"
+	"devmind-agent-runner-go/internal/control"
 	"devmind-agent-runner-go/internal/process"
 	"devmind-agent-runner-go/internal/protocol"
 	"devmind-agent-runner-go/internal/sessionio"
@@ -23,12 +25,15 @@ type session struct {
 	view          *workspace.View
 	refreshStatus chan struct{}
 	mutatingTools map[string]struct{}
+	output        *sessionOutput
+	collectDone   chan struct{}
+	collectLink   *control.Link
 }
 
-func (r *runner) runSession(ctx context.Context, s *session, id string, f *protocol.Launch) {
+func (r *runner) runSession(service, ctx context.Context, s *session, id string, f *protocol.Launch) {
 	defer r.children.Done()
 	defer s.cancel()
-	code := r.runClaude(ctx, s, id, f)
+	code := r.runClaude(service, ctx, s, id, f)
 
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -44,7 +49,7 @@ func (r *runner) runSession(ctx context.Context, s *session, id string, f *proto
 	}
 }
 
-func (r *runner) runClaude(ctx context.Context, s *session, id string, f *protocol.Launch) int {
+func (r *runner) runClaude(service, ctx context.Context, s *session, id string, f *protocol.Launch) int {
 	fail := func(message string) int {
 		if ctx.Err() != nil {
 			return -1
@@ -77,6 +82,7 @@ func (r *runner) runClaude(ctx context.Context, s *session, id string, f *protoc
 	if err != nil {
 		return fail("Could not prepare Claude process containment")
 	}
+	release = sync.OnceFunc(release)
 	defer release()
 
 	stdin, err := cmd.StdinPipe()
@@ -98,7 +104,15 @@ func (r *runner) runClaude(ctx context.Context, s *session, id string, f *protoc
 
 	// Java only exposes workspaces whose directories were registered for
 	// this session, so local project mappings and legacy fallback stay private.
-	if f.Kind == "chat" || f.Repo != nil || len(f.Repos) > 0 {
+	var output *sessionOutput
+	if f.Kind == "chat" || f.Kind == "worklog" || f.Repo != nil || len(f.Repos) > 0 {
+		output = &sessionOutput{root: code}
+		if f.Kind == "worklog" {
+			output.cutoff = time.Now().Add(-10 * time.Minute)
+		}
+		r.mu.Lock()
+		s.output = output
+		r.mu.Unlock()
 		if view, err := r.workspaces.Observe(code); err == nil {
 			r.mu.Lock()
 			s.view = view
@@ -130,6 +144,10 @@ func (r *runner) runClaude(ctx context.Context, s *session, id string, f *protoc
 	<-inputDone
 	stdout.Flush()
 	stderr.Flush()
+	release()
+	if output != nil {
+		r.finishOutput(service, s, id, output)
+	}
 	exitCode := cmd.ProcessState.ExitCode()
 	if waitErr != nil && exitCode == 0 {
 		r.emit(event(id, "error", "Claude stream interrupted", "stderr", nil))
@@ -163,9 +181,12 @@ func (r *runner) openWorkspace(ctx context.Context, id string, f *protocol.Launc
 		}, nil
 	}
 	var dir *workspace.Directory
-	if f.Kind == "chat" {
+	switch f.Kind {
+	case "chat":
 		dir, err = r.workspaces.OpenChat(id)
-	} else {
+	case "worklog":
+		dir, err = r.workspaces.OpenWorklog(r.worklogRoot, f.WorklogOwner)
+	default:
 		dir, err = r.workspaces.OpenProject(f.ProjectID, id)
 	}
 	if err != nil {
