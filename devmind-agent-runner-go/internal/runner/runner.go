@@ -37,6 +37,9 @@ type Options struct {
 	ToolchainRefresh time.Duration
 	ServiceName      string
 	WindowsService   string
+	BuildRetention   time.Duration
+	GCInitialDelay   time.Duration
+	GCInterval       time.Duration
 	Version          string
 }
 
@@ -65,6 +68,9 @@ func Run(ctx context.Context, opts Options) error {
 		toolchainRefresh:  opts.ToolchainRefresh,
 		identity:          detectRuntimeIdentity(opts.ServiceName, opts.WindowsService),
 		workspaceBytes:    -1,
+		buildRetention:    opts.BuildRetention,
+		gcInitialDelay:    opts.GCInitialDelay,
+		gcInterval:        opts.GCInterval,
 	}
 	r.run(ctx)
 	return nil
@@ -94,6 +100,9 @@ type runner struct {
 	toolchainDirty    bool
 	identity          runtimeIdentity
 	workspaceBytes    int64
+	buildRetention    time.Duration
+	gcInitialDelay    time.Duration
+	gcInterval        time.Duration
 }
 
 func (r *runner) run(ctx context.Context) {
@@ -103,6 +112,10 @@ func (r *runner) run(ctx context.Context) {
 	r.children.Add(2)
 	go r.refreshToolchain(ctx)
 	go r.refreshWorkspaceUsage(ctx, workspaceUsageInterval)
+	if r.buildRetention > 0 && r.gcInterval > 0 {
+		r.children.Add(1)
+		go r.sweepBuildWorkspaces(ctx)
+	}
 	control.Run(ctx, control.Options{Endpoint: r.endpoint, TLSConfig: r.tlsConfig, Token: r.token}, control.Callbacks{
 		Connected:    r.connected,
 		Command:      func(link *control.Link, command protocol.Command) { r.dispatch(ctx, link, command) },

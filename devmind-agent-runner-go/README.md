@@ -53,6 +53,8 @@ hello 上报进程运行账号、托管方式、可识别的服务名和进程�
 
 Runner 启动后在后台统计 `workspaceRoot` 下普通文件的逻辑大小，每 10 分钟刷新，hello 和 heartbeat 使用最近成功的统计。符号链接目标和根目录外的映射项目、工作日志目录均排除。
 
+构建工作区默认保留 24 小时（`buildGcHours`），取最近一次构建步骤使用时间。首次巡检默认在启动 10 分钟后（`gcInitialDelayMinutes`），之后每 360 分钟巡检（`gcIntervalMinutes`）。`buildGcHours: 0` 关闭构建目录回收。回收范围限于独占 `workspaceRoot` 下由对应项目 Git 缓存登记的 detached 构建工作树。正在使用、人工锁定和归属未确认的目录保留。
+
 `toolchainPaths` 可为 `java`、`mvn`、`node`、`npm`、`docker`、`git` 或 `python` 指定可执行文件或 bin 目录，例如 `{"toolchainPaths":{"java":"./jdk/bin"}}`。启动探测优先使用配置路径，找不到版本时回退到节点 PATH。Go 默认每 10 分钟重探测，`toolchainRefreshMinutes: 0` 只保留启动探测。非空工具链快照随 hello 上报，探测变化也随下一次 heartbeat 上报。
 
 使用私有 CA 或自签名证书的 `wss://` 节点可通过 `caFile` 或 `-ca-file` 配置经独立渠道核验过的 PEM 证书。该设置仅用于此 runner 的 DevMind 连接，仍校验主机名与证书有效期。

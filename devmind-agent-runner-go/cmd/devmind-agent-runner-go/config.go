@@ -21,6 +21,9 @@ import (
 
 const tokenEnv = "DEVMIND_RUNNER_TOKEN"
 const defaultToolchainRefreshMinutes = 10
+const defaultBuildGCHours = 24
+const defaultGCInitialDelayMinutes = 10
+const defaultGCIntervalMinutes = 360
 
 type settings struct {
 	ServiceName             string            `json:"serviceName"`
@@ -32,6 +35,9 @@ type settings struct {
 	Labels                  []string          `json:"labels"`
 	ToolchainPaths          map[string]string `json:"toolchainPaths"`
 	ToolchainRefreshMinutes int               `json:"toolchainRefreshMinutes"`
+	BuildGCHours            int               `json:"buildGcHours"`
+	GCInitialDelayMinutes   int               `json:"gcInitialDelayMinutes"`
+	GCIntervalMinutes       int               `json:"gcIntervalMinutes"`
 	ClaudePath              string            `json:"claudePath"`
 	ClaudeConfigDir         string            `json:"claudeConfigDir"`
 	TokenFile               string            `json:"tokenFile"`
@@ -41,7 +47,7 @@ type settings struct {
 }
 
 func readSettings(path string) (settings, error) {
-	cfg := settings{ClaudePath: "claude", MaxConcurrent: 2, ToolchainRefreshMinutes: defaultToolchainRefreshMinutes}
+	cfg := defaultSettings()
 	absolute, err := filepath.Abs(path)
 	if err != nil {
 		return cfg, err
@@ -88,10 +94,25 @@ func readSettings(path string) (settings, error) {
 	return cfg, nil
 }
 
+func defaultSettings() settings {
+	return settings{
+		ClaudePath: "claude", MaxConcurrent: 2, ToolchainRefreshMinutes: defaultToolchainRefreshMinutes,
+		BuildGCHours: defaultBuildGCHours, GCInitialDelayMinutes: defaultGCInitialDelayMinutes,
+		GCIntervalMinutes: defaultGCIntervalMinutes,
+	}
+}
+
 func (cfg settings) options() (runner.Options, error) {
 	var opts runner.Options
 	if cfg.ToolchainRefreshMinutes < 0 || int64(cfg.ToolchainRefreshMinutes) > int64((1<<63-1)/time.Minute) {
 		return opts, errors.New("toolchainRefreshMinutes must be a nonnegative duration in minutes")
+	}
+	if cfg.BuildGCHours < 0 || int64(cfg.BuildGCHours) > int64((1<<63-1)/time.Hour) {
+		return opts, errors.New("buildGcHours must be a nonnegative duration in hours")
+	}
+	if cfg.GCInitialDelayMinutes < 0 || int64(cfg.GCInitialDelayMinutes) > int64((1<<63-1)/time.Minute) ||
+		cfg.GCIntervalMinutes <= 0 || int64(cfg.GCIntervalMinutes) > int64((1<<63-1)/time.Minute) {
+		return opts, errors.New("choose a nonnegative gcInitialDelayMinutes and a positive gcIntervalMinutes")
 	}
 	labels := make([]string, 0, len(cfg.Labels))
 	for _, label := range cfg.Labels {
@@ -186,5 +207,8 @@ func (cfg settings) options() (runner.Options, error) {
 		ExecAllowlist: cfg.ExecAllowlist, MaxConcurrent: cfg.MaxConcurrent, Version: version,
 		Labels: labels, ToolchainPaths: cfg.ToolchainPaths, ServiceName: cfg.ServiceName,
 		ToolchainRefresh: time.Duration(cfg.ToolchainRefreshMinutes) * time.Minute,
+		BuildRetention:   time.Duration(cfg.BuildGCHours) * time.Hour,
+		GCInitialDelay:   time.Duration(cfg.GCInitialDelayMinutes) * time.Minute,
+		GCInterval:       time.Duration(cfg.GCIntervalMinutes) * time.Minute,
 	}, nil
 }

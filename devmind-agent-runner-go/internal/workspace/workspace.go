@@ -107,12 +107,17 @@ func pathKey(path string) string {
 }
 
 type Directory struct {
-	Root    *os.Root
-	cleanup func() error
+	Root        *os.Root
+	beforeClose func() error
+	cleanup     func() error
 }
 
 func (d *Directory) Close() error {
-	err := d.Root.Close()
+	var err error
+	if d.beforeClose != nil {
+		err = d.beforeClose()
+	}
+	err = errors.Join(err, d.Root.Close())
 	if d.cleanup != nil {
 		err = errors.Join(err, d.cleanup())
 	}

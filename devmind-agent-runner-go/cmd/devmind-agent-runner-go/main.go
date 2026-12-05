@@ -24,7 +24,7 @@ func main() {
 }
 
 func run() error {
-	cli := settings{ToolchainRefreshMinutes: defaultToolchainRefreshMinutes}
+	cli := defaultSettings()
 	configPath := flag.String("config", "", "optional JSON configuration file")
 	service := flag.String("service", "", "Windows service name, supplied by the installer")
 	flag.StringVar(&cli.ServerURL, "server-url", "", "DevMind WebSocket URL")

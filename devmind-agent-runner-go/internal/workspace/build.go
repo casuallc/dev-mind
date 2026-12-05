@@ -6,6 +6,8 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"sync"
+	"time"
 )
 
 var buildCommit = regexp.MustCompile(`^(?:[[:xdigit:]]{7,40}|[[:xdigit:]]{64})$`)
@@ -40,10 +42,15 @@ func (m *Manager) OpenBuild(ctx context.Context, project, id, branch, commit str
 		m.active.Delete(lease)
 		return nil, err
 	}
-	return &Directory{Root: root, cleanup: func() error {
-		m.active.Delete(lease)
-		return nil
-	}}, nil
+	release := sync.OnceFunc(func() { m.active.Delete(lease) })
+	return &Directory{
+		Root:        root,
+		beforeClose: func() error { return touchBuild(root) },
+		cleanup: func() error {
+			release()
+			return nil
+		},
+	}, nil
 }
 
 func (m *Manager) prepareBuild(ctx context.Context, project *os.Root, relative, branch, commit string, repo Repository) (*os.Root, error) {
@@ -57,6 +64,17 @@ func (m *Manager) prepareBuild(ctx context.Context, project *os.Root, relative, 
 	if info, err := project.Lstat(relative); err == nil {
 		if !info.IsDir() || repo.verifyCache(ctx, project, "main") != nil || !belongsToCache(ctx, cache, dir) {
 			return nil, errors.New("build directory belongs to another repository")
+		}
+		registry, err := buildWorktrees(ctx, cache)
+		if err != nil {
+			return nil, err
+		}
+		entry, ok := registry[pathKey(dir)]
+		if !ok || entry.prunable {
+			return nil, errors.New("build directory is not a registered worktree")
+		}
+		if entry.expiring {
+			return nil, errors.New("build workspace is pending retention cleanup")
 		}
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return nil, errors.New("could not inspect the build workspace")
@@ -83,7 +101,23 @@ func (m *Manager) prepareBuild(ctx context.Context, project *os.Root, relative, 
 			return nil, err
 		}
 	}
-	return project.OpenRoot(relative)
+	root, err := OpenChildDirectory(project, filepath.ToSlash(relative))
+	if err != nil {
+		return nil, err
+	}
+	if err := touchBuild(root); err != nil {
+		root.Close()
+		return nil, err
+	}
+	return root, nil
+}
+
+func touchBuild(root *os.Root) error {
+	now := time.Now()
+	if err := root.Chtimes(".", now, now); err != nil {
+		return errors.New("could not update the build workspace last-use time")
+	}
+	return nil
 }
 
 // OpenExec uses a configured project directory or the node's shared work
