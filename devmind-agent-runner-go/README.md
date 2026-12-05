@@ -55,6 +55,8 @@ Runner 启动后在后台统计 `workspaceRoot` 下普通文件的逻辑大小�
 
 构建工作区默认保留 24 小时（`buildGcHours`），取最近一次构建步骤使用时间。首次巡检默认在启动 10 分钟后（`gcInitialDelayMinutes`），之后每 360 分钟巡检（`gcIntervalMinutes`）。`buildGcHours: 0` 关闭构建目录回收。回收范围限于独占 `workspaceRoot` 下由对应项目 Git 缓存登记的 detached 构建工作树。正在使用、人工锁定和归属未确认的目录保留。
 
+Runner 建立控制连接前会核对托管会话及存量 Java 布局中的 `.runner-pid`。可核实的孤儿 Claude 进程及其已核实子进程会被回收，原工作区保留。进程创建时间缺失或可执行文件不匹配的记录保留，以免误回收。Linux 使用 pidfd 执行回收。
+
 `toolchainPaths` 可为 `java`、`mvn`、`node`、`npm`、`docker`、`git` 或 `python` 指定可执行文件或 bin 目录，例如 `{"toolchainPaths":{"java":"./jdk/bin"}}`。启动探测优先使用配置路径，找不到版本时回退到节点 PATH。Go 默认每 10 分钟重探测，`toolchainRefreshMinutes: 0` 只保留启动探测。非空工具链快照随 hello 上报，探测变化也随下一次 heartbeat 上报。
 
 使用私有 CA 或自签名证书的 `wss://` 节点可通过 `caFile` 或 `-ca-file` 配置经独立渠道核验过的 PEM 证书。该设置仅用于此 runner 的 DevMind 连接，仍校验主机名与证书有效期。

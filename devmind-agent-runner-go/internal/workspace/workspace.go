@@ -90,7 +90,7 @@ func (m *Manager) openSandbox(bucket, id string) (*Directory, error) {
 		_ = m.root.RemoveAll(target)
 		return nil, errors.New("could not open the session workspace")
 	}
-	return &Directory{Root: root, cleanup: func() error { return m.root.RemoveAll(target) }}, nil
+	return &Directory{Root: root, TrackSession: true, cleanup: func() error { return m.root.RemoveAll(target) }}, nil
 }
 
 func (m *Manager) acquire(key string) bool {
@@ -107,9 +107,10 @@ func pathKey(path string) string {
 }
 
 type Directory struct {
-	Root        *os.Root
-	beforeClose func() error
-	cleanup     func() error
+	Root         *os.Root
+	TrackSession bool
+	beforeClose  func() error
+	cleanup      func() error
 }
 
 func (d *Directory) Close() error {

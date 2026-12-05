@@ -438,7 +438,7 @@ func excludePlatformFiles(shared *os.Root, path string) error {
 	}
 	content := string(existing)
 	missing := make([]string, 0)
-	for _, entry := range []string{"/.runner-pid", "CLAUDE.local.md", ".devmind/", ".claude/settings.local.json", ".claude/skills/"} {
+	for _, entry := range []string{"/.runner-pid", "/.runner-pid-*", "CLAUDE.local.md", ".devmind/", ".claude/settings.local.json", ".claude/skills/"} {
 		if !strings.Contains("\n"+content+"\n", "\n"+entry+"\n") {
 			missing = append(missing, entry)
 		}

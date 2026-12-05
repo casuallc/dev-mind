@@ -3,6 +3,7 @@ package runner
 import (
 	"context"
 	"crypto/tls"
+	"log"
 	"net/url"
 	"regexp"
 	"runtime"
@@ -106,6 +107,14 @@ type runner struct {
 }
 
 func (r *runner) run(ctx context.Context) {
+	reconcile, cancel := context.WithTimeout(ctx, 30*time.Second)
+	report := r.workspaces.ReconcileSessions(reconcile, r.claude)
+	timedOut := reconcile.Err() == context.DeadlineExceeded
+	cancel()
+	if report.Reaped != 0 || report.Stale != 0 || report.Unresolved != 0 || timedOut {
+		log.Printf("session process reconciliation: reaped=%d, stale=%d, unresolved=%d, timedOut=%t",
+			report.Reaped, report.Stale, report.Unresolved, timedOut)
+	}
 	r.transfers = transfer.New(r.endpoint, r.token, r.tlsConfig)
 	defer r.transfers.CloseIdleConnections()
 	defer r.children.Wait()

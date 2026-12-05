@@ -57,7 +57,7 @@ func (r *runner) runClaude(service, ctx context.Context, s *session, id string, 
 		r.emit(event(id, "error", message, "stderr", nil))
 		return 2
 	}
-	shared, code, task, cleanup, err := r.openWorkspace(ctx, id, f)
+	shared, code, task, track, cleanup, err := r.openWorkspace(ctx, id, f)
 	if err != nil {
 		return fail(err.Error())
 	}
@@ -66,6 +66,11 @@ func (r *runner) runClaude(service, ctx context.Context, s *session, id string, 
 			r.emit(event(id, "system", "Could not clean the session workspace", "stderr", nil))
 		}
 	}()
+	if track {
+		if err := workspace.CheckSessionRecord(code); err != nil {
+			return fail(err.Error())
+		}
+	}
 	if protocol.Present(f.ContextManifest) {
 		if err := r.prepareContext(ctx, shared, code, id, f.ContextManifest); err != nil {
 			return fail("Could not prepare the session context: " + err.Error())
@@ -100,6 +105,14 @@ func (r *runner) runClaude(service, ctx context.Context, s *session, id string, 
 		_ = cmd.Cancel()
 		_ = cmd.Wait()
 		return fail("Could not contain the Claude process")
+	}
+	if track {
+		clear, err := workspace.TrackSession(code, cmd.Process.Pid)
+		if err != nil {
+			r.emit(event(id, "system", "Could not record the session process for restart reconciliation", "stderr", nil))
+		} else {
+			defer clear()
+		}
 	}
 
 	// Java only exposes workspaces whose directories were registered for
@@ -156,7 +169,7 @@ func (r *runner) runClaude(service, ctx context.Context, s *session, id string, 
 	return exitCode
 }
 
-func (r *runner) openWorkspace(ctx context.Context, id string, f *protocol.Launch) (shared, code *os.Root, task string, cleanup func() error, err error) {
+func (r *runner) openWorkspace(ctx context.Context, id string, f *protocol.Launch) (shared, code *os.Root, task string, track bool, cleanup func() error, err error) {
 	repos := f.Repos
 	if len(repos) <= 1 && f.Repo != nil {
 		repos = []protocol.Repository{*f.Repo}
@@ -164,13 +177,13 @@ func (r *runner) openWorkspace(ctx context.Context, id string, f *protocol.Launc
 	if len(repos) > 0 {
 		managed, err := r.workspaces.OpenRepositories(ctx, f.ProjectID, f.WorkspaceOwner, f.WorkspaceKey, repositorySpecs(repos))
 		if err != nil {
-			return nil, nil, "", nil, err
+			return nil, nil, "", false, nil, err
 		}
 		task := "【代码目录】" + managed.CodePath + "/\n请先进入此目录，读取其中的 CLAUDE.local.md，再执行 Git 命令和代码操作。"
 		if strings.TrimSpace(f.TaskSpec) != "" {
 			task += "\n\n" + f.TaskSpec
 		}
-		return managed.Root, managed.Code, task, func() error {
+		return managed.Root, managed.Code, task, true, func() error {
 			checkCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 			defer cancel()
 			dirty, _ := managed.Changes(checkCtx)
@@ -190,9 +203,9 @@ func (r *runner) openWorkspace(ctx context.Context, id string, f *protocol.Launc
 		dir, err = r.workspaces.OpenProject(f.ProjectID, id)
 	}
 	if err != nil {
-		return nil, nil, "", nil, err
+		return nil, nil, "", false, nil, err
 	}
-	return dir.Root, dir.Root, f.TaskSpec, dir.Close, nil
+	return dir.Root, dir.Root, f.TaskSpec, dir.TrackSession, dir.Close, nil
 }
 
 func (r *runner) writeInput(ctx context.Context, s *session, work *os.Root, stdin io.Writer) {
