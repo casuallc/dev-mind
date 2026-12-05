@@ -161,3 +161,24 @@ func (l *Link) Send(f protocol.Frame) bool {
 		return false
 	}
 }
+
+// SendWait applies backpressure to background producers of bounded batches.
+// Callers must not hold the runner lock while waiting for the writer.
+func (l *Link) SendWait(ctx context.Context, f protocol.Frame) bool {
+	select {
+	case <-l.done:
+		return false
+	case <-ctx.Done():
+		return false
+	default:
+	}
+	select {
+	case l.out <- f:
+		return true
+	case <-l.done:
+		return false
+	case <-ctx.Done():
+		l.conn.Close()
+		return false
+	}
+}

@@ -73,32 +73,68 @@ func (c *Client) DownloadVerified(ctx context.Context, path string, manifest Man
 
 // DownloadBounded retrieves an authenticated DevMind payload of unknown size.
 func (c *Client) DownloadBounded(ctx context.Context, path string, limit int64, timeout time.Duration) ([]byte, error) {
+	var body bytes.Buffer
+	_, err := c.download(ctx, path, limit, timeout, &body, nil)
+	if err != nil {
+		return nil, err
+	}
+	return body.Bytes(), nil
+}
+
+// DownloadWithChecksum streams a bundle into temporary storage and checks the
+// digest supplied by the DevMind endpoint before the caller uses the bytes.
+func (c *Client) DownloadWithChecksum(ctx context.Context, path string, limit int64, timeout time.Duration, target io.Writer) (int64, error) {
+	hash := sha256.New()
+	var expected []byte
+	size, err := c.download(ctx, path, limit, timeout, io.MultiWriter(target, hash), func(header http.Header) error {
+		var err error
+		expected, err = hex.DecodeString(header.Get("X-Content-Sha256"))
+		if err != nil || len(expected) != sha256.Size {
+			return errors.New("bundle response has no valid SHA-256 digest")
+		}
+		return nil
+	})
+	if err != nil {
+		return 0, err
+	}
+	if size == 0 || !bytes.Equal(expected, hash.Sum(nil)) {
+		return 0, errors.New("bundle checksum mismatch or empty bundle")
+	}
+	return size, nil
+}
+
+func (c *Client) download(ctx context.Context, path string, limit int64, timeout time.Duration, target io.Writer, checkHeaders func(http.Header) error) (int64, error) {
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	req, err := c.request(ctx, http.MethodGet, path, nil, nil)
 	if err != nil {
-		return nil, errors.New("invalid bundle request")
+		return 0, errors.New("invalid bundle request")
 	}
 	resp, err := c.http.Do(req)
 	if err != nil {
 		// Request errors can include the node token in the URL.
-		return nil, errors.New("bundle download failed")
+		return 0, errors.New("bundle download failed")
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("bundle download returned HTTP %d", resp.StatusCode)
+		return 0, fmt.Errorf("bundle download returned HTTP %d", resp.StatusCode)
 	}
 	if resp.ContentLength > limit {
-		return nil, errors.New("bundle exceeds download limit")
+		return 0, errors.New("bundle exceeds download limit")
 	}
-	body, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
+	if checkHeaders != nil {
+		if err := checkHeaders(resp.Header); err != nil {
+			return 0, err
+		}
+	}
+	size, err := io.Copy(target, io.LimitReader(resp.Body, limit+1))
 	if err != nil {
-		return nil, errors.New("incomplete bundle download")
+		return 0, errors.New("incomplete bundle download")
 	}
-	if int64(len(body)) > limit {
-		return nil, errors.New("bundle exceeds download limit")
+	if size > limit {
+		return 0, errors.New("bundle exceeds download limit")
 	}
-	return body, nil
+	return size, nil
 }
 
 func (c *Client) request(ctx context.Context, method, path string, query url.Values, body io.Reader) (*http.Request, error) {

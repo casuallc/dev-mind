@@ -76,7 +76,7 @@ func extractLabBundle(ctx context.Context, root *os.Root, data []byte) (map[stri
 		PayloadName string `json:"payloadName"`
 	}
 	var body bytes.Buffer
-	if _, err := copyLabEntry(meta, &body, labManifestLimit); err != nil || json.Unmarshal(body.Bytes(), &manifest) != nil {
+	if _, err := copyZIPEntry(meta, &body, labManifestLimit); err != nil || json.Unmarshal(body.Bytes(), &manifest) != nil {
 		return nil, errors.New("invalid decision lab manifest")
 	}
 	if strings.TrimSpace(manifest.PayloadName) == "" {
@@ -97,7 +97,7 @@ func extractLabBundle(ctx context.Context, root *os.Root, data []byte) (map[stri
 		if err != nil {
 			return nil, errors.New("could not create decision lab bundle file")
 		}
-		n, err := copyLabEntry(file, out, remaining)
+		n, err := copyZIPEntry(file, out, remaining)
 		if errors.Join(err, out.Close()) != nil {
 			return nil, errors.New("could not extract decision lab bundle file")
 		}
@@ -109,7 +109,7 @@ func extractLabBundle(ctx context.Context, root *os.Root, data []byte) (map[stri
 	}, nil
 }
 
-func copyLabEntry(file *zip.File, target io.Writer, limit int64) (int64, error) {
+func copyZIPEntry(file *zip.File, target io.Writer, limit int64) (int64, error) {
 	entry, err := file.Open()
 	if err != nil {
 		return 0, err
@@ -117,7 +117,7 @@ func copyLabEntry(file *zip.File, target io.Writer, limit int64) (int64, error) 
 	defer entry.Close()
 	n, err := io.Copy(target, io.LimitReader(entry, limit+1))
 	if err == nil && (n > limit || uint64(n) != file.UncompressedSize64) {
-		return n, errors.New("invalid decision lab ZIP entry length")
+		return n, errors.New("invalid ZIP entry length")
 	}
 	return n, err
 }

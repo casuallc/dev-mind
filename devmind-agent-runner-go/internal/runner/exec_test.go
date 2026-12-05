@@ -4,6 +4,9 @@ import (
 	"archive/zip"
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/base64"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -44,7 +47,36 @@ func TestExecStreamsExitAndReusesDetachedWorkspace(t *testing.T) {
 		"bundle.json": `{"entry":"entry.py"}`, "entry.py": "# entry", "payload.json": "{}",
 		"../outside.py": "# unwanted",
 	})
+	const manifest = `{"contractVersion":"1","name":"fixture","version":"1.0","runtime":"SHELL","entrypoint":"bin/run.sh"}`
+	programBundle := zipFixture(t, map[string]string{
+		".devmind-program.json": manifest, "bin/run.sh": "# fixture", "lib/fixture.txt": "companion",
+	})
+	programTraversal := zipFixture(t, map[string]string{
+		".devmind-program.json": manifest, "bin/run.sh": "# fixture", "bin/../outside.sh": "# unwanted",
+	})
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if strings.HasPrefix(req.URL.Path, "/api/agent/test-program/") {
+			if req.Method != http.MethodGet || req.URL.Query().Get("token") != "fixture-token" {
+				http.Error(w, "unauthorized", http.StatusUnauthorized)
+				return
+			}
+			switch req.URL.Path {
+			case "/api/agent/test-program/assets/1/bundle":
+				w.Header().Set("X-Content-Sha256", fmt.Sprintf("%x", sha256.Sum256(programBundle)))
+				_, _ = w.Write(programBundle)
+			case "/api/agent/test-program/assets/2/bundle":
+				w.Header().Set("X-Content-Sha256", strings.Repeat("0", 64))
+				_, _ = w.Write(programBundle)
+			case "/api/agent/test-program/assets/3/bundle":
+				w.Header().Set("X-Content-Sha256", fmt.Sprintf("%x", sha256.Sum256(programTraversal)))
+				_, _ = w.Write(programTraversal)
+			case "/api/agent/test-program/assets/4/bundle":
+				_, _ = w.Write(programBundle)
+			default:
+				http.NotFound(w, req)
+			}
+			return
+		}
 		if strings.HasPrefix(req.URL.Path, "/api/agent/decision-lab/bundles/") {
 			if req.Method != http.MethodGet || req.URL.Query().Get("token") != "fixture-token" {
 				http.Error(w, "unauthorized", http.StatusUnauthorized)
@@ -154,6 +186,51 @@ func TestExecStreamsExitAndReusesDetachedWorkspace(t *testing.T) {
 		logs, exit := run(frame{"execId": bad, "command": labCommand, "bundle": frame{"kind": "evaluation", "id": bad}})
 		if exit["code"] != float64(-1) || len(logs["stdout"]) != 0 {
 			t.Fatalf("invalid bundle started a program: %v, %v", exit, logs)
+		}
+	}
+	{
+		const input = `{"input":"fixture"}`
+		t.Setenv("DEVMIND_PROGRAM_INPUT_B64", "inherited-input")
+		t.Setenv("DEVMIND_RUNNER_TOKEN", "inherited-fixture-token")
+		command := func(id, encodedInput string) frame {
+			return frame{"execId": "program-" + id, "command": program + " exec-fixture program",
+				"workingDir": "bin", "bundle": frame{"kind": "test-program", "id": id},
+				"env": frame{"DEVMIND_PROGRAM_INPUT_B64": encodedInput, "DEVMIND_RESULT": "ignored"}}
+		}
+		encoded := base64.StdEncoding.EncodeToString([]byte(input))
+		for _, scenario := range []struct{ id, input, errorText string }{
+			{"2", encoded, "checksum mismatch"},
+			{"3", encoded, "ZIP entry"},
+			{"4", encoded, "SHA-256 digest"},
+			{"1", "!!!", "invalid test program input"},
+		} {
+			logs, exit := run(command(scenario.id, scenario.input))
+			if exit["code"] != float64(-1) || !strings.Contains(fmt.Sprint(exit["error"]), scenario.errorText) || len(logs["stdout"]) != 0 {
+				t.Fatalf("bad program bundle reached execution: %v %v", exit, logs)
+			}
+		}
+		logs, exit := run(command("1", encoded))
+		lines := logs["stdout"]
+		if exit["code"] != float64(7) || len(logs["stderr"]) != 0 || len(lines) != 3+9*17 {
+			t.Fatalf("test program exit or evidence count incorrect: exit=%v stdout lines=%d stderr=%v", exit, len(lines), logs["stderr"])
+		}
+		resultMeta := fmt.Sprintf("DEVMIND_PROGRAM_RESULT %d %x", len(input), sha256.Sum256([]byte(input)))
+		if lines[1] != resultMeta || lines[2] != "DEVMIND_PROGRAM_RESULT_CHUNK 0 "+encoded {
+			t.Fatalf("incorrect test program result metadata or content")
+		}
+		artifactHash := sha256.Sum256([]byte(strings.Repeat("a", 2<<20)))
+		chunk := base64.StdEncoding.EncodeToString([]byte(strings.Repeat("a", 128<<10)))
+		for i := range 9 {
+			name := base64.StdEncoding.EncodeToString([]byte(fmt.Sprintf("nested/%d.txt", i)))
+			start := 3 + i*17
+			if lines[start] != fmt.Sprintf("DEVMIND_PROGRAM_ARTIFACT %s %d %x", name, 2<<20, artifactHash) {
+				t.Fatalf("incorrect artifact metadata for %d", i)
+			}
+			for seq := range 16 {
+				if lines[start+seq+1] != fmt.Sprintf("DEVMIND_PROGRAM_ARTIFACT_CHUNK %s %d %s", name, seq, chunk) {
+					t.Fatalf("incorrect artifact %d chunk %d", i, seq)
+				}
+			}
 		}
 	}
 	if entries, err := os.ReadDir(filepath.Join(root, "_exec")); err != nil || len(entries) != 0 {

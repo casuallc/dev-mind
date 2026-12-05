@@ -6,6 +6,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
@@ -14,6 +15,8 @@ import (
 )
 
 var envName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+
+const runnerTokenEnv = "DEVMIND_RUNNER_TOKEN"
 
 type Step struct {
 	program string
@@ -128,7 +131,7 @@ func Environment(values map[string]string) ([]string, error) {
 	result := make([]string, 0, len(values))
 	for key, value := range values {
 		if !envName.MatchString(key) || strings.ContainsRune(value, 0) ||
-			strings.EqualFold(key, "DEVMIND_RUNNER_TOKEN") {
+			strings.EqualFold(key, runnerTokenEnv) {
 			return nil, errors.New("invalid exec environment")
 		}
 		result = append(result, key+"="+value)
@@ -163,6 +166,10 @@ func runStep(ctx context.Context, dir, program string, args, env []string, emit 
 	cmd := exec.CommandContext(ctx, program, args...)
 	cmd.Dir = dir
 	cmd.Env = append(cmd.Environ(), env...)
+	cmd.Env = slices.DeleteFunc(cmd.Env, func(entry string) bool {
+		key, _, _ := strings.Cut(entry, "=")
+		return strings.EqualFold(key, programInputEnv) || strings.EqualFold(key, runnerTokenEnv)
+	})
 	cmd.WaitDelay = 2 * time.Second
 	attach, release, err := process.Prepare(cmd)
 	if err != nil {

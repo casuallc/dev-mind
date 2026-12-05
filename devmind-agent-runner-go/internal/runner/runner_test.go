@@ -49,6 +49,28 @@ func TestMain(m *testing.M) {
 					}
 					fmt.Println(string(data))
 				}
+			case "program":
+				_, hasEncodedInput := os.LookupEnv("DEVMIND_PROGRAM_INPUT_B64")
+				_, hasRunnerToken := os.LookupEnv("DEVMIND_RUNNER_TOKEN")
+				input, err := os.ReadFile(os.Getenv("DEVMIND_INPUT"))
+				companion, companionErr := os.ReadFile(filepath.Join("..", "lib", "fixture.txt"))
+				if hasEncodedInput || hasRunnerToken || err != nil || companionErr != nil || string(companion) != "companion" {
+					os.Exit(2)
+				}
+				if os.WriteFile(os.Getenv("DEVMIND_RESULT"), input, 0600) != nil {
+					os.Exit(2)
+				}
+				artifactDir := filepath.Join(os.Getenv("DEVMIND_ARTIFACTS"), "nested")
+				if os.Mkdir(artifactDir, 0700) != nil {
+					os.Exit(2)
+				}
+				artifact := []byte(strings.Repeat("a", 2<<20))
+				for i := range 9 {
+					if os.WriteFile(filepath.Join(artifactDir, fmt.Sprintf("%d.txt", i)), artifact, 0600) != nil {
+						os.Exit(2)
+					}
+				}
+				os.Exit(7)
 			}
 			os.Exit(0)
 		}
