@@ -44,14 +44,15 @@ Go runner 的目标是在现有 DevMind 服务端上逐步承接 Java runner 的
 修改前交叉核对 [AgentProtocol](../devmind-common/src/main/java/com/devmind/common/agent/AgentProtocol.java)、[服务端组帧和门控](../devmind-agent/src/main/java/com/devmind/agent/registry/AgentConnectionRegistry.java)、[Java 分发](../devmind-agent-runner/src/main/java/com/devmind/agent/runner/AgentRunnerMain.java)及[协议说明](../docs/design/agent-runner-protocol.md)。版本与门控以现行服务端代码为准。
 
 - 保持消息类型、字段名、缺省值和错误语义。新增或迁移一类帧时，记录下行字段、上行事件、应答时机、失败/取消、最低协议版本和对应测试。为旧服务端可能省略的字段验证兼容路径。
-- 当前 Go 上报 v1，Java 常量为 v27。版本门控按累计版本比较。提升上报版本前，逐项验证该版本及此前版本的有效门控契约。独立能力确需提前开放时，先设计并验证服务端能力门控与旧节点兼容行为。
+- 当前 Go 上报 v2，Java 常量为 v27。版本门控按累计版本比较。提升上报版本前，逐项验证该版本及此前版本的有效门控契约。独立能力确需提前开放时，先设计并验证服务端能力门控与旧节点兼容行为。
 - 保留控制连接关闭码语义。1008 走认证失败退避，4000 走重复实例退避。应用心跳、控制帧和任务输出由单写路径有序发送。
 - 无法处理的请求按已知契约返回明确失败。对涉及仓库、代理、权限或强制产物的字段，完整执行对应特性或显式失败。
 - 程序型用例包由 `exec.bundle.kind=test-program` 和资产 ID 标识，服务端门控为 v24。程序执行前校验下载哈希、清单、目标平台和运行时。程序执行后通过 `exec_log` 上报带哈希的结果和附件分片，再发送 `exec_exit`。执行异常和超时沿用 exec 终态，解包工作区在终态上报前清理。回传批次在执行 goroutine 上等待控制通道队列，控制读循环继续处理入站消息。Go 的 WebSocket 集成测试覆盖失败终态和超过队列长度的附件批次。
 - 节点标签随 hello 上报。工具链在后台启动探测并按配置周期刷新，hello 带最新非空快照，heartbeat 只带发生变化的非空快照，遵循服务端现有的可选字段语义。协议集成测试覆盖首次上报、刷新和重连。
-- `hello` 上报 `runUser`、`serviceMode`、`serviceName` 和 `workDir`，无法获得的可选值省略。`workspaceBytes` 在首次成功测量后随 `hello` 和 `heartbeat` 上报，空根目录上报 0。后台测量只访问托管根目录，统计失败时沿用最近成功值。会话与需求工作区的超龄回收仍是 v2 迁移验收项。
+- `hello` 上报 `runUser`、`serviceMode`、`serviceName` 和 `workDir`，无法获得的可选值省略。`workspaceBytes` 在首次成功测量后随 `hello` 和 `heartbeat` 上报，空根目录上报 0。后台测量只访问托管根目录，统计失败时沿用最近成功值。
 - 建立控制连接前，在托管根目录内按工作区布局读取 `.runner-pid`，校验进程启动时间与节点配置的可执行文件。Linux 同时校验工作目录。进程回收后保留工作区供后续超龄巡检。Go 追加 `go` 标记使用毫秒级精确匹配，旧 Java 记录保留原有的 5 秒容差。无法验证的记录保持原样。
 - 构建回收与构建执行共用工作区占用锁，并按项目缓存串行处理 Git 元数据。回收前校验目录路径、detached 状态和 Git 登记归属。删除前在 Git 工作树登记中持久化回收状态。先在受限根目录中清理构建内容，再移除 Git 登记和工作树目录。中断后的工作树拒绝重新执行，可在后续巡检重试移除。每个运行中的 runner 需要独占其托管根目录。
+- 会话回收与启动和手动工作区操作共用占用锁。沙箱需超龄且无未解决的进程记录。旧会话和需求工作树的所有仓库均通过归属、工作树状态和当前远端提交校验后，才可开始清理。仓库工作树沿用 Git 登记中的持久回收状态。远端分支及固定用户工作区保留。
 
 ## 资源与权限边界
 

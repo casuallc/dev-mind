@@ -104,6 +104,10 @@ func (m *Manager) ReconcileSessions(ctx context.Context, executable string) (rep
 }
 
 func reconcileChildren(ctx context.Context, root *os.Root, valid func(string) bool, visit func(*os.Root)) {
+	workspaceChildren(ctx, root, valid, func(name string) { withReconcileDir(root, name, visit) })
+}
+
+func workspaceChildren(ctx context.Context, root *os.Root, valid func(string) bool, visit func(string)) {
 	dir, err := root.Open(".")
 	if err != nil {
 		return
@@ -116,7 +120,7 @@ func reconcileChildren(ctx context.Context, root *os.Root, valid func(string) bo
 				return
 			}
 			if entry.IsDir() && valid(entry.Name()) {
-				withReconcileDir(root, entry.Name(), visit)
+				visit(entry.Name())
 			}
 		}
 		if err != nil {

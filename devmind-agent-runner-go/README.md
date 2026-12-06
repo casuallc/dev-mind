@@ -55,6 +55,8 @@ Runner 启动后在后台统计 `workspaceRoot` 下普通文件的逻辑大小�
 
 构建工作区默认保留 24 小时（`buildGcHours`），取最近一次构建步骤使用时间。首次巡检默认在启动 10 分钟后（`gcInitialDelayMinutes`），之后每 360 分钟巡检（`gcIntervalMinutes`）。`buildGcHours: 0` 关闭构建目录回收。回收范围限于独占 `workspaceRoot` 下由对应项目 Git 缓存登记的 detached 构建工作树。正在使用、人工锁定和归属未确认的目录保留。
 
+问答沙箱及旧布局的会话目录默认保留 14 天（`gcDays`），需求工作树默认保留 7 天（`worktreeGcDays`）。两项均可设为 0 关闭相应回收。仓库工作区需全部登记在对应 Git 缓存、无用户改动，且远端分支已包含本地提交。持久用户工作区、映射目录、工作日志根以及含未知文件的多仓聚合目录会保留。
+
 Runner 建立控制连接前会核对托管会话及存量 Java 布局中的 `.runner-pid`。可核实的孤儿 Claude 进程及其已核实子进程会被回收，原工作区保留。进程创建时间缺失或可执行文件不匹配的记录保留，以免误回收。Linux 使用 pidfd 执行回收。
 
 `toolchainPaths` 可为 `java`、`mvn`、`node`、`npm`、`docker`、`git` 或 `python` 指定可执行文件或 bin 目录，例如 `{"toolchainPaths":{"java":"./jdk/bin"}}`。启动探测优先使用配置路径，找不到版本时回退到节点 PATH。Go 默认每 10 分钟重探测，`toolchainRefreshMinutes: 0` 只保留启动探测。非空工具链快照随 hello 上报，探测变化也随下一次 heartbeat 上报。
@@ -103,13 +105,13 @@ Go runner 直接接入 Windows Service Control Manager。安装后开机启动�
 
 - Claude 问答支持图文和文件输入、场景上下文包（schema 1/2，最大 64 MiB）、授权回复、同节点续接、结束、取消、心跳和重连对账。
 - 无远程仓库的项目会话支持本地项目路径映射及 Git 提交署名。
-- 单仓和多仓 worktree 的准备、复用及释放可通过 Go 模块验证。多仓独立缓存位于 `<project>/<owner>/<repo>/main`，代码位于 `worktrees/<key>/<repo>`，无工作区键的存量会话继续使用 `work/<repo>`。释放帧拒绝活动工作区，默认保留远端分支。平台的仓库会话继续由 Java runner 提供，Go 仍上报 v1。
+- 单仓和多仓 worktree 的准备、复用及释放可通过 Go 模块验证。多仓独立缓存位于 `<project>/<owner>/<repo>/main`，代码位于 `worktrees/<key>/<repo>`，无工作区键的存量会话继续使用 `work/<repo>`。释放帧拒绝活动工作区，默认保留远端分支。平台的仓库会话继续由 Java runner 提供，Go 当前上报 v2。
 - 工作区视图处理目录树、文本预览、相对 HEAD 的文件差异和 Git 状态。运行中会话按工具事件和定期轮询推送状态，已结束的托管会话可在同一 runner 进程中继续查询，工作区释放后失效。查询帧的真实平台调用仍受 v11 门控。
 - `workspace_finalize` 校验工作区归属，在临时 worktree 合并并以普通 push 更新基线。冲突和推送失败保留原 worktree，多仓可重试失败项。带工作区键的会话收口后保留 worktree 并尝试快进旧分支，旧布局在成功后清理。平台收口仍受 v7 门控，带工作区键的请求需 v10。操作者署名和远端分支清理沿用 v12、v19 可选字段。
 - 已登记工作目录的会话支持退出前回传 `.devmind/output/`。文本走 JSON，二进制走附件接口，上传失败以事件报告并保留进程退出码。即时回传和工作日志会话可通过 Go 模块验证，平台入口分别受 v4、v5 门控。工作日志回传按会话启动时间过滤历史产物，保留 10 分钟宽限。
 - 普通 exec 支持本地目录、指定 Git 分支或提交的构建 worktree、同执行链目录复用、stdout/stderr 和进程树超时。CAP-56 的评测和微调执行包支持下载、ZIP 校验、临时解包与参数绑定。
 - CAP-104 程序型用例包支持凭节点令牌下载、校验响应 SHA-256、树形解包、输入文件注入，并通过 `exec_log` 分片回传结果和附件。命令仍须符合 `execAllowlist` 的原生程序及字面参数规则。执行前探测 Java、Node 或 Python 运行时。下发的 PATH 和 JAVA_HOME 可选择节点侧 `toolchainPaths`、PATH 或 JAVA_HOME 已授权的运行时，缺少运行时或版本不符时按 `[toolchain]` 语义阻断执行。
-- Go 节点仍上报 v1。服务端以累计协议版本开放 exec（v3）、决策实验室执行包（v14）和程序型用例包（v24）。当前通过 Go 集成测试验证这些实现。扫描引擎、代理及其余门控能力仍待迁移。
+- Go 节点上报 v2，包含节点元数据、进程对账和工作区巡检。服务端以累计协议版本开放 exec（v3）、决策实验室执行包（v14）和程序型用例包（v24）。当前通过 Go 集成测试验证这些执行功能。扫描引擎、代理及其余门控能力仍待迁移。
 - 节点代理、终端、构建、文件浏览和平台自升级由 Java runner 提供。
 
 ## 隔离回归

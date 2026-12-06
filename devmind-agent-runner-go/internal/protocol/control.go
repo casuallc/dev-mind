@@ -7,7 +7,7 @@ import (
 )
 
 const (
-	Version  = 1
+	Version  = 2
 	MaxFrame = 16 << 20
 
 	CloseUnauthorized = 1008

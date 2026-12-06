@@ -368,6 +368,11 @@ class Regression(unittest.TestCase):
             workspace_root = folder / "workspaces"
             workspace_root.mkdir()
             (workspace_root / "e2e-usage.txt").write_bytes(workspace_seed)
+            if go_chat:
+                expired = workspace_root / "_chat" / "e2e-expired-sandbox"
+                expired.mkdir(parents=True)
+                old = time.time() - 16 * 86400
+                os.utime(expired, (old, old))
         parsed = urllib.parse.urlsplit(self.api.base)
         ws_scheme = "wss" if parsed.scheme == "https" else "ws"
         server_url = urllib.parse.urlunsplit((ws_scheme, parsed.netloc, "/ws/agent", "", ""))
@@ -379,12 +384,15 @@ class Regression(unittest.TestCase):
                             "E2E_GO_CLAUDE_FIXTURE must name the Go test executable")
             environment = dict(os.environ, DEVMIND_RUNNER_TOKEN=token)
             config = folder / "runner.json"
-            config.write_text(json.dumps({"projectPaths": project_paths or {}}), encoding="utf-8")
+            settings = {"projectPaths": project_paths or {}}
+            if workspace_seed is not None:
+                settings["gcInitialDelayMinutes"] = 0
+            config.write_text(json.dumps(settings), encoding="utf-8")
             return self._start_runner_process(node_id, folder, [
                 str(runner), "-config", str(config), "-server-url", server_url,
                 "-workspace-root", str(folder / "workspaces"),
                 "-claude-path", str(Path(claude).resolve()),
-            ], environment, min_protocol=1)
+            ], environment, min_protocol=2)
         jar_source = ROOT / "devmind-agent-runner" / "target" / "devmind-agent-runner.jar"
         self.assertTrue(jar_source.is_file(),
                         "runner jar missing; build with mvn -q install -DskipTests")
@@ -1124,7 +1132,8 @@ printf '%s' '{"contractVersion":"1","status":"pass","message":"e2e program pass"
         mapped = self.workspace / code
         mapped.mkdir()
         workspace_seed = b"e2e workspace usage"
-        node = self._cap104_start_runner(code, go_chat=bool(os.environ.get("E2E_GO_RUNNER")),
+        go_runner = bool(os.environ.get("E2E_GO_RUNNER"))
+        node = self._cap104_start_runner(code, go_chat=go_runner,
                                          project_paths={project_id: str(mapped)},
                                          workspace_seed=workspace_seed)
         deadline = time.monotonic() + 25
@@ -1137,7 +1146,13 @@ printf '%s' '{"contractVersion":"1","status":"pass","message":"e2e program pass"
         self.assertTrue(detail.get("runUser"), "节点未上报运行账号")
         self.assertIn(detail.get("serviceMode"), ("process", "systemd", "windows-service"))
         self.assertTrue(detail.get("workDir"), "节点未上报进程目录")
-        self.assertEqual(Path(detail["workDir"]).resolve().parent, self.workspace.resolve())
+        runner_dir = Path(detail["workDir"]).resolve()
+        self.assertEqual(runner_dir.parent, self.workspace.resolve())
+        if go_runner:
+            expired = runner_dir / "workspaces" / "_chat" / "e2e-expired-sandbox"
+            while expired.exists():
+                self.assertLess(time.monotonic(), deadline, "Go runner 未回收预置的超龄沙箱")
+                time.sleep(0.2)
         session = self.api.request("POST", "/sessions", {
             "projectId": project_id, "agentNodeId": node, "taskSpec": code, "scenarioCode": code})
         sid = session["id"]

@@ -184,7 +184,7 @@ func TestControlAndClaudeSession(t *testing.T) {
 	conn := nextConnection(t, incoming)
 	defer conn.Close()
 	hello := nextFrame(t, conn, "hello")
-	if hello["protocolVersion"] != float64(1) {
+	if hello["protocolVersion"] != float64(2) {
 		t.Fatalf("unexpected protocol version: %v", hello)
 	}
 	sendFrame(t, conn, frame{"type": "launch", "sessionId": "bad", "kind": "chat", "repo": frame{}})

@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 
 	"devmind-agent-runner-go/internal/process"
@@ -55,7 +56,7 @@ func (m *Managed) Changes(ctx context.Context) ([]string, error) {
 }
 
 func (m *Managed) Close() error {
-	return errors.Join(m.Code.Close(), m.Directory.Close())
+	return errors.Join(touchWorkspace(m.Code), m.Code.Close(), m.Directory.Close())
 }
 
 func (m *Manager) OpenRepository(ctx context.Context, project, owner, key string, repo Repository) (*Managed, error) {
@@ -84,10 +85,11 @@ func (m *Manager) OpenRepositories(ctx context.Context, project, owner, key stri
 		shared.Close()
 		return nil, errors.New("worktree already has an active session")
 	}
-	dir := Directory{Root: shared, cleanup: func() error {
+	dropLease := sync.OnceValue(func() error {
 		m.active.Delete(leaseKey)
 		return nil
-	}}
+	})
+	dir := Directory{Root: shared, cleanup: dropLease}
 	code, worktrees, err := m.prepareRepositories(ctx, shared, codePath, repos, multi)
 	if err != nil {
 		dir.Close()
@@ -338,6 +340,13 @@ func (r Repository) ensureWorktree(ctx context.Context, shared *os.Root, cache, 
 	if info, err := shared.Lstat(codePath); err == nil {
 		if !info.IsDir() || !isWorktree(ctx, cache, code, r.Branch) {
 			return false, errors.New("worktree path is occupied by another repository or branch")
+		}
+		registry, err := registeredWorktrees(ctx, cache)
+		if err != nil {
+			return false, err
+		}
+		if registry[pathKey(code)].lockReason == sessionExpiryReason {
+			return false, errors.New("session worktree is pending retention cleanup")
 		}
 		return false, nil
 	} else if !errors.Is(err, os.ErrNotExist) {

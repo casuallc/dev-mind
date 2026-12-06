@@ -8,6 +8,8 @@
   "toolchainPaths": {},
   "toolchainRefreshMinutes": 10,
   "buildGcHours": 24,
+  "gcDays": 14,
+  "worktreeGcDays": 7,
   "gcInitialDelayMinutes": 10,
   "gcIntervalMinutes": 360,
   "claudePath": "claude",

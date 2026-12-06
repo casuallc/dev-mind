@@ -78,19 +78,29 @@ func (m *Manager) openSandbox(bucket, id string) (*Directory, error) {
 	if !ValidSessionID(id) {
 		return nil, errors.New("invalid session identifier")
 	}
-	if err := m.root.MkdirAll(bucket, 0700); err != nil {
+	if err := makeDirectory(m.root, bucket); err != nil {
 		return nil, errors.New("could not create the workspace bucket")
 	}
 	target := filepath.Join(bucket, id)
+	lease := pathKey(filepath.Join(m.root.Name(), target))
+	if !m.acquire(lease) {
+		return nil, errors.New("session workspace is already in use")
+	}
 	if err := m.root.Mkdir(target, 0700); err != nil {
+		m.active.Delete(lease)
 		return nil, errors.New("could not create the session workspace (it may already exist)")
 	}
 	root, err := m.root.OpenRoot(target)
 	if err != nil {
 		_ = m.root.RemoveAll(target)
+		m.active.Delete(lease)
 		return nil, errors.New("could not open the session workspace")
 	}
-	return &Directory{Root: root, TrackSession: true, cleanup: func() error { return m.root.RemoveAll(target) }}, nil
+	cleanup := sync.OnceValue(func() error {
+		defer m.active.Delete(lease)
+		return m.root.RemoveAll(target)
+	})
+	return &Directory{Root: root, TrackSession: true, cleanup: cleanup}, nil
 }
 
 func (m *Manager) acquire(key string) bool {

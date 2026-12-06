@@ -22,6 +22,8 @@ import (
 const tokenEnv = "DEVMIND_RUNNER_TOKEN"
 const defaultToolchainRefreshMinutes = 10
 const defaultBuildGCHours = 24
+const defaultSessionGCDays = 14
+const defaultWorktreeGCDays = 7
 const defaultGCInitialDelayMinutes = 10
 const defaultGCIntervalMinutes = 360
 
@@ -36,6 +38,8 @@ type settings struct {
 	ToolchainPaths          map[string]string `json:"toolchainPaths"`
 	ToolchainRefreshMinutes int               `json:"toolchainRefreshMinutes"`
 	BuildGCHours            int               `json:"buildGcHours"`
+	SessionGCDays           int               `json:"gcDays"`
+	WorktreeGCDays          int               `json:"worktreeGcDays"`
 	GCInitialDelayMinutes   int               `json:"gcInitialDelayMinutes"`
 	GCIntervalMinutes       int               `json:"gcIntervalMinutes"`
 	ClaudePath              string            `json:"claudePath"`
@@ -99,6 +103,7 @@ func defaultSettings() settings {
 		ClaudePath: "claude", MaxConcurrent: 2, ToolchainRefreshMinutes: defaultToolchainRefreshMinutes,
 		BuildGCHours: defaultBuildGCHours, GCInitialDelayMinutes: defaultGCInitialDelayMinutes,
 		GCIntervalMinutes: defaultGCIntervalMinutes,
+		SessionGCDays:     defaultSessionGCDays, WorktreeGCDays: defaultWorktreeGCDays,
 	}
 }
 
@@ -109,6 +114,11 @@ func (cfg settings) options() (runner.Options, error) {
 	}
 	if cfg.BuildGCHours < 0 || int64(cfg.BuildGCHours) > int64((1<<63-1)/time.Hour) {
 		return opts, errors.New("buildGcHours must be a nonnegative duration in hours")
+	}
+	const day = 24 * time.Hour
+	const maxDays = int((1<<63 - 1) / day)
+	if cfg.SessionGCDays < 0 || cfg.SessionGCDays > maxDays || cfg.WorktreeGCDays < 0 || cfg.WorktreeGCDays > maxDays {
+		return opts, errors.New("gcDays and worktreeGcDays must be nonnegative durations in days")
 	}
 	if cfg.GCInitialDelayMinutes < 0 || int64(cfg.GCInitialDelayMinutes) > int64((1<<63-1)/time.Minute) ||
 		cfg.GCIntervalMinutes <= 0 || int64(cfg.GCIntervalMinutes) > int64((1<<63-1)/time.Minute) {
@@ -206,9 +216,11 @@ func (cfg settings) options() (runner.Options, error) {
 		WorkspaceRoot: workspace, WorklogRoot: worklog, ProjectPaths: cfg.ProjectPaths,
 		ExecAllowlist: cfg.ExecAllowlist, MaxConcurrent: cfg.MaxConcurrent, Version: version,
 		Labels: labels, ToolchainPaths: cfg.ToolchainPaths, ServiceName: cfg.ServiceName,
-		ToolchainRefresh: time.Duration(cfg.ToolchainRefreshMinutes) * time.Minute,
-		BuildRetention:   time.Duration(cfg.BuildGCHours) * time.Hour,
-		GCInitialDelay:   time.Duration(cfg.GCInitialDelayMinutes) * time.Minute,
-		GCInterval:       time.Duration(cfg.GCIntervalMinutes) * time.Minute,
+		ToolchainRefresh:  time.Duration(cfg.ToolchainRefreshMinutes) * time.Minute,
+		BuildRetention:    time.Duration(cfg.BuildGCHours) * time.Hour,
+		SessionRetention:  time.Duration(cfg.SessionGCDays) * day,
+		WorktreeRetention: time.Duration(cfg.WorktreeGCDays) * day,
+		GCInitialDelay:    time.Duration(cfg.GCInitialDelayMinutes) * time.Minute,
+		GCInterval:        time.Duration(cfg.GCIntervalMinutes) * time.Minute,
 	}, nil
 }

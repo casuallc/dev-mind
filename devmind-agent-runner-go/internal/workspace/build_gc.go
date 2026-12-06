@@ -12,19 +12,19 @@ import (
 
 const buildExpiryReason = "DevMind build retention cleanup"
 
-type buildWorktree struct {
-	path                                 string
-	detached, locked, expiring, prunable bool
+type gitWorktree struct {
+	path, lockReason           string
+	detached, locked, prunable bool
 }
 
-func buildWorktrees(ctx context.Context, cache string) (map[string]buildWorktree, error) {
+func registeredWorktrees(ctx context.Context, cache string) (map[string]gitWorktree, error) {
 	out, err := git(ctx, cache, "worktree", "list", "--porcelain", "-z")
 	if err != nil {
 		return nil, err
 	}
-	registry := make(map[string]buildWorktree)
+	registry := make(map[string]gitWorktree)
 	for record := range strings.SplitSeq(out, "\x00\x00") {
-		var info buildWorktree
+		var info gitWorktree
 		for field := range strings.SplitSeq(record, "\x00") {
 			key, value, _ := strings.Cut(field, " ")
 			switch key {
@@ -34,7 +34,7 @@ func buildWorktrees(ctx context.Context, cache string) (map[string]buildWorktree
 				info.detached = true
 			case "locked":
 				info.locked = true
-				info.expiring = value == buildExpiryReason
+				info.lockReason = value
 			case "prunable":
 				info.prunable = true
 			}
@@ -102,7 +102,7 @@ func (m *Manager) sweepProjectBuilds(ctx context.Context, name string, cutoff ti
 	if err != nil {
 		return 0, err
 	}
-	registry, err := buildWorktrees(ctx, cache.Name())
+	registry, err := registeredWorktrees(ctx, cache.Name())
 	unlock()
 	if err != nil {
 		return 0, err
@@ -114,11 +114,12 @@ func (m *Manager) sweepProjectBuilds(ctx context.Context, name string, cutoff ti
 			return removed, err
 		}
 		base := filepath.Base(info.path)
+		expiring := info.lockReason == buildExpiryReason
 		if pathKey(filepath.Dir(info.path)) != pathKey(builds.Name()) || !validComponent(base) ||
-			!info.detached || info.prunable || (info.locked && !info.expiring) {
+			!info.detached || info.prunable || (info.locked && !expiring) {
 			continue
 		}
-		deleted, err := m.expireBuild(ctx, cache.Name(), builds, base, cutoff, info.expiring)
+		deleted, err := m.expireBuild(ctx, cache.Name(), builds, base, cutoff, expiring)
 		sweepErr = errors.Join(sweepErr, err)
 		if deleted {
 			removed++
@@ -159,8 +160,8 @@ func (m *Manager) expireBuild(ctx context.Context, cache string, builds *os.Root
 		return false, nil
 	}
 	if expiring {
-		registry, err := buildWorktrees(ctx, cache)
-		if err != nil || !registry[pathKey(path)].expiring {
+		registry, err := registeredWorktrees(ctx, cache)
+		if err != nil || registry[pathKey(path)].lockReason != buildExpiryReason {
 			return false, err
 		}
 	} else {
@@ -170,30 +171,35 @@ func (m *Manager) expireBuild(ctx context.Context, cache string, builds *os.Root
 			return false, err
 		}
 	}
+	err = removeExpiredWorktree(ctx, cache, builds, name, stat)
+	return err == nil, err
+}
+
+func removeExpiredWorktree(ctx context.Context, cache string, parent *os.Root, name string, expected os.FileInfo) error {
 	// Remove checkout contents through the rooted filesystem. On Windows,
 	// Git can unregister a worktree containing a junction and leave files
 	// behind. Keep the .git pointer so interrupted cleanup remains registered.
-	if err := clearBuildFiles(ctx, builds, name, stat); err != nil {
-		return false, err
+	if err := clearWorktreeFiles(ctx, parent, name, expected); err != nil {
+		return err
 	}
-	if _, err := git(ctx, cache, "worktree", "remove", "--force", "--force", "--", path); err != nil {
-		return false, err
+	if _, err := git(ctx, cache, "worktree", "remove", "--force", "--force", "--", filepath.Join(parent.Name(), name)); err != nil {
+		return err
 	}
-	if _, err := builds.Lstat(name); !errors.Is(err, os.ErrNotExist) {
-		return false, errors.New("expired build directory is still present after Git removal")
+	if _, err := parent.Lstat(name); !errors.Is(err, os.ErrNotExist) {
+		return errors.New("expired worktree directory is still present after Git removal")
 	}
-	return true, nil
+	return nil
 }
 
-func clearBuildFiles(ctx context.Context, builds *os.Root, name string, expected os.FileInfo) error {
-	dir, err := OpenChildDirectory(builds, name)
+func clearWorktreeFiles(ctx context.Context, parent *os.Root, name string, expected os.FileInfo) error {
+	dir, err := OpenChildDirectory(parent, name)
 	if err != nil {
 		return err
 	}
 	defer dir.Close()
 	info, err := dir.Stat(".")
 	if err != nil || !os.SameFile(expected, info) {
-		return errors.New("build directory changed before removal")
+		return errors.New("worktree directory changed before removal")
 	}
 	entries, err := fs.ReadDir(dir.FS(), ".")
 	if err != nil {

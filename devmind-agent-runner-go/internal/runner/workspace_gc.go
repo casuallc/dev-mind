@@ -6,7 +6,7 @@ import (
 	"time"
 )
 
-func (r *runner) sweepBuildWorkspaces(ctx context.Context) {
+func (r *runner) sweepWorkspaces(ctx context.Context) {
 	defer r.children.Done()
 	timer := time.NewTimer(r.gcInitialDelay)
 	defer timer.Stop()
@@ -16,12 +16,13 @@ func (r *runner) sweepBuildWorkspaces(ctx context.Context) {
 			return
 		case <-timer.C:
 		}
-		removed, err := r.workspaces.SweepBuilds(ctx, r.buildRetention)
+		builds, buildErr := r.workspaces.SweepBuilds(ctx, r.buildRetention)
+		sessions, sessionErr := r.workspaces.SweepSessions(ctx, r.sessionRetention)
 		if ctx.Err() != nil {
 			return
 		}
-		if removed != 0 || err != nil {
-			log.Printf("build workspace retention: removed=%d, incomplete=%t", removed, err != nil)
+		if builds != 0 || sessions != 0 || buildErr != nil || sessionErr != nil {
+			log.Printf("workspace retention: builds=%d, sessions=%d, incomplete=%t", builds, sessions, buildErr != nil || sessionErr != nil)
 		}
 		timer.Reset(r.gcInterval)
 	}

@@ -23,25 +23,27 @@ const unsupported = "This Go runner does not support this operation"
 type frame = protocol.Frame
 
 type Options struct {
-	Endpoint         *url.URL
-	TLSConfig        *tls.Config
-	Token            string
-	Claude           string
-	ClaudeConfigDir  string
-	MaxConcurrent    int
-	WorkspaceRoot    string
-	WorklogRoot      string
-	ProjectPaths     map[string]string
-	ExecAllowlist    []string
-	Labels           []string
-	ToolchainPaths   map[string]string
-	ToolchainRefresh time.Duration
-	ServiceName      string
-	WindowsService   string
-	BuildRetention   time.Duration
-	GCInitialDelay   time.Duration
-	GCInterval       time.Duration
-	Version          string
+	Endpoint          *url.URL
+	TLSConfig         *tls.Config
+	Token             string
+	Claude            string
+	ClaudeConfigDir   string
+	MaxConcurrent     int
+	WorkspaceRoot     string
+	WorklogRoot       string
+	ProjectPaths      map[string]string
+	ExecAllowlist     []string
+	Labels            []string
+	ToolchainPaths    map[string]string
+	ToolchainRefresh  time.Duration
+	ServiceName       string
+	WindowsService    string
+	BuildRetention    time.Duration
+	SessionRetention  time.Duration
+	WorktreeRetention time.Duration
+	GCInitialDelay    time.Duration
+	GCInterval        time.Duration
+	Version           string
 }
 
 type config struct {
@@ -70,6 +72,7 @@ func Run(ctx context.Context, opts Options) error {
 		identity:          detectRuntimeIdentity(opts.ServiceName, opts.WindowsService),
 		workspaceBytes:    -1,
 		buildRetention:    opts.BuildRetention,
+		sessionRetention:  workspace.SessionRetention{Sessions: opts.SessionRetention, Worktrees: opts.WorktreeRetention, WorklogRoot: opts.WorklogRoot},
 		gcInitialDelay:    opts.GCInitialDelay,
 		gcInterval:        opts.GCInterval,
 	}
@@ -102,6 +105,7 @@ type runner struct {
 	identity          runtimeIdentity
 	workspaceBytes    int64
 	buildRetention    time.Duration
+	sessionRetention  workspace.SessionRetention
 	gcInitialDelay    time.Duration
 	gcInterval        time.Duration
 }
@@ -121,9 +125,9 @@ func (r *runner) run(ctx context.Context) {
 	r.children.Add(2)
 	go r.refreshToolchain(ctx)
 	go r.refreshWorkspaceUsage(ctx, workspaceUsageInterval)
-	if r.buildRetention > 0 && r.gcInterval > 0 {
+	if r.gcInterval > 0 && (r.buildRetention > 0 || r.sessionRetention.Sessions > 0 || r.sessionRetention.Worktrees > 0) {
 		r.children.Add(1)
-		go r.sweepBuildWorkspaces(ctx)
+		go r.sweepWorkspaces(ctx)
 	}
 	control.Run(ctx, control.Options{Endpoint: r.endpoint, TLSConfig: r.tlsConfig, Token: r.token}, control.Callbacks{
 		Connected:    r.connected,

@@ -45,7 +45,7 @@ func (m *Manager) OpenBuild(ctx context.Context, project, id, branch, commit str
 	release := sync.OnceFunc(func() { m.active.Delete(lease) })
 	return &Directory{
 		Root:        root,
-		beforeClose: func() error { return touchBuild(root) },
+		beforeClose: func() error { return touchWorkspace(root) },
 		cleanup: func() error {
 			release()
 			return nil
@@ -65,7 +65,7 @@ func (m *Manager) prepareBuild(ctx context.Context, project *os.Root, relative, 
 		if !info.IsDir() || repo.verifyCache(ctx, project, "main") != nil || !belongsToCache(ctx, cache, dir) {
 			return nil, errors.New("build directory belongs to another repository")
 		}
-		registry, err := buildWorktrees(ctx, cache)
+		registry, err := registeredWorktrees(ctx, cache)
 		if err != nil {
 			return nil, err
 		}
@@ -73,7 +73,7 @@ func (m *Manager) prepareBuild(ctx context.Context, project *os.Root, relative, 
 		if !ok || entry.prunable {
 			return nil, errors.New("build directory is not a registered worktree")
 		}
-		if entry.expiring {
+		if entry.lockReason == buildExpiryReason {
 			return nil, errors.New("build workspace is pending retention cleanup")
 		}
 	} else if !errors.Is(err, os.ErrNotExist) {
@@ -105,17 +105,17 @@ func (m *Manager) prepareBuild(ctx context.Context, project *os.Root, relative, 
 	if err != nil {
 		return nil, err
 	}
-	if err := touchBuild(root); err != nil {
+	if err := touchWorkspace(root); err != nil {
 		root.Close()
 		return nil, err
 	}
 	return root, nil
 }
 
-func touchBuild(root *os.Root) error {
+func touchWorkspace(root *os.Root) error {
 	now := time.Now()
 	if err := root.Chtimes(".", now, now); err != nil {
-		return errors.New("could not update the build workspace last-use time")
+		return errors.New("could not update the workspace last-use time")
 	}
 	return nil
 }
