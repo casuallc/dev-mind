@@ -7,9 +7,9 @@ import (
 )
 
 const (
-	Version        = 2
-	WorklogVersion = 5
-	MaxFrame       = 16 << 20
+	Version          = 2
+	WorkspaceVersion = 10
+	MaxFrame         = 16 << 20
 
 	CloseUnauthorized = 1008
 	CloseReplaced     = 4000
@@ -41,9 +41,7 @@ type Launch struct {
 	Repos           []Repository      `json:"repos"`
 	ContextManifest json.RawMessage   `json:"contextManifest"`
 	Env             map[string]string `json:"env"`
-	Proxy           struct {
-		URL string `json:"url"`
-	} `json:"proxy"`
+	Proxy           *NodeProxy        `json:"proxy"`
 }
 
 type Repository struct {
@@ -85,9 +83,7 @@ type WorkspaceMutation struct {
 	DiscardChanges     bool         `json:"discardChanges"`
 	GitAuthorName      string       `json:"gitAuthorName"`
 	GitAuthorEmail     string       `json:"gitAuthorEmail"`
-	Proxy              struct {
-		URL string `json:"url"`
-	} `json:"proxy"`
+	Proxy              *NodeProxy   `json:"proxy"`
 }
 
 type WorkspaceQuery struct {
@@ -105,9 +101,40 @@ type Exec struct {
 	Env         map[string]string `json:"env"`
 	Repo        *BuildRepository  `json:"repo"`
 	Bundle      *ExecBundle       `json:"bundle"`
-	Proxy       struct {
-		URL string `json:"url"`
-	} `json:"proxy"`
+	Proxy       *NodeProxy        `json:"proxy"`
+}
+
+type NodeProxy struct {
+	URL    string   `json:"url"`
+	Scopes []string `json:"scopes"`
+}
+
+func (p *NodeProxy) Valid() bool {
+	if p == nil || p.URL == "" {
+		return true
+	}
+	u, err := url.Parse(p.URL)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") ||
+		u.Hostname() == "" || u.User != nil || len(p.Scopes) == 0 {
+		return false
+	}
+	for _, scope := range p.Scopes {
+		if scope != "git" && scope != "claude" && scope != "exec" {
+			return false
+		}
+	}
+	return true
+}
+
+func (p *NodeProxy) For(scope string) string {
+	if p != nil {
+		for _, next := range p.Scopes {
+			if next == scope {
+				return p.URL
+			}
+		}
+	}
+	return ""
 }
 
 type ExecBundle struct {
@@ -140,6 +167,8 @@ func DecodeCommand(data []byte) (Command, error) {
 		command.Payload = new(WorkspaceQuery)
 	case "exec":
 		command.Payload = new(Exec)
+	case "worklog_push":
+		command.Payload = new(WorkspaceMutation)
 	}
 	command.Size = len(data)
 	if command.Payload != nil {

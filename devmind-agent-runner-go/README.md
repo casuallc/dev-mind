@@ -45,7 +45,7 @@ go run ./cmd/package-runner -version v0.1.0
 
 使用 `worklogRoot` 或 `-worklog-root` 指定工作日志草稿根目录，缺省为服务账号的 `~/worklog`。每个用户使用自己的持久目录，已有草稿和 Git 元数据会保留。
 
-`execAllowlist` 默认为空。默认模式按程序名或绝对路径逐行执行字面参数。显式设置 `execShell`（例如 `bash` 或 Git Bash 的绝对路径）时，节点上报协议 v5，并使用与 Java runner 一致的整段脚本执行方式、逐行首项前缀匹配和内置命令豁免。此兼容模式由管理员授权整段脚本，适用于可信的项目构建和部署步骤。配置中的 `workDir` 是无仓库且无项目映射时的执行目录，缺省为 `workspaceRoot/work`。CAP-66 可通过 `scanToolPaths` 为 `sca`、`sast` 和 `secrets` 指定二进制或工具目录。
+`execAllowlist` 默认为空。默认模式按程序名或绝对路径逐行执行字面参数。显式设置 `execShell`（例如 `bash` 或 Git Bash 的绝对路径）时，节点上报协议 v10，并使用与 Java runner 一致的整段脚本执行方式、逐行首项前缀匹配和内置命令豁免。此兼容模式由管理员授权整段脚本，适用于可信的项目构建和部署步骤。配置中的 `workDir` 是无仓库且无项目映射时的执行目录，缺省为 `workspaceRoot/work`。CAP-66 可通过 `scanToolPaths` 为 `sca`、`sast` 和 `secrets` 指定二进制或工具目录。
 
 `labels` 配置节点标签数组。只在非空时随 hello 上报，服务端据此更新节点标签。
 
@@ -105,18 +105,18 @@ Go runner 直接接入 Windows Service Control Manager。安装后开机启动�
 
 - Claude 问答支持图文和文件输入、场景上下文包（schema 1/2，最大 64 MiB）、授权回复、同节点续接、结束、取消、心跳和重连对账。
 - 无远程仓库的项目会话支持本地项目路径映射及 Git 提交署名。
-- 单仓和多仓 worktree 的准备、复用及释放可通过 Go 模块验证。多仓独立缓存位于 `<project>/<owner>/<repo>/main`，代码位于 `worktrees/<key>/<repo>`，无工作区键的存量会话继续使用 `work/<repo>`。释放帧拒绝活动工作区，默认保留远端分支。平台的仓库会话继续由 Java runner 提供，Go 当前上报 v2。
+- 支持平台分配的带键工作区。单仓和多仓支持准备、复用及释放。多仓独立缓存位于 `<project>/<owner>/<repo>/main`，代码位于 `worktrees/<key>/<repo>`，无工作区键的存量会话继续使用 `work/<repo>`。释放帧拒绝活动工作区，默认保留远端分支。
 - 工作区视图处理目录树、文本预览、相对 HEAD 的文件差异和 Git 状态。运行中会话按工具事件和定期轮询推送状态，已结束的托管会话可在同一 runner 进程中继续查询，工作区释放后失效。查询帧的真实平台调用仍受 v11 门控。
 - `workspace_finalize` 校验工作区归属，在临时 worktree 合并并以普通 push 更新基线。冲突和推送失败保留原 worktree，多仓可重试失败项。带工作区键的会话收口后保留 worktree 并尝试快进旧分支，旧布局在成功后清理。平台收口仍受 v7 门控，带工作区键的请求需 v10。操作者署名和远端分支清理沿用 v12、v19 可选字段。
 - 已登记工作目录的会话支持退出前回传 `.devmind/output/`。文本走 JSON，二进制走附件接口，上传失败以事件报告并保留进程退出码。即时回传和工作日志会话可通过 Go 模块验证，平台入口分别受 v4、v5 门控。工作日志回传按会话启动时间过滤历史产物，保留 10 分钟宽限。
 - 普通 exec 支持本地目录、指定 Git 分支或提交的构建 worktree、同执行链目录复用、stdout/stderr 和进程树超时。CAP-56 的评测和微调执行包支持下载、ZIP 校验、临时解包与参数绑定。
 - CAP-104 程序型用例包支持凭节点令牌下载、校验响应 SHA-256、树形解包、输入文件注入，并通过 `exec_log` 分片回传结果和附件。命令沿用节点执行模式的 `execAllowlist` 规则。执行前探测 Java、Node 或 Python 运行时。下发的 PATH 和 JAVA_HOME 可选择节点侧 `toolchainPaths`、PATH 或 JAVA_HOME 已授权的运行时，缺少运行时或版本不符时按 `[toolchain]` 语义阻断执行。
-- Go 节点默认上报 v2。显式配置 `execShell` 后上报 v5，包含普通 exec（v3）、运行中产物回传（v4）和持久工作日志会话（v5）。同一用户的工作日志目录同时只承载一个 Go 会话，旧草稿按时间过滤，合格的文本和二进制附件在回复采集完成前上报。决策实验室及程序型用例包分别受 v14、v24 门控。
-- 节点代理、终端、构建、文件浏览和平台自升级由 Java runner 提供。
+- Go 节点默认上报 v2。显式配置 `execShell` 后上报 v10，覆盖普通 exec、运行中产物回传、持久工作日志会话和固定仓库工作区。节点代理可按 `git`、`claude`、`exec` 配置，代理更新从后续任务起生效。决策实验室及程序型用例包分别受 v14、v24 门控。
+- 平台终端、构建、文件浏览和自升级的完整流程仍由 Java runner 提供。
 
 ## 隔离回归
 
-先按仓库 E2E 指南构建服务端。在本目录执行下列 Windows 示例，使用实际 DevMind 服务端和模拟 Claude CLI 验证图文问答、场景上下文和项目路径映射。
+先按仓库 E2E 指南构建服务端。在本目录执行下列 Windows 示例，使用实际 DevMind 服务端和模拟 Claude CLI 验证图文问答、场景上下文、项目路径映射和固定工作区收口。
 
 ```powershell
 go build -o ../tmp/go-runner/devmind-agent-runner-go.exe ./cmd/devmind-agent-runner-go
@@ -125,5 +125,6 @@ $env:E2E_GO_RUNNER = (Resolve-Path ../tmp/go-runner/devmind-agent-runner-go.exe)
 $env:E2E_GO_CLAUDE_FIXTURE = (Resolve-Path ../tmp/go-runner/claude-fixture.exe).Path
 python ../tests/e2e/run.py --suite regression --isolated --case regression.chat-
 python ../tests/e2e/run.py --suite regression --isolated --case regression.session-mapped-workspace
+python ../tests/e2e/run.py --suite regression --isolated --case regression.fixed-workspace-finalize
 Remove-Item Env:E2E_GO_RUNNER, Env:E2E_GO_CLAUDE_FIXTURE
 ```

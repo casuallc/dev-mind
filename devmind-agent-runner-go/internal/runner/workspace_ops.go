@@ -31,11 +31,12 @@ func (r *runner) startWorkspaceMutation(ctx context.Context, link *control.Link,
 		return
 	}
 	req := command.Payload.(*protocol.WorkspaceMutation)
-	if req.Proxy.URL != "" {
-		ack["error"] = "Configured workspace proxy is unsupported"
+	if !r.applyProxy(req.Proxy) {
+		ack["error"] = "Invalid node proxy"
 		link.Send(ack)
 		return
 	}
+	ctx = workspace.WithGitProxy(ctx, r.nodeProxy.Load().For("git"))
 	r.workspaceJobs++
 	r.children.Add(1)
 	go func() {

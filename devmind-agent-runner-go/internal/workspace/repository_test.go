@@ -8,6 +8,22 @@ import (
 	"testing"
 )
 
+func TestRepositoryLocalFileURL(t *testing.T) {
+	if err := (Repository{RemoteURL: "file:///repo/example.git"}).validateRemote(); err != nil {
+		t.Fatal(err)
+	}
+	for _, repo := range []Repository{
+		{RemoteURL: "file://server/repo/example.git"},
+		{RemoteURL: "file:////server/repo/example.git"},
+		{RemoteURL: "file:///repo/example.git", Token: "fixture"},
+		{RemoteURL: "file:///repo/%00example.git"},
+	} {
+		if err := repo.validateRemote(); err == nil {
+			t.Errorf("accepted invalid file remote %q", repo.RemoteURL)
+		}
+	}
+}
+
 func TestManagedWorktreeReopensWithoutDiscardingChanges(t *testing.T) {
 	ctx := context.Background()
 	manager, err := Open(t.TempDir(), nil)

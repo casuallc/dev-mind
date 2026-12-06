@@ -30,6 +30,11 @@ func (r *runner) startExec(ctx context.Context, link *control.Link, command prot
 		return
 	}
 	req := command.Payload.(*protocol.Exec)
+	if !r.applyProxy(req.Proxy) {
+		link.Send(frame{"type": "exec_exit", "execId": command.ExecID, "code": -1, "error": "Invalid node proxy"})
+		return
+	}
+	proxy := r.nodeProxy.Load()
 	if r.executions == nil {
 		r.executions = make(map[string]struct{})
 	}
@@ -71,7 +76,7 @@ func (r *runner) startExec(ctx context.Context, link *control.Link, command prot
 			}
 			send(frame{"type": "exec_log", "execId": id, "stream": stream, "chunk": chunk})
 		}
-		code, err := r.executeJob(jobCtx, req, emit)
+		code, err := r.executeJob(workspace.WithGitProxy(jobCtx, proxy.For("git")), req, proxy.For("exec"), emit)
 		exit := frame{"type": "exec_exit", "execId": id, "code": code}
 		if errors.Is(err, context.DeadlineExceeded) {
 			exit["timedOut"] = true
@@ -90,10 +95,7 @@ func (r *runner) startExec(ctx context.Context, link *control.Link, command prot
 	}()
 }
 
-func (r *runner) executeJob(ctx context.Context, req *protocol.Exec, emit func(string, string)) (int, error) {
-	if req.Proxy.URL != "" {
-		return -1, errors.New("configured proxies are unsupported")
-	}
+func (r *runner) executeJob(ctx context.Context, req *protocol.Exec, proxy string, emit func(string, string)) (int, error) {
 	timeout := 1800 * time.Second
 	if req.TimeoutSec != nil {
 		if *req.TimeoutSec < 1 || *req.TimeoutSec > (math.MaxInt64/int64(time.Second))-120 {
@@ -105,7 +107,7 @@ func (r *runner) executeJob(ctx context.Context, req *protocol.Exec, emit func(s
 	if err != nil {
 		return -1, err
 	}
-	values, err := execjob.WithScanPath(req.Env, r.scanToolPaths)
+	values, err := execjob.WithScanPath(proxyEnvironment(req.Env, proxy, false), r.scanToolPaths)
 	if err != nil {
 		return -1, err
 	}

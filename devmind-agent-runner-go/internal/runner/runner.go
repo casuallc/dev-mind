@@ -9,6 +9,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"devmind-agent-runner-go/internal/control"
@@ -88,6 +89,7 @@ func Run(ctx context.Context, opts Options) error {
 
 type runner struct {
 	config
+	nodeProxy         atomic.Pointer[protocol.NodeProxy]
 	workspaces        *workspace.Manager
 	worklogRoot       string
 	version           string
@@ -158,7 +160,7 @@ func (r *runner) connected(link *control.Link) {
 	}
 	protocolVersion := protocol.Version
 	if r.execShell != "" {
-		protocolVersion = protocol.WorklogVersion
+		protocolVersion = protocol.WorkspaceVersion
 	}
 	hello := frame{"type": "hello", "os": runtime.GOOS + " / " + runtime.GOARCH,
 		"capabilities": "claude", "version": r.version, "protocolVersion": protocolVersion, "activeSessions": active}
@@ -191,7 +193,7 @@ func (r *runner) dispatch(ctx context.Context, l *control.Link, command protocol
 		switch {
 		case (f.Kind != "chat" && f.Kind != "session" && f.Kind != "worklog" && f.Kind != "") ||
 			((f.Kind == "chat" || f.Kind == "worklog") && (f.Repo != nil || len(f.Repos) > 0)) ||
-			!validLaunchEnv(f.Env) || f.Proxy.URL != "":
+			!validLaunchEnv(f.Env) || !r.applyProxy(f.Proxy):
 			ack["error"] = unsupported
 		case f.Kind == "worklog" && !workspace.ValidWorklogOwner(f.WorklogOwner):
 			ack["error"] = "Invalid worklog workspace owner"
@@ -209,7 +211,7 @@ func (r *runner) dispatch(ctx context.Context, l *control.Link, command protocol
 				s = &session{cancel: cancel, input: make(chan protocol.Command, 8)}
 				r.sessions[command.SessionID] = s
 				r.children.Add(1)
-				go r.runSession(ctx, sessionCtx, s, command.SessionID, f)
+				go r.runSession(ctx, sessionCtx, s, command.SessionID, f, r.nodeProxy.Load())
 			}
 			return
 		}
@@ -241,6 +243,10 @@ func (r *runner) dispatch(ctx context.Context, l *control.Link, command protocol
 	case "collect_output":
 		r.startOutputCollect(ctx, l, s, command.SessionID)
 	case "worklog_push":
+		if !r.applyProxy(command.Payload.(*protocol.WorkspaceMutation).Proxy) {
+			l.Send(frame{"type": "worklog_push_ack", "requestId": command.RequestID, "ok": false, "detail": "Invalid node proxy"})
+			return
+		}
 		l.Send(frame{"type": "worklog_push_ack", "requestId": command.RequestID, "ok": true,
 			"detail": "CAP-74 起工作日志推送由服务端执行"})
 	case "workspace_release", "workspace_finalize":
@@ -257,7 +263,8 @@ func (r *runner) dispatch(ctx context.Context, l *control.Link, command protocol
 func validLaunchEnv(env map[string]string) bool {
 	for key, value := range env {
 		switch key {
-		case "GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_COMMITTER_NAME", "GIT_COMMITTER_EMAIL":
+		case "GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_COMMITTER_NAME", "GIT_COMMITTER_EMAIL",
+			"HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy", "NO_PROXY", "no_proxy":
 			if strings.ContainsRune(value, 0) {
 				return false
 			}

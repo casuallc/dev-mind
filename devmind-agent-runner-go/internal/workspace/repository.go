@@ -258,10 +258,18 @@ func (r Repository) validateRemote() error {
 		return errors.New("Git token requires an HTTPS remote")
 	}
 	u, err := url.Parse(r.RemoteURL)
+	if err == nil && u.Scheme == "file" && u.Host == "" && u.User == nil &&
+		u.RawQuery == "" && !u.ForceQuery && u.Fragment == "" && strings.HasPrefix(u.Path, "/") &&
+		!strings.HasPrefix(u.Path, "//") && !strings.ContainsAny(u.Path, "\r\n\x00\\") {
+		if r.Token == "" {
+			return nil
+		}
+		return errors.New("Git token requires an HTTPS remote")
+	}
 	if err != nil || u.Hostname() == "" || u.RawQuery != "" || u.Fragment != "" ||
 		(u.Scheme != "https" && u.Scheme != "http" && u.Scheme != "ssh") ||
 		(u.User != nil && (u.Scheme != "ssh" || u.User.String() != u.User.Username())) {
-		return errors.New("use an absolute local path or an HTTP(S)/SSH Git URL without embedded credentials")
+		return errors.New("use an absolute local path, a local file URL, or an HTTP(S)/SSH Git URL without embedded credentials")
 	}
 	if r.Token != "" && u.Scheme != "https" {
 		return errors.New("Git token requires an HTTPS remote")
@@ -464,7 +472,21 @@ func git(ctx context.Context, dir string, args ...string) (string, error) {
 	return runGit(ctx, time.Minute, dir, nil, args...)
 }
 
+type gitProxyKey struct{}
+
+// WithGitProxy carries the node proxy for Git network commands without
+// persisting it in repository configuration or affecting local Git commands.
+func WithGitProxy(ctx context.Context, proxy string) context.Context {
+	if proxy == "" {
+		return ctx
+	}
+	return context.WithValue(ctx, gitProxyKey{}, proxy)
+}
+
 func (r Repository) networkGit(ctx context.Context, timeout time.Duration, dir string, args ...string) (string, error) {
+	if proxy, _ := ctx.Value(gitProxyKey{}).(string); proxy != "" {
+		args = append([]string{"-c", "http.proxy=" + proxy}, args...)
+	}
 	var env []string
 	if r.Token != "" {
 		auth := base64.StdEncoding.EncodeToString([]byte("oauth2:" + r.Token))

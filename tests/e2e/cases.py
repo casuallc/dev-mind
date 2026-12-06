@@ -400,7 +400,7 @@ class Regression(unittest.TestCase):
                 str(runner), "-config", str(config), "-server-url", server_url,
                 "-workspace-root", str(folder / "workspaces"),
                 "-claude-path", str(Path(claude).resolve()),
-            ], environment, min_protocol=5 if shell_exec else 2)
+            ], environment, min_protocol=10 if shell_exec else 2)
         jar_source = ROOT / "devmind-agent-runner" / "target" / "devmind-agent-runner.jar"
         self.assertTrue(jar_source.is_file(),
                         "runner jar missing; build with mvn -q install -DskipTests")
@@ -1271,6 +1271,80 @@ echo shell-stderr >&2""")
             observed = [(ev["type"], (ev.get("content") or "")[:200]) for ev in events[-5:]]
             self.assertLess(time.monotonic(), deadline, f"项目映射会话未就绪，最后事件 {observed}")
             time.sleep(0.2)
+
+    def test_fixed_workspace_finalize(self):
+        name = "e2e-fixed-workspace-" + uuid.uuid4().hex[:8]
+        origin = self.workspace / (name + ".git")
+        source = self.workspace / name
+
+        def git(cwd, *args):
+            return subprocess.check_output([
+                "git", "-c", "user.name=E2E Fixture", "-c", "user.email=e2e@devmind.local",
+                "-c", "commit.gpgsign=false", *args], cwd=cwd, stderr=subprocess.STDOUT).strip()
+
+        git(self.workspace, "init", "--bare", "--initial-branch=main", str(origin))
+        git(self.workspace, "init", "--initial-branch=main", str(source))
+        (source / "message.txt").write_bytes(b"initial\n")
+        git(source, "add", "message.txt")
+        git(source, "commit", "-m", "initial fixture")
+        git(source, "push", origin.as_uri(), "main")
+
+        project = self.api.request("POST", "/projects", {
+            "name": name, "sourceType": "CLONE", "remoteUrl": origin.as_uri(), "defaultBranch": "main"})
+        project_id = str(project["id"])
+        self.addCleanup(self.api.request, "DELETE", f"/projects/{project_id}")
+        deadline = time.monotonic() + 30
+        while True:
+            project = self.api.request("GET", f"/projects/{project_id}")
+            if project["cloneStatus"] == "READY":
+                break
+            self.assertLess(time.monotonic(), deadline, f"测试仓库未就绪 {project.get('cloneError')}")
+            time.sleep(0.2)
+
+        node = self._cap104_start_runner(name, go_chat=bool(os.environ.get("E2E_GO_RUNNER")), shell_exec=True)
+        session = self.api.request("POST", "/sessions", {
+            "projectId": project_id, "agentNodeId": node, "taskSpec": name})
+        sid = session["id"]
+        session_path = f"/sessions/{sid}"
+        self.addCleanup(self.api.request, "DELETE", session_path)
+        deadline = time.monotonic() + 30
+        while True:
+            copies = list(self.workspace.glob(f"runner-*/workspaces/{project_id}/*/worktrees/sid-{sid}"))
+            events = self.api.request("GET", f"{session_path}/events?afterSeq=-1")
+            if len(copies) == 1 and any(ev["type"] == "assistant" for ev in events):
+                worktree = copies[0]
+                break
+            observed = [(ev["type"], (ev.get("content") or "")[:200]) for ev in events[-5:]]
+            self.assertLess(time.monotonic(), deadline, f"固定工作区会话未就绪，最后事件 {observed}")
+            time.sleep(0.2)
+
+        self.assertEqual("OPEN", self.api.request("GET", session_path)["workspaceState"])
+        self.api.request("DELETE", session_path + "/workspace", expected=409)
+        tracked = worktree / "message.txt"
+        self.assertEqual(b"initial", tracked.read_bytes().strip())
+        branch = git(worktree, "branch", "--show-current").decode()
+        self.assertTrue(branch)
+        tracked.write_bytes(b"updated\n")
+        self.api.request("POST", session_path + "/finish")
+        self._cap109_wait_status(sid, ("DONE",), timeout=30)
+
+        self.api.request("POST", session_path + "/finalize", {"discardChanges": False}, expected=409)
+        self.assertEqual(b"updated", tracked.read_bytes().strip())
+        self.assertEqual(b"initial", git(origin, "show", "main:message.txt"))
+        self.assertEqual("OPEN", self.api.request("GET", session_path)["workspaceState"])
+
+        git(worktree, "add", "message.txt")
+        git(worktree, "commit", "-m", "update fixture")
+        self.assertTrue(self.api.request("POST", session_path + "/finalize", {"discardChanges": False})["ok"])
+        self.assertEqual("FINALIZED", self.api.request("GET", session_path)["workspaceState"])
+        self.assertEqual(b"updated", git(origin, "show", "main:message.txt"))
+        self.assertEqual(b"updated", git(origin, "show", f"{branch}:message.txt"))
+        self.assertTrue(worktree.is_dir())
+
+        self.assertTrue(self.api.request("DELETE", session_path + "/workspace")["ok"])
+        self.assertEqual("RELEASED", self.api.request("GET", session_path)["workspaceState"])
+        self.assertFalse(worktree.exists())
+        self.assertEqual(b"updated", git(origin, "show", f"{branch}:message.txt"))
 
     def test_session_create_attachments_in_view(self):
         # CAP-68 FR-07 补充：创建附带附件要随 SessionView 回显（开场任务气泡的数据源），

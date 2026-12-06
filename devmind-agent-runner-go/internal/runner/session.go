@@ -30,10 +30,10 @@ type session struct {
 	collectLink   *control.Link
 }
 
-func (r *runner) runSession(service, ctx context.Context, s *session, id string, f *protocol.Launch) {
+func (r *runner) runSession(service, ctx context.Context, s *session, id string, f *protocol.Launch, proxy *protocol.NodeProxy) {
 	defer r.children.Done()
 	defer s.cancel()
-	code := r.runClaude(service, ctx, s, id, f)
+	code := r.runClaude(service, workspace.WithGitProxy(ctx, proxy.For("git")), s, id, f, proxy.For("claude"))
 
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -49,7 +49,7 @@ func (r *runner) runSession(service, ctx context.Context, s *session, id string,
 	}
 }
 
-func (r *runner) runClaude(service, ctx context.Context, s *session, id string, f *protocol.Launch) int {
+func (r *runner) runClaude(service, ctx context.Context, s *session, id string, f *protocol.Launch, proxy string) int {
 	fail := func(message string) int {
 		if ctx.Err() != nil {
 			return -1
@@ -79,7 +79,7 @@ func (r *runner) runClaude(service, ctx context.Context, s *session, id string, 
 	cmd := exec.CommandContext(ctx, r.claude, claude.Args(f.Model, f.PermissionMode, f.ResumeSessionID)...)
 	cmd.Dir = shared.Name()
 	cmd.Env = append(cmd.Environ(), "CLAUDE_CONFIG_DIR="+r.claudeConfigDir)
-	for key, value := range f.Env {
+	for key, value := range proxyEnvironment(f.Env, proxy, true) {
 		cmd.Env = append(cmd.Env, key+"="+value)
 	}
 	cmd.WaitDelay = 2 * time.Second

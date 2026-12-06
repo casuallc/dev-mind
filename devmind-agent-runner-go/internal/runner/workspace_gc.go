@@ -4,6 +4,8 @@ import (
 	"context"
 	"log"
 	"time"
+
+	"devmind-agent-runner-go/internal/workspace"
 )
 
 func (r *runner) sweepWorkspaces(ctx context.Context) {
@@ -16,8 +18,9 @@ func (r *runner) sweepWorkspaces(ctx context.Context) {
 			return
 		case <-timer.C:
 		}
-		builds, buildErr := r.workspaces.SweepBuilds(ctx, r.buildRetention)
-		sessions, sessionErr := r.workspaces.SweepSessions(ctx, r.sessionRetention)
+		operation := workspace.WithGitProxy(ctx, r.nodeProxy.Load().For("git"))
+		builds, buildErr := r.workspaces.SweepBuilds(operation, r.buildRetention)
+		sessions, sessionErr := r.workspaces.SweepSessions(operation, r.sessionRetention)
 		if ctx.Err() != nil {
 			return
 		}

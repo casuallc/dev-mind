@@ -166,6 +166,13 @@
       "cap": "CAP-34"
     },
     {
+      "id": "regression.fixed-workspace-finalize",
+      "test": "Regression.test_fixed_workspace_finalize",
+      "suite": "regression",
+      "owner": "session",
+      "cap": "CAP-51"
+    },
+    {
       "id": "regression.session-create-attachments-in-view",
       "test": "Regression.test_session_create_attachments_in_view",
       "suite": "regression",
