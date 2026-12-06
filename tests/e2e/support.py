@@ -12,7 +12,7 @@ class Api:
         self.token = token
         self.context = ssl._create_unverified_context() if insecure else ssl.create_default_context()
 
-    def request(self, method, path, body=None, expected=200, authenticated=True):
+    def request(self, method, path, body=None, expected=200, authenticated=True, *, response_text=False):
         headers = {"Content-Type": "application/json; charset=UTF-8"}
         if authenticated and self.token:
             headers["Authorization"] = "Bearer " + self.token
@@ -26,6 +26,8 @@ class Api:
         # Never include response bodies or headers: they may contain credentials.
         if status != expected:
             raise AssertionError(f"{method} {path}: HTTP {status}, expected {expected}")
+        if response_text:
+            return raw.decode("utf-8")
         return json.loads(raw.decode("utf-8")) if raw else None
 
     def upload(self, path, filename, content, fields=None, expected=200,

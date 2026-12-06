@@ -160,7 +160,7 @@ func (r *runner) connected(link *control.Link) {
 	}
 	protocolVersion := protocol.Version
 	if r.execShell != "" {
-		protocolVersion = protocol.WorkspaceVersion
+		protocolVersion = protocol.ExecutionBundleVersion
 	}
 	hello := frame{"type": "hello", "os": runtime.GOOS + " / " + runtime.GOARCH,
 		"capabilities": "claude", "version": r.version, "protocolVersion": protocolVersion, "activeSessions": active}

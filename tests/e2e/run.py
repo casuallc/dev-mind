@@ -79,6 +79,10 @@ def isolated_app(folder):
         probe.bind(("127.0.0.1", port))
     data = folder / "data"
     data.mkdir()
+    lab_scripts = folder / "lab-scripts"
+    lab_scripts.mkdir()
+    for entry in ("laya_eval.py", "laya_train.py"):
+        shutil.copyfile(ROOT / "tests" / "fixtures" / "decision-lab-runner.py", lab_scripts / entry)
     env = os.environ.copy()
     # Configuration lives outside the repo and explicitly replaces config search paths.
     config = {"server.address": "127.0.0.1", "server.port": port,
@@ -95,6 +99,7 @@ def isolated_app(folder):
               "devmind.test.assets.root-dir": str(data / "test-assets"),
               "devmind.worklog.daily-enabled": False, "devmind.worklog.weekly-enabled": False,
               "devmind.worklog.git-import-enabled": False,
+              "devmind.decision-lab.scripts-dir": str(lab_scripts),
               # CAP-66：报告上行端点拼给 runner；情报同步走外网，隔离环境关闭（富化由单测覆盖）
               "devmind.security.server-url": f"http://127.0.0.1:{port}",
               "devmind.security.intel-enabled": False}

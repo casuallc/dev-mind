@@ -166,6 +166,13 @@
       "cap": "CAP-34"
     },
     {
+      "id": "regression.decision-lab-runner-bundles",
+      "test": "Regression.test_decision_lab_runner_bundles",
+      "suite": "regression",
+      "owner": "decision-lab",
+      "cap": "CAP-56"
+    },
+    {
       "id": "regression.fixed-workspace-finalize",
       "test": "Regression.test_fixed_workspace_finalize",
       "suite": "regression",

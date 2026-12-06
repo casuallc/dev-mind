@@ -1,5 +1,6 @@
 """Official cases: independent fixtures, explicit assertions, cleanup registered first."""
 import base64
+import hashlib
 import io
 import os
 import shutil
@@ -360,7 +361,8 @@ class Regression(unittest.TestCase):
         node_id, _ = self._cap104_issue_node(name)
         return node_id
 
-    def _cap104_start_runner(self, name, *, go_chat=False, project_paths=None, workspace_seed=None, shell_exec=False):
+    def _cap104_start_runner(self, name, *, go_chat=False, project_paths=None, workspace_seed=None,
+                             shell_exec=False, exec_allowlist=("bash",)):
         node_id, token = self._cap104_issue_node(name)
         folder = self.workspace / ("runner-" + uuid.uuid4().hex[:8])
         folder.mkdir()
@@ -390,7 +392,7 @@ class Regression(unittest.TestCase):
             if shell_exec:
                 bash = shutil.which("bash")
                 self.assertTrue(bash, "bash not found on PATH")
-                settings.update(execShell=str(Path(bash).resolve()), execAllowlist=["bash"],
+                settings.update(execShell=str(Path(bash).resolve()), execAllowlist=list(exec_allowlist),
                                 workDir="work")
                 environment["PATH"] = str(Path(bash).parent) + os.pathsep + environment.get("PATH", "")
             if workspace_seed is not None:
@@ -400,7 +402,7 @@ class Regression(unittest.TestCase):
                 str(runner), "-config", str(config), "-server-url", server_url,
                 "-workspace-root", str(folder / "workspaces"),
                 "-claude-path", str(Path(claude).resolve()),
-            ], environment, min_protocol=13 if shell_exec else 2)
+            ], environment, min_protocol=14 if shell_exec else 2)
         jar_source = ROOT / "devmind-agent-runner" / "target" / "devmind-agent-runner.jar"
         self.assertTrue(jar_source.is_file(),
                         "runner jar missing; build with mvn -q install -DskipTests")
@@ -415,7 +417,7 @@ class Regression(unittest.TestCase):
             f"serverUrl={server_url}",
             f"token={token}",
             "executor=fake",
-            "execAllowlist=bash",
+            "execAllowlist=" + ",".join(exec_allowlist),
             f"execShell={Path(bash).as_posix()}",
             f"workDir={(folder / 'work').as_posix()}",
             f"workspaceRoot={(folder / 'workspaces').as_posix()}",
@@ -1271,6 +1273,94 @@ echo shell-stderr >&2""")
             observed = [(ev["type"], (ev.get("content") or "")[:200]) for ev in events[-5:]]
             self.assertLess(time.monotonic(), deadline, f"项目映射会话未就绪，最后事件 {observed}")
             time.sleep(0.2)
+
+    def test_decision_lab_runner_bundles(self):
+        name = "e2e-lab-" + uuid.uuid4().hex[:8]
+        python = "python" if os.name == "nt" else "python3"
+        self.assertIsNotNone(shutil.which(python))
+        node = self._cap104_start_runner(name, go_chat=bool(os.environ.get("E2E_GO_RUNNER")),
+                                         shell_exec=True, exec_allowlist=(python,))
+        templates = {t["caseGroup"]: t for t in self.api.request("GET", "/decision/datasets/templates")}
+        samples = {
+            "EMPTY_RECALL": ("发布窗口登记在周报模板", "（未召回到相似条目）"),
+            "VERBATIM_DUP": ("构建失败先查日志末尾两百行", "1. 《已有经验》\n构建失败先查日志末尾两百行"),
+            "IRRELEVANT": ("内网镜像证书每年换一次", "1. 《网络排查》\n容器网络与防火墙的排查顺序不同"),
+        }
+
+        def freeze_dataset(role):
+            detail = self.api.request("POST", "/decision/datasets", {"name": f"{name}-{role}", "kind": "BENCHMARK"})
+            route = f"/decision/datasets/{detail['dataset']['id']}"
+            draft = {"open": True}
+
+            def delete_draft():
+                # Frozen datasets have no delete API. The isolated database owns their lifecycle.
+                if draft["open"]:
+                    self.api.request("DELETE", route)
+
+            self.addCleanup(delete_draft)
+            for group, (body, similar) in samples.items():
+                template = templates[group]
+                state = dict(template["state"], proposal_title=f"{name}-{role}-{group}",
+                             proposal_content=body, project="e2e", similar_entries=similar)
+                gold = {qid: "project" if question["type"] == "choice" else 1
+                        for qid, question in template["questions"].items()
+                        if (question["type"] == "choice" and "project" in question["criteria"])
+                        or question["type"] == "score"}
+                gold.update(template.get("gold") or {})
+                item = self.api.request("POST", route + "/items", {
+                    "state": state, "questions": template["questions"], "gold": gold, "caseGroup": group})
+                self.assertFalse(item.get("goldNotLanded"))
+            frozen = self.api.request("POST", route + "/freeze")["dataset"]
+            draft["open"] = False
+            self.assertTrue(frozen["frozen"])
+            self.assertEqual(3, frozen["itemCount"])
+            return frozen["id"]
+
+        train_id = freeze_dataset("train")
+        eval_id = freeze_dataset("eval")
+        base = self.workspace / (name + "-base")
+        base.mkdir()
+        output = self.workspace / (name + " output")
+        checkpoint = self.api.request("POST", "/decision/checkpoints", {
+            "name": name, "serveSlot": "multilingual", "kind": "BASE",
+            "nodeId": node, "sourcePath": base.as_posix()})
+        self.addCleanup(self.api.request, "DELETE", f"/decision/checkpoints/{checkpoint['id']}")
+        task = self.api.request("POST", "/decision/finetunes", {
+            "datasetId": train_id, "evalDatasetId": eval_id, "baseCheckpointId": checkpoint["id"],
+            "outputPath": output.as_posix(), "nodeId": node, "pythonPath": python, "epochs": 2})
+        train_route = f"/decision/finetunes/{task['id']}"
+        self.addCleanup(self.api.request, "DELETE", train_route)
+
+        def settled(route):
+            deadline = time.monotonic() + 60
+            while True:
+                detail = self.api.request("GET", route)
+                if detail["view"]["status"] in ("SUCCESS", "FAILED"):
+                    self.assertEqual("SUCCESS", detail["view"]["status"],
+                                     self.api.request("GET", route + "/logs", response_text=True))
+                    self.assertEqual("OK", detail["view"]["reportStatus"])
+                    return detail
+                self.assertLess(time.monotonic(), deadline, f"决策实验室执行超时 {route}")
+                time.sleep(0.2)
+
+        result = settled(train_route)
+        self.assertEqual(2 * task["trainCount"], result["train"]["steps"])
+        view = result["view"]
+        self.assertIsNone(view["postError"])
+        produced_route = f"/decision/checkpoints/{view['checkpointId']}"
+        self.addCleanup(self.api.request, "DELETE", produced_route)
+        eval_route = f"/decision/evaluations/{view['evalId']}"
+        self.addCleanup(self.api.request, "DELETE", eval_route)
+        evaluated = settled(eval_route)
+        self.assertEqual({"itemCount": 3, "compared": True}, evaluated["report"]["fixture"])
+        produced = self.api.request("GET", produced_route)["checkpoint"]
+        self.assertEqual("FINETUNED", produced["kind"])
+        self.assertEqual(hashlib.sha256((output / "model.safetensors").read_bytes()).hexdigest(),
+                         produced["fingerprintSha256"])
+        for route in (train_route, eval_route):
+            logs = self.api.request("GET", route + "/logs", response_text=True)
+            self.assertIn("e2e decision lab script completed", logs)
+            self.assertNotIn("DEVMIND_REPORT ", logs)
 
     def test_fixed_workspace_finalize(self):
         name = "e2e-fixed-workspace-" + uuid.uuid4().hex[:8]

@@ -7,9 +7,9 @@ import (
 )
 
 const (
-	Version          = 2
-	WorkspaceVersion = 13
-	MaxFrame         = 16 << 20
+	Version                = 2
+	ExecutionBundleVersion = 14
+	MaxFrame               = 16 << 20
 
 	CloseUnauthorized = 1008
 	CloseReplaced     = 4000
