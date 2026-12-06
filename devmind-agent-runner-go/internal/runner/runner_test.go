@@ -283,15 +283,21 @@ func TestControlAndClaudeSession(t *testing.T) {
 		t.Fatalf("failed session workspace still exists or cannot be checked: %v", err)
 	}
 	origin := t.TempDir()
+	gitFixture := func(dir string, args ...string) string {
+		t.Helper()
+		cmd := exec.Command("git", args...)
+		cmd.Dir = dir
+		output, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("fixture Git command %v: %v: %s", args, err, output)
+		}
+		return strings.TrimSpace(string(output))
+	}
 	for _, args := range [][]string{
 		{"init", "--initial-branch=main"},
 		{"-c", "user.name=Fixture", "-c", "user.email=fixture@example.test", "commit", "--allow-empty", "-m", "baseline"},
 	} {
-		cmd := exec.Command("git", args...)
-		cmd.Dir = origin
-		if output, err := cmd.CombinedOutput(); err != nil {
-			t.Fatalf("creating fixture Git repository: %v: %s", err, output)
-		}
+		gitFixture(origin, args...)
 	}
 	manifest["sha256"] = fmt.Sprintf("%x", sha256.Sum256([]byte(pkg)))
 	sendFrame(t, reconnected, frame{
@@ -362,9 +368,17 @@ func TestControlAndClaudeSession(t *testing.T) {
 			}
 		}
 	}
-	if err := os.Remove(changedPath); err != nil {
+	frontend := filepath.Dir(changedPath)
+	gitFixture(frontend, "add", "new.txt")
+	gitFixture(frontend, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.test",
+		"-c", "commit.gpgsign=false", "commit", "-m", "session change")
+	if err := os.WriteFile(filepath.Join(origin, "baseline.txt"), []byte("baseline"), 0600); err != nil {
 		t.Fatal(err)
 	}
+	gitFixture(origin, "add", "baseline.txt")
+	gitFixture(origin, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.test",
+		"-c", "commit.gpgsign=false", "commit", "-m", "diverge baseline")
+	gitFixture(origin, "config", "receive.denyCurrentBranch", "updateInstead")
 	query := frame{"type": "workspace_query", "sessionId": "project-2", "requestId": "query-active",
 		"action": "file", "path": "CLAUDE.local.md"}
 	sendFrame(t, reconnected, query)
@@ -396,15 +410,25 @@ func TestControlAndClaudeSession(t *testing.T) {
 	if ack := nextFrame(t, reconnected, "workspace_finalize_ack"); ack["ok"] != true || ack["requestId"] != "finalize-finished" {
 		t.Fatalf("finished workspace finalize returned wrong response: %v", ack)
 	}
+	if got := gitFixture(origin, "show", "--no-patch", "--format=%an <%ae>", "main"); got != "Fixture Operator <operator@example.test>" {
+		t.Fatalf("merge used unexpected author: %q", got)
+	}
+	if got := gitFixture(origin, "branch", "--list", "feature/req-2"); got != "feature/req-2" {
+		t.Fatalf("finalize did not publish remote session branch: %q", got)
+	}
 	query["requestId"], query["action"], query["path"] = "query-finished", "tree", ""
 	sendFrame(t, reconnected, query)
 	if ack := nextFrame(t, reconnected, "workspace_query_ack"); ack["ok"] != true || ack["requestId"] != "query-finished" {
 		t.Fatalf("finished workspace was not queryable: %v", ack)
 	}
 	release["requestId"] = "release-finished"
+	release["deleteRemoteBranch"] = true
 	sendFrame(t, reconnected, release)
 	if ack := nextFrame(t, reconnected, "workspace_release_ack"); ack["ok"] != true || ack["requestId"] != "release-finished" {
 		t.Fatalf("finished workspace release returned wrong response: %v", ack)
+	}
+	if got := gitFixture(origin, "branch", "--list", "feature/req-2"); got != "" {
+		t.Fatalf("requested remote cleanup left session branch: %q", got)
 	}
 	for _, repo := range []string{"frontend", "backend"} {
 		if _, err := os.Stat(filepath.Join(dir, "app", "user", "worktrees", "req-2", repo)); !os.IsNotExist(err) {

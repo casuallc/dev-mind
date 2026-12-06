@@ -8,7 +8,7 @@ import (
 
 const (
 	Version          = 2
-	WorkspaceVersion = 10
+	WorkspaceVersion = 13
 	MaxFrame         = 16 << 20
 
 	CloseUnauthorized = 1008

@@ -400,7 +400,7 @@ class Regression(unittest.TestCase):
                 str(runner), "-config", str(config), "-server-url", server_url,
                 "-workspace-root", str(folder / "workspaces"),
                 "-claude-path", str(Path(claude).resolve()),
-            ], environment, min_protocol=10 if shell_exec else 2)
+            ], environment, min_protocol=13 if shell_exec else 2)
         jar_source = ROOT / "devmind-agent-runner" / "target" / "devmind-agent-runner.jar"
         self.assertTrue(jar_source.is_file(),
                         "runner jar missing; build with mvn -q install -DskipTests")
@@ -1324,9 +1324,50 @@ echo shell-stderr >&2""")
         self.assertEqual(b"initial", tracked.read_bytes().strip())
         branch = git(worktree, "branch", "--show-current").decode()
         self.assertTrue(branch)
+        workspace_path = session_path + "/workspace"
+        tree = self.api.request("GET", workspace_path + "/tree")
+        self.assertIn("message.txt", [entry["path"] for entry in tree["entries"]])
+        self.assertNotIn(".git", [entry["name"] for entry in tree["entries"]])
+        self.assertFalse(tree["truncated"])
+
+        # Once the initial snapshot is cached, status changes only via runner push.
+        # A live fallback would generate a new timestamp for every request.
+        deadline = time.monotonic() + 25
+        previous_ts = None
+        while True:
+            clean = self.api.request("GET", workspace_path + "/status")
+            self.assertTrue(clean["gitAvailable"])
+            self.assertEqual(0, clean["total"]["files"])
+            self.assertEqual(branch, clean["repos"][0]["branch"])
+            if clean["ts"] == previous_ts:
+                break
+            previous_ts = clean["ts"]
+            self.assertLess(time.monotonic(), deadline, "执行节点未推送初始工作区状态")
+            time.sleep(0.2)
+
         tracked.write_bytes(b"updated\n")
+        file_route = workspace_path + "/file?path=message.txt"
+        preview = self.api.request("GET", file_route)
+        self.assertEqual({"content": "updated\n", "size": 8}, preview)
+        diff = self.api.request("GET", workspace_path + "/diff?path=message.txt")
+        self.assertFalse(diff["untracked"])
+        self.assertIn("-initial", diff["diff"])
+        self.assertIn("+updated", diff["diff"])
+        self.api.request("GET", workspace_path + "/file?path=../outside.txt", expected=409)
+
+        deadline = time.monotonic() + 25
+        while True:
+            dirty = self.api.request("GET", workspace_path + "/status")
+            if dirty["ts"] != clean["ts"]:
+                break
+            self.assertLess(time.monotonic(), deadline, "执行节点未推送改动后的工作区状态")
+            time.sleep(0.2)
+        self.assertEqual({"files": 1, "adds": 1, "dels": 1}, dirty["total"])
+        self.assertEqual("message.txt", dirty["repos"][0]["changes"][0]["path"])
+
         self.api.request("POST", session_path + "/finish")
         self._cap109_wait_status(sid, ("DONE",), timeout=30)
+        self.assertEqual(preview, self.api.request("GET", file_route))
 
         self.api.request("POST", session_path + "/finalize", {"discardChanges": False}, expected=409)
         self.assertEqual(b"updated", tracked.read_bytes().strip())
@@ -1344,6 +1385,7 @@ echo shell-stderr >&2""")
         self.assertTrue(self.api.request("DELETE", session_path + "/workspace")["ok"])
         self.assertEqual("RELEASED", self.api.request("GET", session_path)["workspaceState"])
         self.assertFalse(worktree.exists())
+        self.api.request("GET", file_route, expected=409)
         self.assertEqual(b"updated", git(origin, "show", f"{branch}:message.txt"))
 
     def test_session_create_attachments_in_view(self):
