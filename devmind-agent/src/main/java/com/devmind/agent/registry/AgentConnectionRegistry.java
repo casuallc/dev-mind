@@ -370,9 +370,9 @@ public class AgentConnectionRegistry implements AgentNodeConnector {
     }
 
     /** CAP-39：output_collected 上行帧 → 完成等待 future。 */
-    public void onOutputCollectedAck(String sessionId, boolean ok, String error) {
-        CollectWaiter w = pendingCollects.remove(sessionId);
-        if (w != null) {
+    public void onOutputCollectedAck(String nodeId, String sessionId, boolean ok, String error) {
+        CollectWaiter w = pendingCollects.get(sessionId);
+        if (w != null && w.nodeId().equals(nodeId)) {
             w.done().complete(new AgentCollectResult(ok, error));
         }
     }
@@ -1180,26 +1180,40 @@ public class AgentConnectionRegistry implements AgentNodeConnector {
                             + AgentProtocol.COLLECT_OUTPUT_FRAMES + "+），请到节点页升级 runner");
         }
         WebSocketSession ws = requireConnection(nodeId);
-        CompletableFuture<AgentCollectResult> done = new CompletableFuture<>();
-        pendingCollects.put(sessionId, new CollectWaiter(nodeId, done));
-        Map<String, Object> frame = new LinkedHashMap<>();
-        frame.put("type", "collect_output");
-        frame.put("sessionId", sessionId);
+        CollectWaiter candidate = new CollectWaiter(nodeId, new CompletableFuture<>());
+        CollectWaiter pending = pendingCollects.putIfAbsent(sessionId, candidate);
+        boolean owner = pending == null;
+        CollectWaiter waiter = owner ? candidate : pending;
+        if (!waiter.nodeId().equals(nodeId)) {
+            throw new DevMindException(ErrorCode.CONFLICT, "会话已在其他节点同步产出");
+        }
         long startMs = System.currentTimeMillis();
         try {
-            send(ws, frame);
-            AgentCollectResult r = done.get(75, TimeUnit.SECONDS);
-            auditCommand("COLLECT", nodeId, sessionId, r.ok(), startMs, r.error());
+            if (owner) {
+                send(ws, Map.of("type", "collect_output", "sessionId", sessionId));
+            }
+            AgentCollectResult r = waiter.done().get(75, TimeUnit.SECONDS);
+            if (owner) {
+                auditCommand("COLLECT", nodeId, sessionId, r.ok(), startMs, r.error());
+            }
             return r;
         } catch (DevMindException e) {
+            if (owner) {
+                waiter.done().completeExceptionally(e);
+            }
             throw e;
         } catch (Exception e) {
-            auditCommand("COLLECT", nodeId, sessionId, false, startMs,
-                    "等待产出回传确认超时/异常: " + e.getMessage());
-            throw new DevMindException(ErrorCode.CONFLICT,
+            DevMindException failure = new DevMindException(ErrorCode.CONFLICT,
                     "等待产出回传确认超时/异常: " + e.getMessage(), e);
+            if (owner) {
+                waiter.done().completeExceptionally(failure);
+                auditCommand("COLLECT", nodeId, sessionId, false, startMs, failure.getMessage());
+            }
+            throw failure;
         } finally {
-            pendingCollects.remove(sessionId);
+            if (owner) {
+                pendingCollects.remove(sessionId, waiter);
+            }
         }
     }
 

@@ -172,7 +172,7 @@ public class AgentNodeWsHandler extends TextWebSocketHandler {
                     frame.path("ok").asBoolean(false), frame.path("reason").asText(null),
                     frame.path("activeSessions").asInt(0));
             // CAP-39：产出按需回传 ack
-            case "output_collected" -> registry.onOutputCollectedAck(frame.path("sessionId").asText(""),
+            case "output_collected" -> registry.onOutputCollectedAck(String.valueOf(node.getId()), frame.path("sessionId").asText(""),
                     frame.path("ok").asBoolean(false), frame.path("error").asText(null));
             // CAP-41 M3 worklog_push_ack：CAP-74 M3 起下发链路已下线，旧 runner 残留 ack 落 default debug 日志
             // CAP-42：固定工作区手动收口 ack

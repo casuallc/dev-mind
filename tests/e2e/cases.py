@@ -386,7 +386,7 @@ class Regression(unittest.TestCase):
                             "E2E_GO_CLAUDE_FIXTURE must name the Go test executable")
             environment = dict(os.environ, DEVMIND_RUNNER_TOKEN=token)
             config = folder / "runner.json"
-            settings = {"projectPaths": project_paths or {}}
+            settings = {"projectPaths": project_paths or {}, "worklogRoot": "worklog"}
             if shell_exec:
                 bash = shutil.which("bash")
                 self.assertTrue(bash, "bash not found on PATH")
@@ -400,7 +400,7 @@ class Regression(unittest.TestCase):
                 str(runner), "-config", str(config), "-server-url", server_url,
                 "-workspace-root", str(folder / "workspaces"),
                 "-claude-path", str(Path(claude).resolve()),
-            ], environment, min_protocol=3 if shell_exec else 2)
+            ], environment, min_protocol=5 if shell_exec else 2)
         jar_source = ROOT / "devmind-agent-runner" / "target" / "devmind-agent-runner.jar"
         self.assertTrue(jar_source.is_file(),
                         "runner jar missing; build with mvn -q install -DskipTests")
@@ -505,6 +505,60 @@ printf '%s' '{"contractVersion":"1","status":"pass","message":"e2e program pass"
                 "executor": {"location": "NODE", "timeoutSec": 120},
                 "command": {"command": "bash run.sh", "contractVersion": "1"},
                 "source": {"kind": "ASSET", "assetId": asset_id, "note": "e2e program"}}
+
+    def test_worklog_session_collect_outputs(self):
+        code = "e2e-collect-" + uuid.uuid4().hex[:8]
+        node = self._cap104_start_runner(code, go_chat=bool(os.environ.get("E2E_GO_RUNNER")), shell_exec=True)
+        self.api.request("POST", f"/agent-nodes/{node}/default")
+        self.addCleanup(self.api.request, "POST", f"/agent-nodes/{node}/unset-default")
+        self.assertFalse(self.api.request("GET", "/worklog/workspace")["exists"])
+        # WORKLOG projects have no delete operation and live in the isolated database.
+        workspace = self.api.request("POST", "/worklog/workspace/ensure")
+        project = workspace["projectId"]
+        self.assertTrue(project)
+        session = self.api.request("POST", "/sessions", {"projectId": project, "taskSpec": code, "agentNodeId": node})
+        path = "/sessions/" + session["id"]
+        self.addCleanup(self.api.request, "DELETE", path)
+        deadline = time.monotonic() + 30
+        while True:
+            events = self.api.request("GET", path + "/events?afterSeq=-1")
+            if any(e["type"] == "assistant" and code in (e.get("content") or "") for e in events):
+                break
+            self.assertLess(time.monotonic(), deadline, "工作日志会话未启动")
+            time.sleep(0.2)
+
+        detail = next(n for n in self.api.request("GET", "/agent-nodes") if str(n["id"]) == node)
+        drafts = Path(detail["workDir"]) / "worklog"
+        owner_dirs = [p for p in drafts.iterdir() if p.is_dir()]
+        self.assertEqual(1, len(owner_dirs))
+        output = owner_dirs[0] / ".devmind" / "output"
+        output.mkdir(parents=True, exist_ok=True)
+        stale = output / "e2e-old.md"
+        stale.write_text("past session", encoding="utf-8")
+        old = time.time() - 3600
+        os.utime(stale, (old, old))
+        notes = output / "e2e-notes.md"
+        notes.write_text(code, encoding="utf-8")
+        binary = b"\xff\x00\xf0e2e"
+        (output / "e2e-report.bin").write_bytes(binary)
+
+        self.assertEqual([], self.api.request("GET", path + "/outputs"))
+        collect = self.api.request("POST", path + "/outputs/collect")
+        self.assertTrue(collect["collected"], collect)
+        files = {entry["fileName"]: entry for entry in collect["files"]}
+        self.assertEqual({"e2e-notes.md", "e2e-report.bin"}, set(files))
+        self.assertEqual(code, self.api.request("GET", path + "/outputs/e2e-notes.md")["content"])
+        attachment = files["e2e-report.bin"]["attachmentId"]
+        self.assertTrue(attachment)
+        self.assertEqual(binary, self.api.download(f"/attachments/{attachment}/raw"))
+
+        notes.write_text(code + "-final", encoding="utf-8")
+        self.api.request("POST", path + "/finish")
+        self._cap109_wait_status(session["id"], ("DONE",), timeout=30)
+        collect = self.api.request("POST", path + "/outputs/collect")
+        self.assertFalse(collect["collected"], collect)
+        self.assertEqual(code + "-final", self.api.request("GET", path + "/outputs/e2e-notes.md")["content"])
+        self.assertTrue(stale.is_file(), "工作日志目录退出后应保留")
 
     def test_node_shell_command(self):
         project_id = self._cap104_project()

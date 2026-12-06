@@ -14,12 +14,17 @@ import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.web.socket.TextMessage;
 import org.springframework.web.socket.WebSocketSession;
 import tools.jackson.databind.json.JsonMapper;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.atLeastOnce;
+import static org.mockito.Mockito.any;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -61,7 +66,7 @@ class AgentConnectionRegistryCollectOutputTest {
                 Thread.sleep(50);
             } catch (InterruptedException ignored) {
             }
-            registry.onOutputCollectedAck("s1", true, null);
+            registry.onOutputCollectedAck("7", "s1", true, null);
         });
         acker.start();
         AgentCollectResult result = registry.collectOutput("7", "s1");
@@ -83,12 +88,46 @@ class AgentConnectionRegistryCollectOutputTest {
                 Thread.sleep(50);
             } catch (InterruptedException ignored) {
             }
-            registry.onOutputCollectedAck("s1", false, "会话不在本节点运行");
+            registry.onOutputCollectedAck("7", "s1", false, "会话不在本节点运行");
         });
         acker.start();
         AgentCollectResult result = registry.collectOutput("7", "s1");
         assertFalse(result.ok());
         assertEquals("会话不在本节点运行", result.error());
+    }
+
+    @Test
+    void concurrentCollectorsShareOneFrameAndIgnoreOtherNodes() throws Exception {
+        helloWithProtocol(4);
+        var sent = new CountDownLatch(1);
+        doAnswer(invocation -> { sent.countDown(); return null; }).when(ws).sendMessage(any(TextMessage.class));
+        try (var executor = java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor()) {
+            var first = executor.submit(() -> registry.collectOutput("7", "s1"));
+            assertTrue(sent.await(5, TimeUnit.SECONDS));
+            var second = new CompletableFuture<AgentCollectResult>();
+            Thread caller = Thread.ofPlatform().daemon().start(() -> {
+                try {
+                    second.complete(registry.collectOutput("7", "s1"));
+                } catch (Exception ex) {
+                    second.completeExceptionally(ex);
+                }
+            });
+            try {
+                long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+                while (caller.getState() != Thread.State.TIMED_WAITING && System.nanoTime() < deadline) {
+                    Thread.sleep(5);
+                }
+                assertEquals(Thread.State.TIMED_WAITING, caller.getState());
+                registry.onOutputCollectedAck("8", "s1", false, "wrong node");
+                registry.onOutputCollectedAck("7", "s1", true, null);
+                assertTrue(first.get(5, TimeUnit.SECONDS).ok());
+                assertTrue(second.get(5, TimeUnit.SECONDS).ok());
+                verify(ws).sendMessage(any(TextMessage.class));
+            } finally {
+                registry.onDisconnect(node, ws);
+                caller.join(5000);
+            }
+        }
     }
 
     @Test

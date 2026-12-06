@@ -2,6 +2,13 @@
   "version": 1,
   "cases": [
     {
+      "id": "regression.worklog-collect-outputs",
+      "test": "Regression.test_worklog_session_collect_outputs",
+      "suite": "regression",
+      "owner": "session",
+      "cap": "CAP-39"
+    },
+    {
       "id": "regression.node-shell-command",
       "test": "Regression.test_node_shell_command",
       "suite": "regression",

@@ -7,9 +7,9 @@ import (
 )
 
 const (
-	Version     = 2
-	ExecVersion = 3
-	MaxFrame    = 16 << 20
+	Version        = 2
+	WorklogVersion = 5
+	MaxFrame       = 16 << 20
 
 	CloseUnauthorized = 1008
 	CloseReplaced     = 4000

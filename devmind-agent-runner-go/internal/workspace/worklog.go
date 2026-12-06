@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 )
 
 func ValidWorklogOwner(owner string) bool {
@@ -20,6 +21,24 @@ func (m *Manager) OpenWorklog(path, owner string) (*Directory, error) {
 	if err != nil {
 		return nil, err
 	}
+	resolved, err := filepath.EvalSymlinks(base.Name())
+	if err != nil {
+		return nil, errors.New("could not resolve worklog root")
+	}
+	lease := pathKey(filepath.Join(resolved, owner))
+	if !m.acquire(lease) {
+		return nil, errors.New("worklog workspace already has an active session")
+	}
+	drop := sync.OnceValue(func() error {
+		m.active.Delete(lease)
+		return nil
+	})
+	opened := false
+	defer func() {
+		if !opened {
+			_ = drop()
+		}
+	}()
 	if err := makeDirectory(base, owner); err != nil {
 		return nil, errors.New("could not create worklog draft directory")
 	}
@@ -31,7 +50,8 @@ func (m *Manager) OpenWorklog(path, owner string) (*Directory, error) {
 		root.Close()
 		return nil, errors.New("could not prepare worklog draft directory")
 	}
-	return &Directory{Root: root}, nil
+	opened = true
+	return &Directory{Root: root, cleanup: drop}, nil
 }
 
 func (m *Manager) openWorklogRoot(path string) (*os.Root, error) {
