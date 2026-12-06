@@ -249,6 +249,26 @@ func TestExecStreamsExitAndReusesDetachedWorkspace(t *testing.T) {
 	if entries, err := os.ReadDir(filepath.Join(root, "_exec")); err != nil || len(entries) != 0 {
 		t.Fatalf("execution bundle files survived exec_exit: %v, %v", entries, err)
 	}
+	sendFrame(t, conn, frame{"type": "exec", "execId": "occupied", "command": program + " exec-fixture wait", "timeoutSec": 1})
+	sendFrame(t, conn, frame{"type": "exec", "execId": "queued", "command": "git --version"})
+	_ = conn.SetReadDeadline(time.Now().Add(10 * time.Second))
+	var exitOrder []string
+	for len(exitOrder) != 2 {
+		var got frame
+		if err := conn.ReadJSON(&got); err != nil {
+			t.Fatal(err)
+		}
+		if got["type"] == "exec_exit" {
+			id := got["execId"].(string)
+			exitOrder = append(exitOrder, id)
+			if id == "queued" && got["code"] != float64(0) {
+				t.Fatalf("queued exec failed: %v", got)
+			}
+		}
+	}
+	if strings.Join(exitOrder, ",") != "occupied,queued" {
+		t.Fatalf("exec capacity did not queue the second job: %v", exitOrder)
+	}
 }
 
 func zipFixture(t *testing.T, files map[string]string) []byte {

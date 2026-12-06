@@ -15,6 +15,8 @@ import (
 	"devmind-agent-runner-go/internal/workspace"
 )
 
+const maxPendingExecutions = 64
+
 // startExec is called with runner.mu held.
 func (r *runner) startExec(ctx context.Context, link *control.Link, command protocol.Command) {
 	if strings.TrimSpace(command.ExecID) == "" {
@@ -23,7 +25,7 @@ func (r *runner) startExec(ctx context.Context, link *control.Link, command prot
 	if _, running := r.executions[command.ExecID]; running {
 		return
 	}
-	if len(r.executions) >= r.maxConcurrent {
+	if len(r.executions) >= cap(r.execSlots)+maxPendingExecutions {
 		link.Send(frame{"type": "exec_exit", "execId": command.ExecID, "code": -1, "error": "Runner exec capacity reached"})
 		return
 	}
@@ -32,26 +34,34 @@ func (r *runner) startExec(ctx context.Context, link *control.Link, command prot
 		r.executions = make(map[string]struct{})
 	}
 	r.executions[command.ExecID] = struct{}{}
+	hasSlot := false
+	select {
+	case r.execSlots <- struct{}{}:
+		hasSlot = true
+	default:
+	}
 	r.children.Add(1)
 	go func() {
 		defer r.children.Done()
+		if !hasSlot {
+			select {
+			case r.execSlots <- struct{}{}:
+			case <-ctx.Done():
+				r.mu.Lock()
+				delete(r.executions, command.ExecID)
+				r.mu.Unlock()
+				return
+			}
+		}
+		defer func() { <-r.execSlots }()
 		id := command.ExecID
-		program := req.Bundle != nil && req.Bundle.Kind == execjob.ProgramKind
 		jobCtx, cancel := context.WithCancel(ctx)
 		defer cancel()
 		send := func(message frame) {
-			if program {
-				deadline, stop := context.WithTimeout(ctx, 15*time.Second)
-				defer stop()
-				if !link.SendWait(deadline, message) {
-					cancel()
-				}
-				return
-			}
-			r.mu.Lock()
-			defer r.mu.Unlock()
-			if r.link == link {
-				link.Send(message)
+			deadline, stop := context.WithTimeout(ctx, 15*time.Second)
+			defer stop()
+			if !link.SendWait(deadline, message) {
+				cancel()
 			}
 		}
 		emit := func(stream, chunk string) {
@@ -75,19 +85,14 @@ func (r *runner) startExec(ctx context.Context, link *control.Link, command prot
 		}
 		r.mu.Lock()
 		delete(r.executions, id)
-		if !program && r.link == link {
-			link.Send(exit)
-		}
 		r.mu.Unlock()
-		if program {
-			send(exit)
-		}
+		send(exit)
 	}()
 }
 
 func (r *runner) executeJob(ctx context.Context, req *protocol.Exec, emit func(string, string)) (int, error) {
-	if req.Proxy.URL != "" || req.Env["DEVMIND_SCAN_ENGINE"] != "" {
-		return -1, errors.New("configured proxies and scan engines are unsupported")
+	if req.Proxy.URL != "" {
+		return -1, errors.New("configured proxies are unsupported")
 	}
 	timeout := 1800 * time.Second
 	if req.TimeoutSec != nil {
@@ -96,35 +101,43 @@ func (r *runner) executeJob(ctx context.Context, req *protocol.Exec, emit func(s
 		}
 		timeout = time.Duration(*req.TimeoutSec) * time.Second
 	}
-	steps, err := execjob.Prepare(req.Command, r.execAllowlist)
+	command, err := execjob.Prepare(req.Command, r.execAllowlist, r.execShell)
 	if err != nil {
 		return -1, err
 	}
-	env, err := execjob.Environment(req.Env)
+	values, err := execjob.WithScanPath(req.Env, r.scanToolPaths)
+	if err != nil {
+		return -1, err
+	}
+	env, err := execjob.Environment(values)
 	if err != nil {
 		return -1, err
 	}
 	if req.Bundle != nil && req.Bundle.Kind == execjob.ProgramKind {
-		return r.executeProgram(ctx, req, steps, timeout, emit)
+		return r.executeProgram(ctx, req, values, command, timeout, emit)
 	}
 	preparation, cancelPrep := context.WithTimeout(ctx, 120*time.Second)
 	defer cancelPrep()
 	var bindings map[string]string
-	if req.Bundle != nil {
-		path, err := execjob.LabBundlePath(req.Bundle.Kind, req.Bundle.ID)
-		if err != nil {
-			return -1, err
-		}
+	var scratchRoot *os.Root
+	if command.NeedsScratch() || req.Bundle != nil {
 		scratch, err := r.workspaces.NewExecScratch()
 		if err != nil {
 			return -1, err
 		}
 		defer func() {
 			if err := scratch.Close(); err != nil {
-				emit("stderr", "[runner] could not clean the execution bundle")
+				emit("stderr", "[runner] could not clean the execution scratch directory")
 			}
 		}()
-		bindings, err = execjob.MaterializeLabBundle(preparation, r.transfers, scratch.Root, path)
+		scratchRoot = scratch.Root
+	}
+	if req.Bundle != nil {
+		path, err := execjob.LabBundlePath(req.Bundle.Kind, req.Bundle.ID)
+		if err != nil {
+			return -1, err
+		}
+		bindings, err = execjob.MaterializeLabBundle(preparation, r.transfers, scratchRoot, path)
 		if err != nil {
 			return -1, err
 		}
@@ -134,12 +147,12 @@ func (r *runner) executeJob(ctx context.Context, req *protocol.Exec, emit func(s
 		emit("stdout", "[runner] decision lab bundle is ready")
 	}
 	var base *workspace.Directory
-	if req.Repo != nil {
+	if req.Repo != nil && strings.TrimSpace(req.Repo.RemoteURL) != "" {
 		repo := req.Repo
 		base, err = r.workspaces.OpenBuild(preparation, req.ProjectID, req.WorkspaceID, repo.Branch, repo.Commit,
 			workspace.Repository{RemoteURL: repo.RemoteURL, Token: repo.Token})
 	} else {
-		base, err = r.workspaces.OpenExec(req.ProjectID)
+		base, err = r.workspaces.OpenExec(req.ProjectID, r.execWorkDir)
 	}
 	if err != nil {
 		return -1, err
@@ -156,14 +169,14 @@ func (r *runner) executeJob(ctx context.Context, req *protocol.Exec, emit func(s
 	defer dir.Close()
 	job, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	code, err := execjob.Run(job, dir.Name(), steps, env, bindings, emit)
+	code, err := command.Run(job, dir.Name(), scratchRoot, env, bindings, emit)
 	if errors.Is(err, context.DeadlineExceeded) {
 		emit("stderr", "[runner] execution timed out")
 	}
 	return code, err
 }
 
-func (r *runner) executeProgram(ctx context.Context, req *protocol.Exec, steps []execjob.Step, timeout time.Duration, emit func(string, string)) (int, error) {
+func (r *runner) executeProgram(ctx context.Context, req *protocol.Exec, values map[string]string, command execjob.Command, timeout time.Duration, emit func(string, string)) (int, error) {
 	endpoint, err := execjob.ProgramBundlePath(req.Bundle.ID)
 	if err != nil {
 		return -1, err
@@ -192,18 +205,18 @@ func (r *runner) executeProgram(ctx context.Context, req *protocol.Exec, steps [
 	if err != nil {
 		return -1, err
 	}
-	env, err := execjob.PrepareProgramInput(root, req.Env)
+	env, err := execjob.PrepareProgramInput(root, values)
 	if err != nil {
 		return -1, err
 	}
-	if err := execjob.CheckProgramRuntime(preparation, manifest, req.Env, r.toolchainDetector); err != nil {
+	if err := execjob.CheckProgramRuntime(preparation, manifest, values, r.toolchainDetector); err != nil {
 		return -1, err
 	}
 	emit("stdout", "[runner] test program bundle is ready")
-	return runProgram(ctx, root, req.WorkingDir, steps, env, timeout, emit)
+	return runProgram(ctx, root, scratch.Root, req.WorkingDir, command, env, timeout, emit)
 }
 
-func runProgram(ctx context.Context, root *os.Root, workingDir string, steps []execjob.Step, env []string, timeout time.Duration, emit func(string, string)) (int, error) {
+func runProgram(ctx context.Context, root, scratch *os.Root, workingDir string, command execjob.Command, env []string, timeout time.Duration, emit func(string, string)) (int, error) {
 	dir, err := workspace.OpenChildDirectory(root, strings.ReplaceAll(workingDir, `\`, "/"))
 	if err != nil {
 		return -1, errors.New("invalid test program working directory")
@@ -211,7 +224,7 @@ func runProgram(ctx context.Context, root *os.Root, workingDir string, steps []e
 	defer dir.Close()
 	job, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	code, err := execjob.Run(job, dir.Name(), steps, env, nil, emit)
+	code, err := command.Run(job, dir.Name(), scratch, env, nil, emit)
 	if errors.Is(err, context.DeadlineExceeded) {
 		emit("stderr", "[runner] execution timed out")
 	}

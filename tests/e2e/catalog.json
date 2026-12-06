@@ -2,6 +2,13 @@
   "version": 1,
   "cases": [
     {
+      "id": "regression.node-shell-command",
+      "test": "Regression.test_node_shell_command",
+      "suite": "regression",
+      "owner": "agent",
+      "cap": "CAP-36"
+    },
+    {
       "id": "smoke.health",
       "test": "Smoke.test_health",
       "suite": "smoke",

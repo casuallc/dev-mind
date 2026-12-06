@@ -2,7 +2,9 @@ package execjob
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
@@ -23,19 +25,31 @@ type Step struct {
 	args    []argument
 }
 
+type Command struct {
+	steps  []Step
+	shell  string
+	script string
+}
+
 type argument struct {
 	value   string
 	binding string
 }
 
 // Prepare validates the entire command before workspace or process side effects.
-// This entry point accepts literal command lines, with quotes for arguments.
-func Prepare(script string, allow []string) ([]Step, error) {
+// The default accepts literal command lines, with quotes for arguments.
+func Prepare(script string, allow []string, shell string) (Command, error) {
 	if len(allow) == 0 {
-		return nil, errors.New("execAllowlist is empty")
+		return Command{}, errors.New("execAllowlist is empty")
 	}
 	if len(script) > 64<<10 {
-		return nil, errors.New("exec command is too large")
+		return Command{}, errors.New("exec command is too large")
+	}
+	if strings.ContainsRune(script, 0) {
+		return Command{}, errors.New("invalid exec command")
+	}
+	if shell != "" {
+		return prepareShell(script, allow, shell)
 	}
 	allowed := make(map[string]struct{}, len(allow))
 	for _, name := range allow {
@@ -45,7 +59,7 @@ func Prepare(script string, allow []string) ([]Step, error) {
 	for _, line := range strings.Split(script, "\n") {
 		tokens, err := literalArgs(strings.TrimSpace(line))
 		if err != nil {
-			return nil, err
+			return Command{}, err
 		}
 		if len(tokens) == 0 {
 			continue
@@ -53,19 +67,19 @@ func Prepare(script string, allow []string) ([]Step, error) {
 		name := tokens[0].value
 		if _, ok := allowed[name]; !ok || name == "" ||
 			(strings.ContainsAny(name, "/\\:") && !filepath.IsAbs(name)) {
-			return nil, errors.New("exec program is not in the node allowlist")
+			return Command{}, errors.New("exec program is not in the node allowlist")
 		}
 		program, err := exec.LookPath(name)
 		if err != nil || strings.HasSuffix(strings.ToLower(program), ".cmd") ||
 			strings.HasSuffix(strings.ToLower(program), ".bat") {
-			return nil, errors.New("approved exec program is unavailable as a native executable")
+			return Command{}, errors.New("approved exec program is unavailable as a native executable")
 		}
 		steps = append(steps, Step{program: program, args: tokens[1:]})
 	}
 	if len(steps) == 0 {
-		return nil, errors.New("exec command is empty")
+		return Command{}, errors.New("exec command is empty")
 	}
-	return steps, nil
+	return Command{steps: steps}, nil
 }
 
 func literalArgs(line string) ([]argument, error) {
@@ -139,9 +153,24 @@ func Environment(values map[string]string) ([]string, error) {
 	return result, nil
 }
 
-func Run(ctx context.Context, dir string, steps []Step, env []string, bindings map[string]string, emit func(string, string)) (int, error) {
+func (c Command) NeedsScratch() bool { return c.shell != "" }
+
+func (c Command) Run(ctx context.Context, dir string, scratch *os.Root, env []string, bindings map[string]string, emit func(string, string)) (int, error) {
+	if c.shell != "" {
+		name := "exec-" + rand.Text() + ".sh"
+		file, err := scratch.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+		if err != nil {
+			return -1, errors.New("could not write exec script")
+		}
+		defer scratch.Remove(name)
+		_, err = file.WriteString(c.script)
+		if errors.Join(err, file.Close()) != nil {
+			return -1, errors.New("could not write exec script")
+		}
+		return runStep(ctx, dir, c.shell, []string{filepath.ToSlash(filepath.Join(scratch.Name(), name))}, env, emit)
+	}
 	code := 0
-	for _, step := range steps {
+	for _, step := range c.steps {
 		if ctx.Err() != nil {
 			return -1, ctx.Err()
 		}

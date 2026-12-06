@@ -122,9 +122,19 @@ func touchWorkspace(root *os.Root) error {
 
 // OpenExec uses a configured project directory or the node's shared work
 // directory for execution chains without a repository.
-func (m *Manager) OpenExec(project string) (*Directory, error) {
+func (m *Manager) OpenExec(project, fallback string) (*Directory, error) {
 	if _, mapped := m.projects[project]; mapped {
 		return m.OpenProject(project, "")
+	}
+	if fallback != "" {
+		if err := os.MkdirAll(fallback, 0700); err != nil {
+			return nil, errors.New("could not create the configured execution directory")
+		}
+		dir, err := os.OpenRoot(fallback)
+		if err != nil {
+			return nil, errors.New("could not open the configured execution directory")
+		}
+		return &Directory{Root: dir}, nil
 	}
 	if err := makeDirectory(m.root, "work"); err != nil {
 		return nil, errors.New("could not create the runner execution directory")

@@ -33,6 +33,9 @@ type Options struct {
 	WorklogRoot       string
 	ProjectPaths      map[string]string
 	ExecAllowlist     []string
+	ExecShell         string
+	ExecWorkDir       string
+	ScanToolPaths     map[string]string
 	Labels            []string
 	ToolchainPaths    map[string]string
 	ToolchainRefresh  time.Duration
@@ -66,6 +69,9 @@ func Run(ctx context.Context, opts Options) error {
 		workspaces: workspaces, version: opts.Version, tlsConfig: opts.TLSConfig, sessions: make(map[string]*session),
 		worklogRoot:       opts.WorklogRoot,
 		execAllowlist:     opts.ExecAllowlist,
+		execShell:         opts.ExecShell,
+		execWorkDir:       opts.ExecWorkDir,
+		scanToolPaths:     opts.ScanToolPaths,
 		labels:            opts.Labels,
 		toolchainDetector: toolchain.Detector{Paths: opts.ToolchainPaths},
 		toolchainRefresh:  opts.ToolchainRefresh,
@@ -96,6 +102,10 @@ type runner struct {
 	pendingBytes      int
 	workspaceJobs     int
 	execAllowlist     []string
+	execShell         string
+	execWorkDir       string
+	scanToolPaths     map[string]string
+	execSlots         chan struct{}
 	executions        map[string]struct{}
 	labels            []string
 	toolchainDetector toolchain.Detector
@@ -111,6 +121,7 @@ type runner struct {
 }
 
 func (r *runner) run(ctx context.Context) {
+	r.execSlots = make(chan struct{}, max(1, r.maxConcurrent))
 	reconcile, cancel := context.WithTimeout(ctx, 30*time.Second)
 	report := r.workspaces.ReconcileSessions(reconcile, r.claude)
 	timedOut := reconcile.Err() == context.DeadlineExceeded
@@ -145,8 +156,12 @@ func (r *runner) connected(link *control.Link) {
 		active = append(active, id)
 		r.sessions[id].requestStatus()
 	}
+	protocolVersion := protocol.Version
+	if r.execShell != "" {
+		protocolVersion = protocol.ExecVersion
+	}
 	hello := frame{"type": "hello", "os": runtime.GOOS + " / " + runtime.GOARCH,
-		"capabilities": "claude", "version": r.version, "protocolVersion": protocol.Version, "activeSessions": active}
+		"capabilities": "claude", "version": r.version, "protocolVersion": protocolVersion, "activeSessions": active}
 	if len(r.labels) != 0 {
 		hello["labels"] = r.labels
 	}

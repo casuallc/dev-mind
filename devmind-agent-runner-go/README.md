@@ -45,7 +45,7 @@ go run ./cmd/package-runner -version v0.1.0
 
 使用 `worklogRoot` 或 `-worklog-root` 指定工作日志草稿根目录，缺省为服务账号的 `~/worklog`。每个用户使用自己的持久目录，已有草稿和 Git 元数据会保留。
 
-`execAllowlist` 配置节点允许启动的原生程序名或绝对路径，默认为空。普通 exec 使用节点 PATH 解析程序名，可分行传入命令并用引号包住参数。管道、重定向和通用 shell 展开仍待迁移。
+`execAllowlist` 默认为空。默认模式按程序名或绝对路径逐行执行字面参数。显式设置 `execShell`（例如 `bash` 或 Git Bash 的绝对路径）时，节点上报协议 v3，并使用与 Java runner 一致的整段脚本执行方式、逐行首项前缀匹配和内置命令豁免。此兼容模式由管理员授权整段脚本，适用于可信的项目构建和部署步骤。配置中的 `workDir` 是无仓库且无项目映射时的执行目录，缺省为 `workspaceRoot/work`。CAP-66 可通过 `scanToolPaths` 为 `sca`、`sast` 和 `secrets` 指定二进制或工具目录。
 
 `labels` 配置节点标签数组。只在非空时随 hello 上报，服务端据此更新节点标签。
 
@@ -110,8 +110,8 @@ Go runner 直接接入 Windows Service Control Manager。安装后开机启动�
 - `workspace_finalize` 校验工作区归属，在临时 worktree 合并并以普通 push 更新基线。冲突和推送失败保留原 worktree，多仓可重试失败项。带工作区键的会话收口后保留 worktree 并尝试快进旧分支，旧布局在成功后清理。平台收口仍受 v7 门控，带工作区键的请求需 v10。操作者署名和远端分支清理沿用 v12、v19 可选字段。
 - 已登记工作目录的会话支持退出前回传 `.devmind/output/`。文本走 JSON，二进制走附件接口，上传失败以事件报告并保留进程退出码。即时回传和工作日志会话可通过 Go 模块验证，平台入口分别受 v4、v5 门控。工作日志回传按会话启动时间过滤历史产物，保留 10 分钟宽限。
 - 普通 exec 支持本地目录、指定 Git 分支或提交的构建 worktree、同执行链目录复用、stdout/stderr 和进程树超时。CAP-56 的评测和微调执行包支持下载、ZIP 校验、临时解包与参数绑定。
-- CAP-104 程序型用例包支持凭节点令牌下载、校验响应 SHA-256、树形解包、输入文件注入，并通过 `exec_log` 分片回传结果和附件。命令仍须符合 `execAllowlist` 的原生程序及字面参数规则。执行前探测 Java、Node 或 Python 运行时。下发的 PATH 和 JAVA_HOME 可选择节点侧 `toolchainPaths`、PATH 或 JAVA_HOME 已授权的运行时，缺少运行时或版本不符时按 `[toolchain]` 语义阻断执行。
-- Go 节点上报 v2，包含节点元数据、进程对账和工作区巡检。服务端以累计协议版本开放 exec（v3）、决策实验室执行包（v14）和程序型用例包（v24）。当前通过 Go 集成测试验证这些执行功能。扫描引擎、代理及其余门控能力仍待迁移。
+- CAP-104 程序型用例包支持凭节点令牌下载、校验响应 SHA-256、树形解包、输入文件注入，并通过 `exec_log` 分片回传结果和附件。命令沿用节点执行模式的 `execAllowlist` 规则。执行前探测 Java、Node 或 Python 运行时。下发的 PATH 和 JAVA_HOME 可选择节点侧 `toolchainPaths`、PATH 或 JAVA_HOME 已授权的运行时，缺少运行时或版本不符时按 `[toolchain]` 语义阻断执行。
+- Go 节点默认上报 v2，显式配置 `execShell` 后上报 v3。服务端以累计版本开放普通 exec（v3）、决策实验室执行包（v14）和程序型用例包（v24）。Go 对后两类执行包有模块级验证。节点代理及更高版本的门控能力仍待迁移。
 - 节点代理、终端、构建、文件浏览和平台自升级由 Java runner 提供。
 
 ## 隔离回归

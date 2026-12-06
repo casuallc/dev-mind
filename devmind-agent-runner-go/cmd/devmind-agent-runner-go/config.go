@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"devmind-agent-runner-go/internal/execjob"
 	"devmind-agent-runner-go/internal/runner"
 	"devmind-agent-runner-go/internal/toolchain"
 )
@@ -34,6 +35,9 @@ type settings struct {
 	WorklogRoot             string            `json:"worklogRoot"`
 	ProjectPaths            map[string]string `json:"projectPaths"`
 	ExecAllowlist           []string          `json:"execAllowlist"`
+	ExecShell               string            `json:"execShell"`
+	ScanToolPaths           map[string]string `json:"scanToolPaths"`
+	WorkDir                 string            `json:"workDir"`
 	Labels                  []string          `json:"labels"`
 	ToolchainPaths          map[string]string `json:"toolchainPaths"`
 	ToolchainRefreshMinutes int               `json:"toolchainRefreshMinutes"`
@@ -69,13 +73,16 @@ func readSettings(path string) (settings, error) {
 		return cfg, errors.New("expected one configuration object")
 	}
 	base := filepath.Dir(absolute)
-	for _, field := range []*string{&cfg.WorkspaceRoot, &cfg.WorklogRoot, &cfg.ClaudeConfigDir, &cfg.TokenFile, &cfg.CAFile, &cfg.LogFile} {
+	for _, field := range []*string{&cfg.WorkspaceRoot, &cfg.WorklogRoot, &cfg.WorkDir, &cfg.ClaudeConfigDir, &cfg.TokenFile, &cfg.CAFile, &cfg.LogFile} {
 		if *field != "" && !filepath.IsAbs(*field) {
 			*field = filepath.Join(base, *field)
 		}
 	}
 	if strings.ContainsAny(cfg.ClaudePath, "/\\") && !filepath.IsAbs(cfg.ClaudePath) {
 		cfg.ClaudePath = filepath.Join(base, cfg.ClaudePath)
+	}
+	if strings.ContainsAny(cfg.ExecShell, "/\\") && !filepath.IsAbs(cfg.ExecShell) {
+		cfg.ExecShell = filepath.Join(base, cfg.ExecShell)
 	}
 	for id, path := range cfg.ProjectPaths {
 		if strings.TrimSpace(id) == "" || strings.TrimSpace(path) == "" || strings.ContainsRune(path, 0) {
@@ -84,6 +91,16 @@ func readSettings(path string) (settings, error) {
 		if !filepath.IsAbs(path) {
 			cfg.ProjectPaths[id] = filepath.Join(base, path)
 		}
+	}
+	for name, path := range cfg.ScanToolPaths {
+		path = strings.TrimSpace(path)
+		if !execjob.ValidScanEngine(name) || path == "" || strings.ContainsRune(path, 0) {
+			return cfg, errors.New("scanToolPaths requires supported engines and nonempty paths")
+		}
+		if !filepath.IsAbs(path) {
+			path = filepath.Join(base, path)
+		}
+		cfg.ScanToolPaths[name] = path
 	}
 	for key, path := range cfg.ToolchainPaths {
 		path = strings.TrimSpace(path)
@@ -192,6 +209,13 @@ func (cfg settings) options() (runner.Options, error) {
 	case ".cmd", ".bat":
 		return opts, errors.New("use the native Claude executable")
 	}
+	shell := strings.TrimSpace(cfg.ExecShell)
+	if shell != "" {
+		shell, err = execjob.ResolveShell(shell)
+		if err != nil {
+			return opts, err
+		}
+	}
 	workspace, err := filepath.Abs(cfg.WorkspaceRoot)
 	if err != nil {
 		return opts, err
@@ -215,6 +239,7 @@ func (cfg settings) options() (runner.Options, error) {
 		Endpoint: endpoint, TLSConfig: tlsConfig, Token: token, Claude: executable, ClaudeConfigDir: configDir,
 		WorkspaceRoot: workspace, WorklogRoot: worklog, ProjectPaths: cfg.ProjectPaths,
 		ExecAllowlist: cfg.ExecAllowlist, MaxConcurrent: cfg.MaxConcurrent, Version: version,
+		ExecShell: shell, ExecWorkDir: cfg.WorkDir, ScanToolPaths: cfg.ScanToolPaths,
 		Labels: labels, ToolchainPaths: cfg.ToolchainPaths, ServiceName: cfg.ServiceName,
 		ToolchainRefresh:  time.Duration(cfg.ToolchainRefreshMinutes) * time.Minute,
 		BuildRetention:    time.Duration(cfg.BuildGCHours) * time.Hour,

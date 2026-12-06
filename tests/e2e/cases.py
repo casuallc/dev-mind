@@ -360,10 +360,12 @@ class Regression(unittest.TestCase):
         node_id, _ = self._cap104_issue_node(name)
         return node_id
 
-    def _cap104_start_runner(self, name, *, go_chat=False, project_paths=None, workspace_seed=None):
+    def _cap104_start_runner(self, name, *, go_chat=False, project_paths=None, workspace_seed=None, shell_exec=False):
         node_id, token = self._cap104_issue_node(name)
         folder = self.workspace / ("runner-" + uuid.uuid4().hex[:8])
         folder.mkdir()
+        if shell_exec:
+            (folder / "work" / "e2e-node-dir").mkdir(parents=True)
         if workspace_seed is not None:
             workspace_root = folder / "workspaces"
             workspace_root.mkdir()
@@ -385,6 +387,12 @@ class Regression(unittest.TestCase):
             environment = dict(os.environ, DEVMIND_RUNNER_TOKEN=token)
             config = folder / "runner.json"
             settings = {"projectPaths": project_paths or {}}
+            if shell_exec:
+                bash = shutil.which("bash")
+                self.assertTrue(bash, "bash not found on PATH")
+                settings.update(execShell=str(Path(bash).resolve()), execAllowlist=["bash"],
+                                workDir="work")
+                environment["PATH"] = str(Path(bash).parent) + os.pathsep + environment.get("PATH", "")
             if workspace_seed is not None:
                 settings["gcInitialDelayMinutes"] = 0
             config.write_text(json.dumps(settings), encoding="utf-8")
@@ -392,7 +400,7 @@ class Regression(unittest.TestCase):
                 str(runner), "-config", str(config), "-server-url", server_url,
                 "-workspace-root", str(folder / "workspaces"),
                 "-claude-path", str(Path(claude).resolve()),
-            ], environment, min_protocol=2)
+            ], environment, min_protocol=3 if shell_exec else 2)
         jar_source = ROOT / "devmind-agent-runner" / "target" / "devmind-agent-runner.jar"
         self.assertTrue(jar_source.is_file(),
                         "runner jar missing; build with mvn -q install -DskipTests")
@@ -497,6 +505,42 @@ printf '%s' '{"contractVersion":"1","status":"pass","message":"e2e program pass"
                 "executor": {"location": "NODE", "timeoutSec": 120},
                 "command": {"command": "bash run.sh", "contractVersion": "1"},
                 "source": {"kind": "ASSET", "assetId": asset_id, "note": "e2e program"}}
+
+    def test_node_shell_command(self):
+        project_id = self._cap104_project()
+        _, suite = self._cap104_suite(project_id)
+        code = "e2e-shell-" + uuid.uuid4().hex[:8]
+        node = self._cap104_start_runner(code, go_chat=bool(os.environ.get("E2E_GO_RUNNER")), shell_exec=True)
+        script = ("set -e\n"
+                  f"export E2E_SHELL_VALUE='{code}'\n"
+                  """echo "$E2E_SHELL_VALUE" | bash -c 'IFS= read -r line; echo "$line"' > proof.txt
+bash -c 'IFS= read -r line < proof.txt; echo "$line"'
+echo shell-stderr >&2""")
+        case = self._cap104_approved_case(f"/test-suites/{suite['id']}", {
+            "caseKey": code, "title": code, "type": "COMMAND",
+            "executor": {"location": "NODE", "timeoutSec": 30},
+            "command": {"command": script, "workingDir": "e2e-node-dir"},
+            "assertions": [
+                {"source": "EXIT_CODE", "op": "EQUALS", "expected": "0"},
+                {"source": "STDOUT", "op": "CONTAINS", "expected": code},
+                {"source": "STDERR", "op": "CONTAINS", "expected": "shell-stderr"},
+            ],
+        })
+        plan, _ = self._cap104_plan(project_id, {
+            "name": code, "failStrategy": "CONTINUE", "concurrency": 1,
+            "items": [{"refType": "CASE", "refId": case["id"], "seq": 1, "enabled": True}],
+        })
+        run = self._cap104_wait_plan_run(self.api.request(
+            "POST", f"/test-plans/{plan['id']}/run", {"mode": "MATRIX", "nodeIds": [node]})["id"])
+        self.assertEqual("SUCCESS", run["status"], run)
+        self.assertEqual("PASS", run["conclusion"], run)
+        self.assertEqual(1, run["summary"]["casePassed"])
+        child = self.api.request("GET", f"/test-runs/{run['children'][0]['id']}")
+        self.assertEqual(0, child["results"][0]["exitCode"])
+        self.assertTrue(all(a["pass"] for a in child["results"][0]["assertions"]))
+        detail = next(n for n in self.api.request("GET", "/agent-nodes") if str(n["id"]) == node)
+        proof = Path(detail["workDir"]) / "work" / "e2e-node-dir" / "proof.txt"
+        self.assertEqual(code, proof.read_text(encoding="utf-8").strip())
 
     def test_case_version_review_run_and_evidence(self):
         from support import Api
