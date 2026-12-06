@@ -110,6 +110,7 @@ Go runner 直接接入 Windows Service Control Manager。安装后开机启动�
 - `workspace_finalize` 校验工作区归属，在临时 worktree 合并并以普通 push 更新基线。冲突和推送失败保留原 worktree，多仓可重试失败项。带工作区键的会话收口后保留 worktree 并尝试快进旧分支，旧布局在成功后清理。平台收口仍受 v7 门控，带工作区键的请求需 v10。操作者署名和远端分支清理沿用 v12、v19 可选字段。
 - 已登记工作目录的会话支持退出前回传 `.devmind/output/`。文本走 JSON，二进制走附件接口，上传失败以事件报告并保留进程退出码。即时回传和工作日志会话可通过 Go 模块验证，平台入口分别受 v4、v5 门控。工作日志回传按会话启动时间过滤历史产物，保留 10 分钟宽限。
 - 普通 exec 支持本地目录、指定 Git 分支或提交的构建 worktree、同执行链目录复用、stdout/stderr 和进程树超时。CAP-56 的评测和微调执行包支持下载、ZIP 校验、临时解包与参数绑定。
+- CAP-57 分类安装包已实现 `pkg` 帧的流式下载、校验、解包和换版。平台下发仍受 v15 门控，与受管进程能力一同开放。
 - CAP-104 程序型用例包支持凭节点令牌下载、校验响应 SHA-256、树形解包、输入文件注入，并通过 `exec_log` 分片回传结果和附件。命令沿用节点执行模式的 `execAllowlist` 规则。执行前探测 Java、Node 或 Python 运行时。下发的 PATH 和 JAVA_HOME 可选择节点侧 `toolchainPaths`、PATH 或 JAVA_HOME 已授权的运行时，缺少运行时或版本不符时按 `[toolchain]` 语义阻断执行。
 - Go 节点默认上报 v2。显式配置 `execShell` 后上报 v14，覆盖普通 exec、决策实验室评测和微调、运行中产物回传、持久工作日志会话及固定工作区和实时视图。决策实验室所用 Python 解释器须在节点的 `execAllowlist` 中。节点代理可按 `git`、`claude`、`exec` 配置，代理更新从后续任务起生效。程序型用例包仍受 v24 门控。
 - 平台终端、构建、文件浏览和自升级的完整流程仍由 Java runner 提供。

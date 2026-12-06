@@ -68,6 +68,7 @@ func Run(ctx context.Context, opts Options) error {
 	r := runner{
 		config:     config{opts.Endpoint, opts.Token, opts.Claude, opts.ClaudeConfigDir, opts.MaxConcurrent},
 		workspaces: workspaces, version: opts.Version, tlsConfig: opts.TLSConfig, sessions: make(map[string]*session),
+		workspaceRoot:     opts.WorkspaceRoot,
 		worklogRoot:       opts.WorklogRoot,
 		execAllowlist:     opts.ExecAllowlist,
 		execShell:         opts.ExecShell,
@@ -91,6 +92,7 @@ type runner struct {
 	config
 	nodeProxy         atomic.Pointer[protocol.NodeProxy]
 	workspaces        *workspace.Manager
+	workspaceRoot     string
 	worklogRoot       string
 	version           string
 	tlsConfig         *tls.Config
@@ -103,6 +105,7 @@ type runner struct {
 	children          sync.WaitGroup
 	pendingBytes      int
 	workspaceJobs     int
+	packageJobs       map[int64]struct{}
 	execAllowlist     []string
 	execShell         string
 	execWorkDir       string
@@ -240,6 +243,8 @@ func (r *runner) dispatch(ctx context.Context, l *control.Link, command protocol
 		l.Send(frame{"type": "upgrade_ack", "ok": false, "reason": "Install the Go binary manually"})
 	case "exec":
 		r.startExec(ctx, l, command)
+	case "pkg":
+		r.startPackageInstall(ctx, l, command)
 	case "collect_output":
 		r.startOutputCollect(ctx, l, s, command.SessionID)
 	case "worklog_push":
@@ -276,7 +281,7 @@ func validLaunchEnv(env map[string]string) bool {
 }
 
 var unsupportedRequests = map[string]string{
-	"file": "file_ack", "proc": "proc_ack", "pkg": "pkg_ack",
+	"file": "file_ack", "proc": "proc_ack",
 	"terminal_exec": "terminal_exec_ack", "terminal_complete": "terminal_complete_ack",
 	"terminal_ws_prepare": "terminal_ws_prepare_ack", "workspace_file_write": "workspace_file_write_ack",
 	"verify_push": "verify_ack", "verify_pack": "verify_ack", "verify_patch": "verify_ack",

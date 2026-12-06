@@ -50,25 +50,37 @@ func (c *Client) CloseIdleConnections() {
 
 // DownloadVerified fetches a bundle from a caller-selected DevMind API path.
 func (c *Client) DownloadVerified(ctx context.Context, path string, manifest Manifest, limit int64) ([]byte, error) {
-	digest, err := hex.DecodeString(manifest.SHA256)
-	if err != nil || len(digest) != sha256.Size || manifest.TotalBytes <= 0 {
-		return nil, errors.New("invalid bundle manifest")
-	}
-	if manifest.TotalBytes > limit {
-		return nil, fmt.Errorf("bundle exceeds %d MiB", limit>>20)
-	}
-	body, err := c.DownloadBounded(ctx, path, manifest.TotalBytes, 60*time.Second)
+	var body bytes.Buffer
+	err := c.DownloadVerifiedTo(ctx, path, manifest, limit, 60*time.Second, &body)
 	if err != nil {
 		return nil, err
 	}
-	if int64(len(body)) != manifest.TotalBytes {
-		return nil, errors.New("bundle size mismatch or incomplete download")
+	return body.Bytes(), nil
+}
+
+// DownloadVerifiedTo streams a bundle whose size and digest came from a control frame.
+// The caller keeps target private until both checks pass.
+func (c *Client) DownloadVerifiedTo(ctx context.Context, path string, manifest Manifest, limit int64,
+	timeout time.Duration, target io.Writer) error {
+	digest, err := hex.DecodeString(manifest.SHA256)
+	if err != nil || len(digest) != sha256.Size || manifest.TotalBytes <= 0 {
+		return errors.New("invalid bundle manifest")
 	}
-	actual := sha256.Sum256(body)
-	if !bytes.Equal(actual[:], digest) {
-		return nil, errors.New("bundle checksum mismatch")
+	if manifest.TotalBytes > limit {
+		return fmt.Errorf("bundle exceeds %d MiB", limit>>20)
 	}
-	return body, nil
+	hash := sha256.New()
+	size, err := c.download(ctx, path, manifest.TotalBytes, timeout, io.MultiWriter(target, hash), nil)
+	if err != nil {
+		return err
+	}
+	if size != manifest.TotalBytes {
+		return errors.New("bundle size mismatch or incomplete download")
+	}
+	if !bytes.Equal(hash.Sum(nil), digest) {
+		return errors.New("bundle checksum mismatch")
+	}
+	return nil
 }
 
 // DownloadBounded retrieves an authenticated DevMind payload of unknown size.

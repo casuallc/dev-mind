@@ -142,6 +142,14 @@ type ExecBundle struct {
 	ID   string `json:"id"`
 }
 
+type PackageInstall struct {
+	PackageID  int64  `json:"packageId"`
+	SHA256     string `json:"sha256"`
+	SizeBytes  int64  `json:"sizeBytes"`
+	FileName   string `json:"fileName"`
+	InstallDir string `json:"installDir"`
+}
+
 type BuildRepository struct {
 	RemoteURL string `json:"remoteUrl"`
 	Branch    string `json:"branch"`
@@ -167,6 +175,8 @@ func DecodeCommand(data []byte) (Command, error) {
 		command.Payload = new(WorkspaceQuery)
 	case "exec":
 		command.Payload = new(Exec)
+	case "pkg":
+		command.Payload = new(PackageInstall)
 	case "worklog_push":
 		command.Payload = new(WorkspaceMutation)
 	}
