@@ -118,7 +118,7 @@ func (s *Shell) Run(ctx context.Context, command string) (Outcome, error) {
 	}()
 	// eval retains Bash state. The single-quoted argument prevents command
 	// text from being parsed as part of the runner's framing script.
-	quoted := "'" + strings.ReplaceAll(command, "'", "'\\''") + "'"
+	quoted := quote(command)
 	begin := "builtin printf '\\n" + m.marker + "_BEGIN\\n'"
 	script := begin + "\n" + begin + " >&2\n" + "builtin eval -- " + quoted + " </dev/null\n" +
 		"builtin printf '\\n" + m.marker + ":%s:%s\\n' \"$?\" \"$(builtin pwd -W 2>/dev/null || builtin pwd -P)\"\n" +
