@@ -42,6 +42,7 @@ import com.devmind.knowledge.repo.KnowledgeRelationRepository;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
@@ -186,6 +187,8 @@ public class KnowledgeItemService {
         return detail(item);
     }
 
+    /** 保存草稿：证据/适用性/分类全量替换，派生 delete 查询必须有外层事务。 */
+    @Transactional
     public ItemRevisionView saveDraft(String revisionId, ItemDraftRequest request) {
         KnowledgeItemRevisionEntity revision = requireRevision(revisionId);
         KnowledgeItemEntity item = requireItem(revision.getItemId());
@@ -797,6 +800,9 @@ public class KnowledgeItemService {
     private void replaceClassification(String revisionId, Classification classification) {
         revisionDomains.deleteByItemRevisionId(revisionId);
         revisionContentTypes.deleteByItemRevisionId(revisionId);
+        // 派生 delete 是「先查再删」，Hibernate 同批 flush 会先插后删 → 撞唯一键；
+        // 先 flush 把删除落库，再插入新分类行。
+        revisionDomains.flush();
         saveClassification(revisionId, classification);
     }
 
