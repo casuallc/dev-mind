@@ -55,6 +55,7 @@ Go runner 的目标是在现有 DevMind 服务端上逐步承接 Java runner 的
 - v14 的决策实验室执行包使用 `exec.bundle.kind=evaluation|finetune` 和任务 ID。Runner 凭节点令牌下载，校验 ZIP 后在临时执行目录提供 `DEVMIND_LAB_SCRIPT` 与 `DEVMIND_LAB_PAYLOAD`。报告和产物指纹沿 `exec_log` 回传，执行目录在 `exec_exit` 之前清理。隔离回归覆盖微调、产物登记和自动回评。
 - v15 的 `pkg` 由 `nodeops` 流式接收，帧中的大小和 SHA-256 校验通过后才解包。分类安装目录使用 `classify/packages/pkg-<id>`，同一包的写入互斥。切换目录与发布校验标记后回 `pkg_ack`。安装中断后，同一包的后续请求先按暂存目录和备份恢复一致状态。
 - v15 的 `proc` 按实例串行处理 `start`、`stop`、`restart` 和 `status`。直接执行 argv，将输出追加到节点日志。通过 `proc.json` 的 PID 和创建时间核对进程身份，兼容可验证的 Java 记录。独立进程由节点进程操作管理，控制连接断开或 runner 自行退出时继续运行。释放进程树和清理记录后回 `proc_ack`。
+- `terminal` 的持久 Bash 进程复用 `process` 的进程树控制。每条命令分别对 stdout 和 stderr 定界并限制缓冲，超时或取消关闭整个 shell。接入终端帧时，由编排层定位会话工作区，终端入口校验命令权限及返回的工作目录，再将已授权命令交给 shell。
 - 程序型用例包由 `exec.bundle.kind=test-program` 和资产 ID 标识，服务端门控为 v24。程序执行前校验下载哈希、清单、目标平台和运行时。程序执行后通过 `exec_log` 上报带哈希的结果和附件分片，再发送 `exec_exit`。执行异常和超时沿用 exec 终态，解包工作区在终态上报前清理。回传批次在执行 goroutine 上等待控制通道队列，控制读循环继续处理入站消息。Go 的 WebSocket 集成测试覆盖失败终态和超过队列长度的附件批次。
 - 节点标签随 hello 上报。工具链在后台启动探测并按配置周期刷新，hello 带最新非空快照，heartbeat 只带发生变化的非空快照，遵循服务端现有的可选字段语义。协议集成测试覆盖首次上报、刷新和重连。
 - `hello` 上报 `runUser`、`serviceMode`、`serviceName` 和 `workDir`，无法获得的可选值省略。`workspaceBytes` 在首次成功测量后随 `hello` 和 `heartbeat` 上报，空根目录上报 0。后台测量只访问托管根目录，统计失败时沿用最近成功值。
