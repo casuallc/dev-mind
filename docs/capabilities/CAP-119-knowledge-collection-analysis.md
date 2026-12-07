@@ -1,6 +1,6 @@
 # CAP-119 知识收集与分析底座
 
-> 能力 ID CAP-119 ｜ 分类 底座 ｜ 状态 **定稿未实施（2026-12-07 评审修订）** ｜ 日期 2026-12-07
+> 能力 ID CAP-119 ｜ 分类 底座 ｜ 状态 **部分交付（M0 已交付：FR-01～06，2026-12-07）** ｜ 日期 2026-12-07
 >
 > 决策记录。
 > - **知识线重建**：CAP-04/44/45/46/84/85/86/92/94 的知识库实现已于 2026-12-07 随 `devmind-knowledge` 整体删除（de3b8ea6），本能力是重建立项并取代上述知识能力；旧 `kb_*` 表、附件与源文件只读留档，数据迁移与接口兼容另行立项。
@@ -9,6 +9,7 @@
 > - **资料级分析链**：来源只给推荐，实际链按资料修订和任务确定；结构化与 AI 插件按有序模板执行，AI 支持模型直连和 Agent Runner。
 > - **本轮修订关闭评审 P0**：明确模块/前端归属与依赖、重排 M0 垂直切片、补资料级 ACL 与附件守卫、补适用性/多值分类/接收 inbox 数据模型、补全 API 与异步任务边界。
 > - **实施前置**：M0 不依赖首个业务来源、AI 链和模板；M1 起的前置与开放项见 §10。
+> - **M0 交付（2026-12-07）**：新模块 `devmind-knowledge` + 前端 `features/knowledge`（后台 `/admin/knowledge`，菜单组 `admin.knowledge`）落地 FR-01～06：统一接收网关 `/api/knowledge-ingest`（JSON/文件、幂等回执、修订链与异常）、CAP-32 附件托管与 `AttachmentReferenceGuard`、MD/TXT/PDF/DOCX/PPTX/XLSX 静态解析与章节定位、双维分类与主分类确认、证据绑定与适用性、草稿→提交→审核发布→归档、资料/结论授权、检索与章节阅读。关键验收登记为隔离回归用例 `knowledge-ingest-revisions`、`knowledge-analysis-chain`、`knowledge-evidence-access`、`knowledge-access-guard`（`python tests/e2e/run.py --suite regression --isolated`）。M1/M2 范围不变。
 
 ## 1. 目的
 
@@ -16,25 +17,54 @@
 
 **边界**：本能力不是通用文档编辑器（CAP-03），不是正式问答产品，不承担旧知识库数据迁移与接口兼容。旧模块的解析、索引、分块资产不默认复用；是否复用按 §3 逐项判断。
 
-**成功标准**：用 [首轮资料盘点](../design/knowledge-source-inventory.md) 的五个对照问题验证——答案能定位到具体修订与章节，版本/环境条件明确，缺证时明确说缺证，不混用不兼容版本步骤。
+**成功标准**：用户能手工检索资料、核对版本和环境、定位具体修订及章节，并以原文证据创建和发布知识。M0 使用 [首轮资料盘点](../design/knowledge-source-inventory.md) 的现有样本验证人工工作流，另用缺证样本验证待核实状态。多资料 AI 分析自 M2 起验收。
 
 ## 2. 功能需求
 
 ### M0 最小闭环（先验证价值）
 
-- **FR-01 手工提交与统一接收网关**。文件上传和结构化表单经网关提交；协议必填协议版本、来源类型与实例、原记录 ID、原始内容及格式、提交或同步身份、经校验的访问范围。手工入口可由网关分配记录 ID。协议统一承载原始链接、来源修订与更新时间、采集时间、维护人、标题、业务领域、知识内容类型、标签和适用条件。来源无可靠修订号时计算内容摘要。两个分类维度均允许暂缺并分别标记待确认，版本或环境未知时保留未知状态。提交携带幂等键；重复提交返回已有修订，不重复落件。接收回执须在原件、资料修订及接收记录均可靠登记后返回。
+- **FR-01 手工提交与统一接收网关**。文件上传和结构化表单经网关提交；协议必填协议版本、来源类型与实例、原记录 ID、原始内容及格式、提交或同步身份、经校验的访问范围。手工入口可由网关分配记录 ID。协议统一承载原始链接、来源修订与更新时间、采集时间、维护人、标题、业务领域、知识内容类型、标签和适用条件。两个分类维度均允许暂缺并分别标记待确认，版本或环境未知时保留未知状态。提交携带幂等键，同一来源身份以相同请求重试时返回已有修订，同键异请求返回冲突。接收回执须在原件、资料修订及接收记录均可靠登记后返回。资料修订判定沿用 FR-08，M0 先覆盖手工提交及重试。
 - **FR-02 原件、格式与托管附件**。文件原件复用 CAP-32 `AttachmentStore`，在资料修订中关联 `attachmentId`；结构化记录和文本保存收集快照，网页保留原 URL 和抓取快照，对话保留所选内容与原消息引用。首版允许 `.docx`、`.pdf`、`.pptx`、`.xlsx`、`.md`、`.txt`；旧 `.doc/.ppt/.xls` 首版明确拒绝，转换路径见 O3。网关校验后缀、实际内容、大小及处理额度；沿用附件当前单件限制，页数、解包规模及表格单元格上限以样本压测定值。受支持格式中的图片、扫描页和不可解析区域须标记为待转写或部分解析，保留原始位置。
-  **托管约束**：知识原件是受管附件。新增 common SPI `AttachmentReferenceGuard`，attachment 模块在列表、元数据、`/raw` 下载、改共享范围、手工删除、批量删除、过期清理和系统删除路径上通过 `ObjectProvider` 校验；任一 guard 声明托管即视为托管，可读/可删须所有托管 guard 一致允许（交集语义）。知识模块实现该 guard：未授权读取按 404 处理；历史引用有效期间拒绝删除；托管原件不设过期时间，清理任务跳过并记录原因。`AttachmentStore.delete` 不得用于知识原件。
+  **托管约束**。知识原件是受管附件。新增 common SPI `AttachmentReferenceGuard`，覆盖列表、元数据、`/raw`、更改共享范围及全部删除路径。托管标记随附件登记持久化，授权守卫不可用时拒绝访问。通用 `AttachmentContentResolver.resolve`、`resolveAny`、`meta` 对托管附件返回空结果。知识网关在校验当前用户或分析任务对具体资料修订的权限后，使用携带该授权上下文的内部接口读取原件或元数据。多个守卫负责同一资产时取允许范围的交集。未授权读取按 404 处理，历史引用有效期间拒绝删除，过期清理跳过托管原件并记录原因。
 - **FR-03 静态加工**。按内容格式选择解析器，保存可阅读正文和稳定原文定位。DOCX 保留章节与表格，PDF 保留页码，PPTX 保留页号与可读备注，XLSX 保留表头、工作表、单元格及单位，MD/TXT 保留标题层级或行号。解析、直接字段提取、来源映射、规范化及规则校验均可作为结构化分析步骤执行。保留标题、分类、版本等字段的原始值、提取或映射值及出处。解析器设置超时、页数/单元格/解包大小上限，失败可重试，不阻塞接收回执。
 - **FR-04 双维度分类与适用性**。业务领域和知识内容类型各自使用平台维护的稳定编码。采集插件可分别提交原分类或映射建议，原始值保留。资料级分类可多值，一份资料可覆盖多个领域或内容类型；每条知识独立确认主业务领域和主内容类型，供归属、筛选及专项分析。来源渠道、文件格式、产品与适用条件分别登记。适用性包含产品及别名、产品版本、操作系统及架构、部署方式、项目或环境；按内容类型扩展源版本与目标版本、测试条件、规格或许可、受众及依赖版本。区分文档修订和产品版本，支持精确版本、明确版本集合、有证据的版本范围和未知状态；未知不等于通用。适用性按维度落规范化明细并关联证据，不以整块 JSON 代替可查询字段。跨版本手册可保存一份原件，并产出各自定位到相关章节的知识条目。
-- **FR-05 审核、发布与证据**。贡献者提交草稿，审核人核对业务领域、知识内容类型、适用条件、原文证据和可见范围，可退回、发布或归档。发布知识须确认两维分类。版本敏感的安装、升级、回退和参数条目需确认适用版本或有证据的范围。重复、补充、并存、替代及冲突关系保留双方证据，替代关系由审核人确认。新资料修订触发受影响知识复核，已发布记录的历史引用继续指向原修订。已确认的分析成果可作为新草稿回流并保留上游证据。未发布内容仅作者、审核人和 ADMIN 可见，越权按 404 处理。
-  **生效范围**：条目修订发布时固化 `effective_scope_snapshot`：取所有证据资料的访问范围交集，按来源最高敏感级处理；项目维度复用 CAP-62 `ProjectAccessChecker`；未声明范围的来源一律按 RESTRICTED。扩大范围须审核并在 `knowledge_item_grant` 显式授权。
+- **FR-05 审核、发布与证据**。贡献者在已授权的资料修订上选择章节、页码或单元格，填写结论、分类和适用条件，创建首条知识草稿并绑定证据。允许保存草稿、显式提交审核，审核人可退回、发布或归档。发布知识须确认两维分类。版本敏感的安装、升级、回退和参数条目需确认适用版本或有证据的范围。缺证时草稿标记待核实，补足证据后方可发布。重复、补充、并存、替代及冲突关系保留双方证据，替代关系由审核人确认。新资料修订触发受影响知识复核，已发布记录的历史引用继续指向原修订。已确认的分析成果可作为新草稿回流并保留上游证据。未发布内容仅在满足资料访问权限的作者、审核人和 ADMIN 范围内可见，越权按 404 处理。
+  **生效范围**。条目发布时固化证据范围交集 `effective_scope_snapshot` 供审计，读取时仍执行 §7 的实时权限校验。敏感级取来源最高值，项目维度复用 CAP-62 `ProjectAccessChecker`，未声明范围的来源按 `RESTRICTED` 处理。扩大结论的可见范围按 §7 单独审核和授予。
 - **FR-06 基础查找与证据阅读**。支持组合筛选业务领域、知识内容类型、产品、产品版本、来源、环境及状态，并以标题、目录和正文定位资料，再读取命中的完整章节。首版用 DB 过滤/全文能力，索引为可重建的派生数据；返回结果保留权限与证据位置，为后续应用提供经授权的已发布知识及其修订。所有读取经 `KnowledgeAccessGateway`，不得由 Controller 直查 Repository。章节读取设大小/Token 上限，超限分页，不静默截断。
+
+#### 首版分类字典与专项插件映射
+
+| 业务领域 | 主要内容 |
+|---|---|
+| 产品知识 | 自研产品功能、技术参数、版本特性、产品限制 |
+| 研发知识 | 架构设计、技术选型、接口设计、研发规范 |
+| 基础技术知识 | Kafka、Redis、MySQL、Linux 等第三方技术 |
+| 实施交付知识 | 安装部署、系统集成、环境配置、升级迁移 |
+| 运维故障知识 | 故障排查、性能调优、监控、应急处理 |
+| 测试质量知识 | 性能测试、兼容性测试、国产化适配 |
+| 售前投标知识 | 技术应答、投标素材、竞品分析、投标决策 |
+| 项目行业知识 | 客户案例、行业需求、项目经验 |
+
+| 知识内容类型 | 内容示例 | 建议专项分析插件 |
+|---|---|---|
+| 概念原理类 | 技术原理、运行机制 | 概念提取 |
+| 操作指南类 | 安装部署、升级迁移 | 操作步骤与前置条件提取 |
+| 参数配置类 | 配置参数、配置文件 | 参数与约束提取 |
+| 故障案例类 | 故障现象、解决方法 | 现象、原因与解决方案提取 |
+| 架构方案类 | 技术架构、高可用方案 | 架构、组件与依赖分析 |
+| 规范标准类 | 研发规范、技术标准 | 规则与约束提取 |
+| 测试验证类 | 性能报告、兼容性报告 | 指标、环境与结论提取 |
+| 产品能力类 | 功能说明、产品特性 | 功能与能力边界提取 |
+| 需求条款类 | 招标要求、客户需求 | 条款与响应条件提取 |
+| 经验决策类 | 技术选型、项目复盘 | 决策依据、风险与经验提取 |
+| 参考资料类 | 官方文档、技术参考资料 | 内容摘要、来源与适用性分析 |
+
+M0 初始化两套分类字典，M2 起用内容类型推荐已注册的专项插件。Kafka 安装步骤和配置参数可以同属实施交付知识，分别归操作指南类和参数配置类。多个版本可使用相同分类组合，各自保留版本适用性和原文证据。培训资料按主题归入业务领域，按讲义、实验手册等实际内容选择类型。
 
 ### M1 统一收集网关与增量来源
 
 - **FR-07 采集插件与来源实例**。通过 SPI 注册插件，管理员可为同一插件配置多个来源实例，设置启停、连接凭据引用、采集范围、触发方式、分类映射、维护人及可见范围。首批接入文件上传、经验或结构化表单录入（M0 已交付），以及一个业务系统增量来源。指定链接、目录或订阅自动采集和 AI 对话转草稿在 M4 接入。同步实例支持连接测试、范围预览、游标、运行记录及失败重试。来源身份或范围变化时显式确认游标处理方式。凭据引用复用 common `SecretCipher`（独立 domain），密文落库、日志脱敏。插件实现随服务部署，来源实例与已发布模板钉住插件 ID+版本；启动校验禁止移除仍被启用的实例/模板引用的插件版本。
-- **FR-08 资料修订、判重与可靠接收**。按来源实例和原记录 ID 识别资料，按源修订或内容摘要判重。重复提交返回已有修订，新内容追加修订。可重试的接收回执须在原件、资料修订及接收记录均可靠登记后返回，增量游标仅推进至连续确认的位置。相同源修订号对应不同内容时写入异常记录并保留待核查。附件落盘与数据库事务之间通过补偿和孤儿清理处理部分失败。唯一约束使用普通唯一索引：资料 `(source_instance_id, source_record_id)`，修订 `(material_id, source_revision)` 与 `(material_id, content_hash)`，接收记录 `submission_key`；不使用“有效修订”这类部分唯一约束。
+- **FR-08 资料修订、判重与可靠接收**。按来源实例和原记录 ID 识别资料。有可靠源修订号时，以资料和源修订号判重。相同源修订号对应不同内容时记录异常并保留待核查。新的源修订号始终登记新修订，即使内容相同。无源修订号时，先按提交幂等键识别重试，再串行比较该资料当前修订的内容摘要。连续相同内容复用当前修订，内容变化追加本地修订，允许 A → B → A。已确认的旧请求重放仍返回原接收结果。内容摘要可用于复用符合权限和处理条件的产物。增量游标仅推进至连续确认的位置。附件落盘与数据库事务之间通过补偿和孤儿清理处理部分失败。唯一索引覆盖来源资料身份、资料本地修订号、可靠源修订号及来源实例下的提交幂等键，内容摘要使用普通索引。
 - **FR-09 业务系统增量同步**。首个业务来源在 M1 启动前选定（O1），实现映射、游标、定时/手动触发、范围预览、失败重试和逐项结果。同步必须经统一网关，不得直写资料表。来源撤回或撤权有信号时触发访问收敛与复核；无信号时定时重新校验授权。首个来源未按时选定则 M1 只交付插件框架与文件/表单路径，业务同步顺延到 M1.1，不阻塞 M2。
 
 ### M2 分析链（单 AI 后端）
@@ -91,7 +121,7 @@
 |---|---|
 | `devmind-knowledge`（新模块，包 `com.devmind.knowledge`） | 负责网关、资料与修订、插件注册、配置、分析编排、审核及知识访问。编译依赖 `devmind-common`（SPI）、`devmind-auth`（菜单/权限登记）、`devmind-task` 的 `api` 包（异步任务，底座例外）；不直接依赖 attachment/session/model 实现 |
 | `devmind-common` | 新增 `AttachmentReferenceGuard`（托管附件可读/可删/可改范围/是否托管）；既有 `AttachmentStore`、`AttachmentContentResolver`、`ModelEndpointProvider`、`OpenAiCompatChatStream`、`OpenAiCompatToolChat`、`OneShotAgentRunner`、`SecretCipher`、`ProjectAccessChecker` 按需复用 |
-| `devmind-attachment` | 在列表、元数据、`/raw`、改共享范围、删除、批量删除、过期清理、系统删除路径上调用 `AttachmentReferenceGuard`；托管附件按 guard 结果收敛，不绕过 |
+| `devmind-attachment` | 在列表、元数据、`/raw`、改共享范围及全部删除路径调用 `AttachmentReferenceGuard`。通用内部解析接口排除托管附件，另提供校验知识授权上下文的读取接口 |
 | `devmind-task` | 承载 `knowledge.parse`/`knowledge.analysis` 异步运行与运行级重试；知识模块负责步骤状态，不新建 Job 表 |
 | `devmind-auth` | `MenuCatalog`/`ApiPermissionCatalog` 登记「知识库」菜单组、页面页签与操作权限；不做资料级 ACL（由 `KnowledgeAccessGateway` 负责） |
 | `frontend/src/features/knowledge` | 自包含页面/api/types：来源实例、提交与资料、解析产物、分析模板、分析任务、审核队列、知识检索与证据、授权管理；路由 `/admin/knowledge`，菜单组 `admin.knowledge` |
@@ -121,7 +151,7 @@ frontend/knowledge ──> REST /api/knowledge-ingest/**
 | `KnowledgeCollectionPlugin` | knowledge 模块 | 插件 ID、版本、配置定义、连接验证、预览、采集与游标；返回标准收集提交及逐项结果 |
 | `KnowledgeAnalysisPlugin` | knowledge 模块 | 插件 ID、版本、结构化或 AI 类型、配置定义、支持的输入、依赖及输出结构；输入含资料修订与已授权产物，输出含结构化结果、证据、待核实项和状态 |
 | `KnowledgeAiExecutor` | knowledge 模块 | 输入含执行配置、授权资料和输出要求，返回标准结果、后端标识、运行痕迹及错误状态；模型与 Runner 两个实现 |
-| `AttachmentReferenceGuard` | common 模块 | `isManaged`、`canRead`、`canDelete`、`canChangeScope`；attachment 以 `ObjectProvider` 收集，知识模块实现 |
+| `AttachmentReferenceGuard` | common 模块 | `isManaged`、`canRead`、`canDelete`、`canChangeScope`。attachment 以 `ObjectProvider` 收集，知识模块实现。内部托管读取校验附件、资料修订、用户或任务及读权限 |
 
 ## 5. 数据模型
 
@@ -131,9 +161,9 @@ frontend/knowledge ──> REST /api/knowledge-ingest/**
 |---|---|
 | `knowledge_source_instance` | `id` PK；插件 ID/版本、来源标识、配置版本、凭据引用、规则、状态、游标、维护人、可见范围。唯一 `(plugin_id, source_key)` |
 | `knowledge_source_run` | `id` PK；来源实例 FK、配置快照、触发方式、游标前后值、状态、逐项接收和失败记录、起止时间 |
-| `knowledge_submission` | `id` PK；`submission_key` 唯一、协议版本、来源实例 FK、原记录 ID、源修订、内容摘要、提交身份、访问范围快照、状态（RECEIVED/VALIDATED/REGISTERED/PENDING_REVIEW/REJECTED）、资料/修订 FK、错误、接收时间 |
+| `knowledge_submission` | `id` PK；来源实例 FK、`submission_key`、请求指纹、协议版本、原记录 ID、源修订、内容摘要、提交身份、访问范围快照、状态（RECEIVED/VALIDATED/REGISTERED/PENDING_REVIEW/REJECTED）、资料/修订 FK、错误、接收时间。`(source_instance_id, submission_key)` 唯一 |
 | `knowledge_material` | `id` PK；来源实例 FK、原记录 ID、维护人、访问模式、敏感级、项目 FK（可空）、状态。唯一 `(source_instance_id, source_record_id)` |
-| `knowledge_material_revision` | `id` PK；资料 FK、源修订、内容摘要、原件 `attachmentId`（可空）、内容快照、源位置、采集时间、来源字段、选链记录、解析状态。唯一 `(material_id, source_revision)`、`(material_id, content_hash)` |
+| `knowledge_material_revision` | `id` PK；资料 FK、本地修订号、可靠源修订号（可空）、内容摘要、原件 `attachmentId`（可空）、内容快照、源位置、采集时间、来源字段、选链记录、解析状态。`(material_id, revision_no)` 和 `(material_id, source_revision)` 唯一，内容摘要使用普通索引 |
 | `knowledge_material_grant` | `id` PK；资料 FK、主体类型（USER/DEPT/ROLE/PROJECT）、主体 ID、权限（READ/REVIEW/MANAGE）、授权人、时间。唯一 `(material_id, subject_type, subject_id, permission)` |
 | `knowledge_material_revision_domain` / `_content_type` | 修订 FK、分类编码、值来源（ORIGINAL/SUGGESTED/CONFIRMED）、是否主分类；修订+编码+值来源唯一，支持多值 |
 | `knowledge_ingest_anomaly` | `id` PK；来源实例、原记录 ID、源修订、已有修订 FK、来件摘要、详情、状态、时间 |
@@ -147,7 +177,7 @@ frontend/knowledge ──> REST /api/knowledge-ingest/**
 | `knowledge_item_revision` | `id` PK；条目 FK、修订号、结构化结论、适用性摘要、生效范围快照、敏感级、审核状态/人/时间、发布时间、上游分析运行 FK。唯一 `(item_id, revision_no)` |
 | `knowledge_item_revision_domain` / `_content_type` | 条目修订 FK、分类编码、值来源、是否主分类；支持多值 |
 | `knowledge_item_applicability` | `id` PK；条目修订 FK、维度（PRODUCT/VERSION/OS/ARCH/DEPLOY/PROJECT/ENV/SOURCE_VERSION/TARGET_VERSION/TEST_CONDITION/SPEC/LICENSE/AUDIENCE/DEPENDENCY）、操作符（EQ/IN/RANGE/ALL/UNKNOWN）、值/起止/单位、证据 FK、确认人/时间 |
-| `knowledge_item_grant` | `id` PK；条目 FK、主体类型/ID、权限、授权人、时间；用于在交集范围外显式扩展 |
+| `knowledge_item_grant` | `id` PK；条目修订 FK、已审核可共享结论、主体类型/ID、授权人、状态、时间及失效原因。仅授予本修订的审核结论 |
 | `knowledge_evidence` | `id` PK；条目修订 FK、资料修订 FK、产物 FK（可空）、定位类型（SECTION/PAGE/CELL/LINE）、定位值、引文、时间 |
 | `knowledge_relation` | `id` PK；源/目标条目修订 FK、关系类型（DUPLICATE/SUPPLEMENT/PARALLEL/SUPERSEDE/CONFLICT）、状态（PROPOSED/CONFIRMED/REJECTED）、双方证据 FK、确认人/时间 |
 | `knowledge_access_audit` | `id` PK；主体、资源类型/ID、动作、允许/拒绝、原因、时间；由访问网关统一写 |
@@ -171,21 +201,22 @@ frontend/knowledge ──> REST /api/knowledge-ingest/**
 | 资料授权 | `GET/POST /materials/{id}/grants`，`DELETE /materials/{id}/grants/{grantId}` |
 | 配置、试跑、发布、停用分析链 | `GET/POST /analysis-templates`，`GET /analysis-templates/{id}`，`POST /analysis-templates/{id}/versions`，`GET /analysis-templates/{id}/versions`，`POST /analysis-template-versions/{id}/trial`，`POST /analysis-template-versions/{id}/publish`，`POST /analysis-template-versions/{id}/disable`，`POST /analysis-template-versions/{id}/rollback` |
 | 发起、查看或重试分析 | `POST /analysis-runs`，`GET /analysis-runs`，`GET /analysis-runs/{id}`，`POST /analysis-runs/{id}/retry`，`POST /analysis-runs/{id}/steps/{stepId}/retry` |
-| 查询知识、审核发布 | `GET /items`，`GET /items/{id}`，`GET /items/{id}/revisions`，`GET /item-revisions/{id}`，`POST /item-revisions/{id}/review`，`POST /item-revisions/{id}/drafts` |
+| 知识草稿、提交与审核 | `POST /items` 创建首条草稿并绑定证据，`PUT /item-revisions/{id}/draft` 保存草稿，`POST /item-revisions/{id}/submit` 提交审核，`POST /item-revisions/{id}/review` 审核，`POST /item-revisions/{id}/drafts` 从已有修订创建草稿 |
+| 查询知识 | `GET /items`，`GET /items/{id}`，`GET /items/{id}/revisions`，`GET /item-revisions/{id}` |
 | 关系提案与确认 | `POST /item-revisions/{id}/relations`，`GET /items/{id}/relations`，`POST /relations/{id}/review` |
-| 条目授权 | `GET/POST /items/{id}/grants`，`DELETE /items/{id}/grants/{grantId}` |
+| 条目结论授权 | `GET/POST /item-revisions/{id}/grants`，`DELETE /item-revisions/{id}/grants/{grantId}` |
 | 资料/知识检索与章节读取 | `GET /search`，`GET /material-revisions/{id}/outline`，`GET /material-revisions/{id}/sections/{sectionRef}` |
-| 复用既有接口 | `POST /api/attachments` 写入原件；`GET /api/attachments/{id}/raw` 经 `AttachmentReferenceGuard` 校验；`ModelEndpointProvider` 选端点；`OneShotAgentRunner` 跑 Runner；`devmind-task` 运行查询/重试 |
+| 复用既有接口 | 网关经 `AttachmentStore` 写入托管原件，资料端点经授权内部读取接口取回原件；`GET /api/attachments/{id}/raw` 经 `AttachmentReferenceGuard` 校验；`ModelEndpointProvider` 选端点；`OneShotAgentRunner` 跑 Runner；`devmind-task` 运行查询/重试 |
 
 网关确认接收返回资料与修订 ID 及处理状态；分析接口返回任务/运行 ID。列表接口统一分页；越权资源按 404 返回。
 
 ## 7. 安全
 
 - **角色与权限**：区分来源/模板管理员、资料贡献者、审核发布人、访问授权人和阅读者。菜单/操作权限由 CAP-103 三级权限承载；资料级授权由 `KnowledgeAccessGateway` 承担，不复用菜单权限做数据隔离。
-- **资料级 ACL**：资料访问 = 来源授权 ∩ 资料授权（`knowledge_material_grant`）∩ 项目可见性（CAP-62）；条目访问在证据资料范围交集之上，另可由 `knowledge_item_grant` 显式扩展（扩展须审核）。敏感级取来源最高值；未声明范围的来源按 RESTRICTED；默认拒绝。
-- **生效范围**：多来源派生内容默认取访问范围交集，发布时固化 `effective_scope_snapshot`；来源撤权、项目成员变化或授权变更后，所有访问路径重新校验，并刷新索引/派生访问范围。
+- **资料级 ACL**。资料访问取来源授权、资料授权（`knowledge_material_grant`）和项目可见性（CAP-62）的交集，缺省拒绝。带证据的条目及其分析产物按证据资料实时交集校验，发布快照供追溯。敏感级取来源最高值，未声明范围的来源按 `RESTRICTED` 处理。
+- **结论授权及撤权**。只有来源策略允许且经审核可共享的结论可以通过 `knowledge_item_grant` 授予指定主体，绑定具体条目修订。仅凭此授权只能读取该结论，证据、引文、来源位置、原件及其搜索摘要仍按来源实时鉴权。任一来源撤回、来源授权收缩、项目成员缩减或资料授权收缩时，涉及该证据的扩展授权暂停生效，复核通过后须重新授予。读取和检索先按当前权限拦截，索引及派生范围随后刷新。
 - **全路径校验**：原件、解析产物、分析结果、索引、证据链接、下载、附件列表与 `/raw` 均按资料权限检查；未授权按 404 处理，不暴露存在性。未发布内容仅作者/审核人/ADMIN 可见。
-- **附件托管**：`AttachmentReferenceGuard` 覆盖列表、元数据、`/raw`、改 scope、手工删除、批量删除、过期清理、系统删除；托管原件长期保存、不可经附件页改共享范围，删除只能走知识资料授权生命周期。清理任务跳过并记录原因；`AttachmentStore.delete` 不用于原件。
+- **附件托管**。`AttachmentReferenceGuard` 覆盖列表、元数据、`/raw`、改共享范围、手工删除、批量删除、过期清理和系统删除。通用内部解析接口拒绝托管内容，知识专用读取须校验用户或任务的资料权限。托管原件长期保存，共享范围及删除由知识资料生命周期管理。清理任务跳过并记录原因。
 - **凭据**：来源连接凭据复用 `SecretCipher`（独立 domain），密文落库，日志/异常脱敏；仅服务端受控配置可读。外部采集校验重定向、实际目标与授权范围，防 SSRF。
 - **AI 与 Runner**：AI 仅获得任务授权的最小材料；Runner 使用只读（plan）任务权限；服务端校验结构化输出、引用存在性和授权范围；AI 产物未经人工审核不得发布。提示词与材料不进普通日志；单任务设 Token/费用/时长预算。
 - **审计**：`knowledge_access_audit` 记录读取、下载、审核、发布、授权与拒绝原因；审核记录保留操作人、时间和修订。
@@ -195,7 +226,7 @@ frontend/knowledge ──> REST /api/knowledge-ingest/**
 
 | 里程碑 | 范围 | 交付结果 |
 |---|---|---|
-| M0 | FR-01～06 | 上传/表单、托管附件与守卫、Tika 静态解析、双维分类与适用性确认、审核发布、证据访问、基础检索。用 inventory 的三份现有样本和五个对照问题验收；不依赖插件、游标、模板与 AI |
+| M0 | FR-01～06 | 上传和表单、托管附件与守卫、静态解析、双维分类与适用性确认、手工建草稿和审核发布、证据访问及基础检索。用现有样本完成手工闭环，另验缺证草稿流程 |
 | M1 | FR-07～09 | 采集插件 SPI、来源实例与连接测试/预览/游标/运行记录、修订判重与接收 inbox、一个业务系统增量来源（未选定则顺延 M1.1，不阻塞 M2） |
 | M2 | FR-10～15 | 线性分析模板、选链与任务固化、步骤执行/重试、模型直连与结构化结果、单/多资料分析、成果回流审核 |
 | M3 | FR-16～19 | 模板试跑/发布/停用/回退、Runner 双后端、输入指纹复用与受影响重算、批量任务与清单 |
@@ -207,8 +238,9 @@ frontend/knowledge ──> REST /api/knowledge-ingest/**
 
 | 阶段 | 验收项 |
 |---|---|
-| M0 | 用 Runner 部署指南、环境迁移 Runbook、admq 构建指南三份样本跑 inventory 的五个问题：答案能指到修订与章节，发行物/OS/版本条件明确，缺证时明确说缺证。重复或并发提交同一来源修订只产生一条记录；支持格式能落到页/章节/单元格；拒绝超限和未列入格式。未授权用户通过 `/api/attachments/{id}/raw`、知识详情、证据和检索均无法读取原件；授权用户可读；删除/批量删除/过期清理不能删除被引用原件。审核发布后历史引用仍指向原修订。 |
-| M1 | 上传与业务同步的同格式文件使用同一解析器，各有来源与权限。模拟部分失败后重试，验证游标、接收记录和原件一致；相同源修订号不同内容进入异常待核查。连接测试、范围预览、运行记录和失败重试可用。首个来源未选定则只验收插件框架与文件/表单路径。 |
+| M0 | 用 Runner 部署指南、环境迁移 Runbook 和 admq 构建指南，通过基础检索手工定位正确的资料修订及章节，登记发行物、操作系统和已知版本，选取原文证据创建首条草稿，提交并完成审核发布。另用一条缺少同版本佐证的投标参数样例，验证待核实状态与发布拦截。该样例可用脱敏构造数据。重复或并发提交同一请求只登记一次，支持格式可定位到页、章节或单元格，超限与不支持格式有明确错误。 |
+| M0 | 普通附件接口以及 `resolve`、`resolveAny`、`meta` 均无法读出未获授权的托管内容。已授权用户或任务可经知识网关读取，删除及清理路径保护被引用原件。结论授权只返回审核过的共享结论，证据及原件继续校验来源。来源撤权后，扩展授权暂停，历史引用继续指向原修订。 |
+| M1 | 上传与业务同步的同格式文件使用同一解析器，各有来源与权限。模拟部分失败后重试，验证游标、接收记录和原件一致。同源修订号异内容进入异常待核查，新源修订号即使内容相同也保留新修订。无源修订号时，验证连续相同内容判重、A → B → A 保留三个修订、重放旧幂等键返回历史回执。连接测试、范围预览、运行记录和失败重试可用。首个来源未选定则只验收插件框架与文件及表单路径。 |
 | M2 | 同一上传入口提交两类资料并选不同链；同一修订另选链重分析保留旧结果；更新模板期间已提交任务按原模板执行；依赖缺失时模板发布失败。同一 Kafka 资料中的安装、配置章节分别推荐操作指南和参数配置插件（样本取得后执行）；内容类型未知时保留待选状态。AI 输出带证据位置；无效证据、越权引用、未审核内容不能成为已发布知识；AI 超时后从相应步骤恢复，静态产物可用。输入超预算时明确失败/要求缩范围，不静默截断。 |
 | M3 | 同一 AI 插件分别以模型与 Runner 执行，产物进入同一审核界面；Runner 离线时步骤失败且不静默切回模型。模板试跑/发布/停用/回退可用，被引用版本不可删除。修改资料授权后，未变的输入指纹也失效并重算；批量任务输出成功/失败/跳过清单，部分失败不包装成全量成功。 |
 | M4 | 对话草稿能回溯原消息；链接内容更新生成新修订，自动采集失败可定位并重试；按版本检索可读取对应完整章节；授权用户能查看原件，未授权用户无法通过索引、引用、附件列表或 `/raw` 访问。来源撤权后访问收敛与复核生效。 |
@@ -225,7 +257,7 @@ frontend/knowledge ──> REST /api/knowledge-ingest/**
 | R4 | 资料撤权后仍有历史索引或分析结果 | 所有访问路径重校验资料权限，刷新索引与派生访问范围；审计拒绝记录 |
 | R5 | 附件守卫跨模块改动影响现有附件页/清理 | guard 契约测试 + 附件模块回归；托管判定按“任一声明托管即托管、可读可删取交集” |
 | R6 | ACL 组合导致查询性能下降 | 网关先做 SQL 过滤再做服务端校验；按实测加索引/缓存，不用后置过滤 |
-| R7 | 范围再次膨胀导致返工 | M0 未按五个问题验收前不启动 M1；新增渠道/AI 能力必须回写里程碑 |
+| R7 | 范围再次膨胀导致返工 | M0 以手工草稿及证据闭环和缺证样例验收，新增渠道及 AI 能力须回写对应里程碑 |
 | O1 | 首个业务来源及采集额度 | M1 启动前选定；未选定则 M1 只交付插件框架与文件/表单，业务同步顺延 |
 | O2 | Runner 自主章节阅读及搜索规模 | 先交付一次性授权材料分析和结构化筛选；按真实任务验证后扩展只读工具和搜索实现 |
 | O3 | 旧 `.doc/.ppt/.xls`、OCR、压缩包 | 首版不支持；按样本收集情况决定是否引入转换/OCR，单独立项 |
