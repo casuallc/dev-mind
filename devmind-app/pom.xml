@@ -147,6 +147,10 @@
             <groupId>com.devmind</groupId>
             <artifactId>devmind-usage</artifactId>
         </dependency>
+        <dependency>
+            <groupId>com.devmind</groupId>
+            <artifactId>devmind-knowledge</artifactId>
+        </dependency>
 
         <!-- Spring Boot 基础 -->
         <dependency>

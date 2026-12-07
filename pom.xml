@@ -54,6 +54,7 @@
         <module>devmind-worklog</module>
         <module>devmind-bookmark</module>
         <module>devmind-usage</module>
+        <module>devmind-knowledge</module>
         <module>devmind-app</module>
         <module>devmind-dist</module>
     </modules>
@@ -237,6 +238,11 @@
             <dependency>
                 <groupId>com.devmind</groupId>
                 <artifactId>devmind-usage</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>com.devmind</groupId>
+                <artifactId>devmind-knowledge</artifactId>
                 <version>${project.version}</version>
             </dependency>
             <dependency>

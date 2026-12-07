@@ -1,0 +1,164 @@
+package com.devmind.knowledge.service;
+
+import com.devmind.auth.IdentityService;
+import com.devmind.auth.model.UserEntity;
+import com.devmind.common.project.ProjectAccessChecker;
+import com.devmind.knowledge.model.KnowledgeMaterialEntity;
+import com.devmind.knowledge.model.KnowledgeMaterialGrantEntity;
+import com.devmind.knowledge.model.KnowledgeMaterialRevisionEntity;
+import com.devmind.knowledge.repo.KnowledgeMaterialGrantRepository;
+import com.devmind.knowledge.repo.KnowledgeMaterialRepository;
+import com.devmind.knowledge.repo.KnowledgeMaterialRevisionRepository;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.stereotype.Service;
+
+import java.util.List;
+import java.util.Optional;
+
+/**
+ * CAP-119 §7 资料级 ACL：来源/资料授权、维护人、项目可见性取交集，缺省拒绝。
+ * 与平台 ProjectAccessChecker 的「缺席=不过滤」约定相反：知识数据在检查器缺席时
+ * 仍拒绝项目范围，仅 ADMIN/维护人/显式授权可读。
+ */
+@Service
+public class KnowledgeAuthorizationService {
+
+    private static final Logger log = LoggerFactory.getLogger(KnowledgeAuthorizationService.class);
+
+    private final IdentityService identityService;
+    private final KnowledgeMaterialRepository materials;
+    private final KnowledgeMaterialRevisionRepository revisions;
+    private final KnowledgeMaterialGrantRepository grants;
+    private final ObjectProvider<ProjectAccessChecker> projectChecker;
+
+    public KnowledgeAuthorizationService(IdentityService identityService,
+                                         KnowledgeMaterialRepository materials,
+                                         KnowledgeMaterialRevisionRepository revisions,
+                                         KnowledgeMaterialGrantRepository grants,
+                                         ObjectProvider<ProjectAccessChecker> projectChecker) {
+        this.identityService = identityService;
+        this.materials = materials;
+        this.revisions = revisions;
+        this.grants = grants;
+        this.projectChecker = projectChecker;
+    }
+
+    public String actor() {
+        return identityService.currentActor();
+    }
+
+    public boolean isAdmin() {
+        try {
+            return identityService.currentUser()
+                    .map(u -> UserEntity.ROLE_ADMIN.equals(u.getRole()))
+                    .orElse(false);
+        } catch (RuntimeException e) {
+            return false;
+        }
+    }
+
+    public boolean canReadMaterial(KnowledgeMaterialEntity material) {
+        return canReadMaterial(material, UserPermissions.current(isAdmin(), roleCode()));
+    }
+
+    public boolean canReadRevision(String revisionId) {
+        return revisions.findById(revisionId)
+                .flatMap(r -> materials.findById(r.getMaterialId()))
+                .map(this::canReadMaterial)
+                .orElse(false);
+    }
+
+    public boolean canReviewMaterial(KnowledgeMaterialEntity material) {
+        if (material == null) {
+            return false;
+        }
+        if (isAdmin() || actor().equals(material.getMaintainer())) {
+            return true;
+        }
+        return grants.findByMaterialId(material.getId()).stream()
+                .anyMatch(g -> isCurrentSubject(g) && isReview(g.getPermission()));
+    }
+
+    public boolean canManageMaterial(KnowledgeMaterialEntity material) {
+        if (material == null) {
+            return false;
+        }
+        if (isAdmin() || actor().equals(material.getMaintainer())) {
+            return true;
+        }
+        return grants.findByMaterialId(material.getId()).stream()
+                .anyMatch(g -> isCurrentSubject(g) && KnowledgeMaterialGrantEntity.PERMISSION_MANAGE.equals(g.getPermission()));
+    }
+
+    private boolean canReadMaterial(KnowledgeMaterialEntity material, UserPermissions permissions) {
+        if (material == null) {
+            return false;
+        }
+        if (permissions.admin() || actor().equals(material.getMaintainer())) {
+            return true;
+        }
+        List<KnowledgeMaterialGrantEntity> materialGrants = grants.findByMaterialId(material.getId());
+        for (KnowledgeMaterialGrantEntity g : materialGrants) {
+            if (!isCurrentSubject(g, permissions.role())) {
+                continue;
+            }
+            if (KnowledgeMaterialGrantEntity.SUBJECT_PROJECT.equals(g.getSubjectType())
+                    && !projectReadable(g.getSubjectId())) {
+                continue;
+            }
+            return true;
+        }
+        return KnowledgeMaterialEntity.ACCESS_PROJECT.equals(material.getAccessMode())
+                && projectReadable(material.getProjectId());
+    }
+
+    /** 项目范围：检查器缺席或异常一律拒绝（知识数据 fail-closed）。 */
+    private boolean projectReadable(String projectId) {
+        if (projectId == null || projectId.isBlank()) {
+            return false;
+        }
+        try {
+            ProjectAccessChecker checker = projectChecker.getIfAvailable();
+            return checker != null && checker.canRead(actor(), projectId);
+        } catch (RuntimeException e) {
+            log.warn("项目可见性检查失败，按拒绝处理: projectId={} actor={} errorType={}",
+                    projectId, actor(), e.getClass().getSimpleName());
+            return false;
+        }
+    }
+
+    private boolean isCurrentSubject(KnowledgeMaterialGrantEntity grant) {
+        return isCurrentSubject(grant, roleCode());
+    }
+
+    private boolean isCurrentSubject(KnowledgeMaterialGrantEntity grant, String role) {
+        return switch (grant.getSubjectType()) {
+            case KnowledgeMaterialGrantEntity.SUBJECT_USER -> actor().equals(grant.getSubjectId());
+            case KnowledgeMaterialGrantEntity.SUBJECT_ROLE -> role != null && role.equals(grant.getSubjectId());
+            // DEPT/PROJECT 主体需组织/项目成员数据；M0 无可靠实现，按不匹配处理。
+            default -> false;
+        };
+    }
+
+    private String roleCode() {
+        try {
+            return identityService.currentUser().map(UserEntity::getRole).orElse(null);
+        } catch (RuntimeException e) {
+            return null;
+        }
+    }
+
+    private static boolean isReview(String permission) {
+        return KnowledgeMaterialGrantEntity.PERMISSION_REVIEW.equals(permission)
+                || KnowledgeMaterialGrantEntity.PERMISSION_MANAGE.equals(permission);
+    }
+
+    /** 单次请求内复用 admin/role，避免逐行查库。 */
+    record UserPermissions(boolean admin, String role) {
+        static UserPermissions current(boolean admin, String role) {
+            return new UserPermissions(admin, role);
+        }
+    }
+}
