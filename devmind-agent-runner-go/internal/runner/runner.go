@@ -16,6 +16,7 @@ import (
 	"devmind-agent-runner-go/internal/protocol"
 	"devmind-agent-runner-go/internal/toolchain"
 	"devmind-agent-runner-go/internal/transfer"
+	"devmind-agent-runner-go/internal/tunnel"
 	"devmind-agent-runner-go/internal/workspace"
 )
 
@@ -165,6 +166,13 @@ func (r *runner) run(ctx context.Context) {
 		r.children.Add(1)
 		go r.sweepWorkspaces(ctx)
 	}
+	if r.protocolVersion() >= 21 {
+		r.children.Add(1)
+		go func() {
+			defer r.children.Done()
+			tunnel.Run(ctx, tunnel.Options{Endpoint: r.endpoint, TLSConfig: r.tlsConfig, Token: r.token})
+		}()
+	}
 	control.Run(ctx, control.Options{Endpoint: r.endpoint, TLSConfig: r.tlsConfig, Token: r.token}, control.Callbacks{
 		Connected:    r.connected,
 		Command:      func(link *control.Link, command protocol.Command) { r.dispatch(ctx, link, command) },
@@ -181,12 +189,8 @@ func (r *runner) connected(link *control.Link) {
 		active = append(active, id)
 		r.sessions[id].requestStatus()
 	}
-	protocolVersion := protocol.Version
-	if r.execShell != "" {
-		protocolVersion = protocol.InputFileVersion
-	}
 	hello := frame{"type": "hello", "os": runtime.GOOS + " / " + runtime.GOARCH,
-		"capabilities": "claude", "version": r.version, "protocolVersion": protocolVersion, "activeSessions": active}
+		"capabilities": "claude", "version": r.version, "protocolVersion": r.protocolVersion(), "activeSessions": active}
 	if len(r.labels) != 0 {
 		hello["labels"] = r.labels
 	}
@@ -195,6 +199,13 @@ func (r *runner) connected(link *control.Link) {
 	r.identity.appendHello(hello)
 	link.Send(hello)
 	r.link = link
+}
+
+func (r *runner) protocolVersion() int {
+	if r.execShell != "" {
+		return protocol.InputFileVersion
+	}
+	return protocol.Version
 }
 
 func (r *runner) disconnected() {
