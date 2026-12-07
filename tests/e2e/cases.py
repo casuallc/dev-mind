@@ -402,7 +402,7 @@ class Regression(unittest.TestCase):
                 str(runner), "-config", str(config), "-server-url", server_url,
                 "-workspace-root", str(folder / "workspaces"),
                 "-claude-path", str(Path(claude).resolve()),
-            ], environment, min_protocol=14 if shell_exec else 2)
+            ], environment, min_protocol=15 if shell_exec else 2)
         jar_source = ROOT / "devmind-agent-runner" / "target" / "devmind-agent-runner.jar"
         self.assertTrue(jar_source.is_file(),
                         "runner jar missing; build with mvn -q install -DskipTests")
@@ -1273,6 +1273,67 @@ echo shell-stderr >&2""")
             observed = [(ev["type"], (ev.get("content") or "")[:200]) for ev in events[-5:]]
             self.assertLess(time.monotonic(), deadline, f"项目映射会话未就绪，最后事件 {observed}")
             time.sleep(0.2)
+
+    def test_classify_runner_lifecycle(self):
+        name = "e2e-classify-" + uuid.uuid4().hex[:8]
+        python = "python" if os.name == "nt" else "python3"
+        self.assertIsNotNone(shutil.which(python))
+        node = self._cap104_start_runner(name, go_chat=bool(os.environ.get("E2E_GO_RUNNER")), shell_exec=True)
+        fixture = """import os
+import time
+from pathlib import Path
+
+assert Path(os.environ["E2E_PACKAGE"]).resolve() == Path.cwd()
+print(os.environ["E2E_MESSAGE"], flush=True)
+time.sleep(90)
+"""
+        body = io.BytesIO()
+        with zipfile.ZipFile(body, "w", zipfile.ZIP_DEFLATED) as archive:
+            archive.writestr("fixture.py", fixture)
+        package = self.api.upload("/classify/packages/upload", name + ".zip", body.getvalue(),
+                                  fields={"kind": "SIDECAR_APP", "name": name, "version": "1"})
+        package_path = f"/classify/packages/{package['id']}"
+        self.addCleanup(self.api.request, "DELETE", package_path)
+        install = self.api.request("POST", f"{package_path}/install?nodeId={node}", expected=202)
+        deadline = time.monotonic() + 30
+        while True:
+            installs = self.api.request("GET", f"/classify/installs?packageId={package['id']}&nodeId={node}")
+            current = next(row for row in installs if row["id"] == install["id"])
+            if current["status"] != "PENDING":
+                self.assertEqual("INSTALLED", current["status"], current.get("error"))
+                break
+            self.assertLess(time.monotonic(), deadline, "分类安装包分发超时")
+            time.sleep(0.2)
+        installed = Path(current["installDir"])
+        self.assertEqual(fixture, (installed / "fixture.py").read_text(encoding="utf-8"))
+        marker = installed.with_suffix(".sha256").read_text(encoding="utf-8")
+        self.assertEqual(hashlib.sha256(body.getvalue()).hexdigest(), marker.split()[0])
+        with socket.socket() as probe:
+            probe.bind(("127.0.0.1", 0))
+            port = probe.getsockname()[1]
+        instance = self.api.request("POST", "/classify/instances", {
+            "name": name, "agentNodeId": node, "appPackageId": package["id"], "port": port,
+            "baseUrl": f"http://127.0.0.1:{port}", "commandOverride": python + " fixture.py",
+            "env": {"E2E_PACKAGE": "${PKG_DIR:" + str(package["id"]) + "}", "E2E_MESSAGE": name}})
+        route = f"/classify/instances/{instance['id']}"
+        self.addCleanup(self.api.request, "DELETE", route)
+        self.addCleanup(self.api.request, "POST", route + "/stop")
+        classified = installed.parent.parent
+        pid_file = classified / "run" / f"inst-{instance['id']}" / "proc.pid"
+        log_file = classified / "logs" / f"inst-{instance['id']}.log"
+        self.assertEqual("STOPPED", self.api.request("GET", route + "/status")["status"])
+        self.assertEqual("STARTING", self.api.request("POST", route + "/start")["status"])
+        first_pid = int(pid_file.read_text())
+        self.assertGreater(first_pid, 1)
+        self.assertEqual("STARTING", self.api.request("POST", route + "/start")["status"])
+        self.assertEqual(first_pid, int(pid_file.read_text()))
+        self.assertIn(self.api.request("GET", route + "/status")["status"], ("STARTING", "RUNNING"))
+        self.assertEqual("STARTING", self.api.request("POST", route + "/restart")["status"])
+        self.assertNotEqual(first_pid, int(pid_file.read_text()))
+        self.assertEqual("STOPPED", self.api.request("POST", route + "/stop")["status"])
+        self.assertFalse(pid_file.exists())
+        self.assertEqual("STOPPED", self.api.request("GET", route + "/status")["status"])
+        self.assertEqual([name, name], log_file.read_text(encoding="utf-8").splitlines())
 
     def test_decision_lab_runner_bundles(self):
         name = "e2e-lab-" + uuid.uuid4().hex[:8]

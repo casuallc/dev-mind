@@ -38,16 +38,7 @@ func InstallPackage(ctx context.Context, workspaceRoot string, client *transfer.
 		strings.ContainsAny(pkg.FileName, "\r\n\x00") {
 		return "", errors.New("invalid classification package destination or filename")
 	}
-	abs, err := filepath.Abs(workspaceRoot)
-	if err != nil {
-		return "", errors.New("could not resolve node workspace root")
-	}
-	workspace, err := os.OpenRoot(abs)
-	if err != nil {
-		return "", errors.New("could not open node workspace root")
-	}
-	defer workspace.Close()
-	classify, err := openDirectory(workspace, "classify")
+	classify, err := openClassify(workspaceRoot)
 	if err != nil {
 		return "", err
 	}
@@ -85,26 +76,6 @@ func InstallPackage(ctx context.Context, workspaceRoot string, client *transfer.
 		return "", err
 	}
 	return filepath.Join(packages.Name(), name), nil
-}
-
-func openDirectory(root *os.Root, name string) (*os.Root, error) {
-	if err := root.Mkdir(name, 0700); err != nil && !errors.Is(err, os.ErrExist) {
-		return nil, errors.New("could not create classification directory")
-	}
-	info, err := root.Lstat(name)
-	if err != nil || !info.IsDir() {
-		return nil, errors.New("classification path must be a directory")
-	}
-	dir, err := root.OpenRoot(name)
-	if err != nil {
-		return nil, errors.New("could not open classification directory")
-	}
-	opened, err := dir.Stat(".")
-	if err != nil || !os.SameFile(info, opened) {
-		dir.Close()
-		return nil, errors.New("classification directory changed during lookup")
-	}
-	return dir, nil
 }
 
 func stagePackage(ctx context.Context, root *os.Root, client *transfer.Client, pkg Package, id string) error {

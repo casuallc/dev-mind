@@ -2,10 +2,16 @@ package process
 
 import (
 	"os/exec"
+	"syscall"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
 )
+
+// DetachManaged leaves the process outside the runner's per-task Job Objects.
+func DetachManaged(cmd *exec.Cmd) {
+	cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: windows.CREATE_NEW_PROCESS_GROUP}
+}
 
 func Prepare(cmd *exec.Cmd) (attach func() error, release func(), err error) {
 	job, err := windows.CreateJobObject(nil, nil)

@@ -44,7 +44,7 @@ Go runner 的目标是在现有 DevMind 服务端上逐步承接 Java runner 的
 修改前交叉核对 [AgentProtocol](../devmind-common/src/main/java/com/devmind/common/agent/AgentProtocol.java)、[服务端组帧和门控](../devmind-agent/src/main/java/com/devmind/agent/registry/AgentConnectionRegistry.java)、[Java 分发](../devmind-agent-runner/src/main/java/com/devmind/agent/runner/AgentRunnerMain.java)及[协议说明](../docs/design/agent-runner-protocol.md)。版本与门控以现行服务端代码为准。
 
 - 保持消息类型、字段名、缺省值和错误语义。新增或迁移一类帧时，记录下行字段、上行事件、应答时机、失败/取消、最低协议版本和对应测试。为旧服务端可能省略的字段验证兼容路径。
-- 当前 Go 默认上报 v2，管理员配置兼容执行解释器 `execShell` 后上报 v14，Java 常量为 v27。版本门控按累计版本比较。提升上报版本前，逐项验证该版本及此前版本的有效门控契约。独立能力确需提前开放时，先设计并验证服务端能力门控与旧节点兼容行为。
+- 当前 Go 默认上报 v2，管理员配置兼容执行解释器 `execShell` 后上报 v15，Java 常量为 v27。版本门控按累计版本比较。提升上报版本前，逐项验证该版本及此前版本的有效门控契约。独立能力确需提前开放时，先设计并验证服务端能力门控与旧节点兼容行为。
 - 保留控制连接关闭码语义。1008 走认证失败退避，4000 走重复实例退避。应用心跳、控制帧和任务输出由单写路径有序发送。
 - 无法处理的请求按已知契约返回明确失败。对涉及仓库、代理、权限或强制产物的字段，完整执行对应特性或显式失败。
 - v3 的 `exec` 使用 `execId` 关联 `exec_log`、`exec_exit`。工作区准备、脚本运行和输出排空在后台执行，脚本保存于执行临时目录。执行并发按节点配置限制，等待队列最多容纳 64 个任务。回传在写队列满时等待，保持日志在退出帧之前。Java 脚本兼容模式通过节点配置授权，沿用 Java 对行首项的匹配语义，默认模式保留逐条字面参数校验。
@@ -53,7 +53,8 @@ Go runner 的目标是在现有 DevMind 服务端上逐步承接 Java runner 的
 - v8 的节点代理按 `git`、`claude`、`exec` 生效。帧省略代理字段时沿用上次配置，显式空 URL 清空配置。任务受理时取得快照。Git 代理仅用于连接 Git 远端的命令。子进程的显式代理环境变量覆盖节点配置，控制连接和平台资产传输各自管理连接。
 - v11 的 `workspace_status` 发送 Git 状态变化，`workspace_query` 读取已登记工作区的状态、目录、文本或相对 HEAD 的差异。终态查询依赖当前进程保留的目录身份，释放后原会话的查询失效。v12 的收口操作者署名和 v13 的释放时删除远端分支是可选字段，按相同工作区归属和分支校验处理。
 - v14 的决策实验室执行包使用 `exec.bundle.kind=evaluation|finetune` 和任务 ID。Runner 凭节点令牌下载，校验 ZIP 后在临时执行目录提供 `DEVMIND_LAB_SCRIPT` 与 `DEVMIND_LAB_PAYLOAD`。报告和产物指纹沿 `exec_log` 回传，执行目录在 `exec_exit` 之前清理。隔离回归覆盖微调、产物登记和自动回评。
-- `pkg` 由 `nodeops` 流式接收，帧中的大小和 SHA-256 校验通过后才解包。分类安装目录使用 `classify/packages/pkg-<id>`，同一包的写入互斥。切换目录与发布校验标记后回 `pkg_ack`。安装中断后，同一包的后续请求先按暂存目录和备份恢复一致状态。v15 同时要求 `proc` 与 `pkg`，两者都通过验收后才提升节点协议版本。
+- v15 的 `pkg` 由 `nodeops` 流式接收，帧中的大小和 SHA-256 校验通过后才解包。分类安装目录使用 `classify/packages/pkg-<id>`，同一包的写入互斥。切换目录与发布校验标记后回 `pkg_ack`。安装中断后，同一包的后续请求先按暂存目录和备份恢复一致状态。
+- v15 的 `proc` 按实例串行处理 `start`、`stop`、`restart` 和 `status`。直接执行 argv，将输出追加到节点日志。通过 `proc.json` 的 PID 和创建时间核对进程身份，兼容可验证的 Java 记录。独立进程由节点进程操作管理，控制连接断开或 runner 自行退出时继续运行。释放进程树和清理记录后回 `proc_ack`。
 - 程序型用例包由 `exec.bundle.kind=test-program` 和资产 ID 标识，服务端门控为 v24。程序执行前校验下载哈希、清单、目标平台和运行时。程序执行后通过 `exec_log` 上报带哈希的结果和附件分片，再发送 `exec_exit`。执行异常和超时沿用 exec 终态，解包工作区在终态上报前清理。回传批次在执行 goroutine 上等待控制通道队列，控制读循环继续处理入站消息。Go 的 WebSocket 集成测试覆盖失败终态和超过队列长度的附件批次。
 - 节点标签随 hello 上报。工具链在后台启动探测并按配置周期刷新，hello 带最新非空快照，heartbeat 只带发生变化的非空快照，遵循服务端现有的可选字段语义。协议集成测试覆盖首次上报、刷新和重连。
 - `hello` 上报 `runUser`、`serviceMode`、`serviceName` 和 `workDir`，无法获得的可选值省略。`workspaceBytes` 在首次成功测量后随 `hello` 和 `heartbeat` 上报，空根目录上报 0。后台测量只访问托管根目录，统计失败时沿用最近成功值。

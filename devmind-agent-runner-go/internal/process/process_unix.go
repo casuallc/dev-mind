@@ -20,3 +20,8 @@ func Prepare(cmd *exec.Cmd) (attach func() error, release func(), err error) {
 	}
 	return func() error { return nil }, func() {}, nil
 }
+
+// DetachManaged starts a process group whose lifetime is independent of the runner.
+func DetachManaged(cmd *exec.Cmd) {
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+}

@@ -7,9 +7,9 @@ import (
 )
 
 const (
-	Version                = 2
-	ExecutionBundleVersion = 14
-	MaxFrame               = 16 << 20
+	Version            = 2
+	ManagedNodeVersion = 15
+	MaxFrame           = 16 << 20
 
 	CloseUnauthorized = 1008
 	CloseReplaced     = 4000
@@ -150,6 +150,17 @@ type PackageInstall struct {
 	InstallDir string `json:"installDir"`
 }
 
+type ManagedProcess struct {
+	Action     string            `json:"action"`
+	InstanceID string            `json:"instanceId"`
+	Command    string            `json:"command"`
+	Workdir    string            `json:"workdir"`
+	PIDFile    string            `json:"pidFile"`
+	LogFile    string            `json:"logFile"`
+	Argv       []string          `json:"argv"`
+	Env        map[string]string `json:"env"`
+}
+
 type BuildRepository struct {
 	RemoteURL string `json:"remoteUrl"`
 	Branch    string `json:"branch"`
@@ -177,6 +188,8 @@ func DecodeCommand(data []byte) (Command, error) {
 		command.Payload = new(Exec)
 	case "pkg":
 		command.Payload = new(PackageInstall)
+	case "proc":
+		command.Payload = new(ManagedProcess)
 	case "worklog_push":
 		command.Payload = new(WorkspaceMutation)
 	}

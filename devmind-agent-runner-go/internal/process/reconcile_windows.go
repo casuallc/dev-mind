@@ -38,6 +38,7 @@ func openTrackedProcess(pid int, image bool) (trackedProcess, error) {
 	if err := check(); err != nil {
 		return proc, err
 	}
+	proc.alive = check
 	var creation, exit, kernel, user windows.Filetime
 	if err := windows.GetProcessTimes(handle, &creation, &exit, &kernel, &user); err != nil {
 		return proc, err

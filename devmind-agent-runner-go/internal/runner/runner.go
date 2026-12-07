@@ -106,6 +106,7 @@ type runner struct {
 	pendingBytes      int
 	workspaceJobs     int
 	packageJobs       map[int64]struct{}
+	processJobs       map[string]struct{}
 	execAllowlist     []string
 	execShell         string
 	execWorkDir       string
@@ -163,7 +164,7 @@ func (r *runner) connected(link *control.Link) {
 	}
 	protocolVersion := protocol.Version
 	if r.execShell != "" {
-		protocolVersion = protocol.ExecutionBundleVersion
+		protocolVersion = protocol.ManagedNodeVersion
 	}
 	hello := frame{"type": "hello", "os": runtime.GOOS + " / " + runtime.GOARCH,
 		"capabilities": "claude", "version": r.version, "protocolVersion": protocolVersion, "activeSessions": active}
@@ -245,6 +246,8 @@ func (r *runner) dispatch(ctx context.Context, l *control.Link, command protocol
 		r.startExec(ctx, l, command)
 	case "pkg":
 		r.startPackageInstall(ctx, l, command)
+	case "proc":
+		r.startManagedProcess(ctx, l, command)
 	case "collect_output":
 		r.startOutputCollect(ctx, l, s, command.SessionID)
 	case "worklog_push":
@@ -281,7 +284,7 @@ func validLaunchEnv(env map[string]string) bool {
 }
 
 var unsupportedRequests = map[string]string{
-	"file": "file_ack", "proc": "proc_ack",
+	"file":          "file_ack",
 	"terminal_exec": "terminal_exec_ack", "terminal_complete": "terminal_complete_ack",
 	"terminal_ws_prepare": "terminal_ws_prepare_ack", "workspace_file_write": "workspace_file_write_ack",
 	"verify_push": "verify_ack", "verify_pack": "verify_ack", "verify_patch": "verify_ack",

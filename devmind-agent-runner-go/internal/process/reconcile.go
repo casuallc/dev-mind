@@ -14,6 +14,7 @@ type trackedProcess struct {
 	image string
 	cwd   string
 	kill  func() error
+	alive func() error
 	close func()
 }
 
@@ -25,6 +26,53 @@ func StartTime(pid int) (time.Time, error) {
 	}
 	defer proc.close()
 	return proc.start, nil
+}
+
+// StopManaged terminates an independently launched process tree only when its
+// creation time still identifies the original process.
+func StopManaged(ctx context.Context, pid int, started time.Time) error {
+	if pid <= 1 || pid == os.Getpid() || pid == os.Getppid() || started.IsZero() {
+		return errors.New("invalid managed process identity")
+	}
+	root, err := openTrackedProcess(pid, false)
+	if errors.Is(err, os.ErrProcessDone) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	defer root.close()
+	if !root.start.Equal(started) {
+		return nil
+	}
+	if _, _, err := reapTree(ctx, pid, root); err != nil && !errors.Is(err, os.ErrProcessDone) {
+		return errors.Join(errors.New("terminate managed process tree"), err)
+	}
+	poll := time.NewTicker(50 * time.Millisecond)
+	defer poll.Stop()
+	for {
+		var err error
+		if root.alive != nil {
+			err = root.alive()
+		} else {
+			var actual time.Time
+			actual, err = StartTime(pid)
+			if err == nil && !actual.Equal(started) {
+				return nil
+			}
+		}
+		if errors.Is(err, os.ErrProcessDone) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return errors.Join(errors.New("wait for managed process exit"), ctx.Err())
+		case <-poll.C:
+		}
+	}
 }
 
 // ReapSession checks a workspace process record and terminates its validated
@@ -79,9 +127,11 @@ func reapTree(ctx context.Context, pid int, root trackedProcess) (bool, bool, er
 	if err != nil {
 		return false, false, err
 	}
+	self := os.Getpid()
+	parentPID := parents[self]
 	children := make(map[int][]int)
 	for child, parent := range parents {
-		if child > 1 && child != os.Getpid() && child != os.Getppid() && child != pid {
+		if child > 1 && child != self && child != parentPID && child != pid {
 			children[parent] = append(children[parent], child)
 		}
 	}

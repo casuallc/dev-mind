@@ -166,6 +166,13 @@
       "cap": "CAP-34"
     },
     {
+      "id": "regression.classify-runner-lifecycle",
+      "test": "Regression.test_classify_runner_lifecycle",
+      "suite": "regression",
+      "owner": "classify",
+      "cap": "CAP-57"
+    },
+    {
       "id": "regression.decision-lab-runner-bundles",
       "test": "Regression.test_decision_lab_runner_bundles",
       "suite": "regression",
