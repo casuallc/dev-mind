@@ -475,3 +475,146 @@ export const MATERIAL_PERMISSION_OPTIONS = [
 export function newSubmissionKey(): string {
   return `manual-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`
 }
+
+// ---------------- M1 采集插件 / 来源实例 / 同步运行 ----------------
+
+export interface ConfigFieldView {
+  key: string
+  label: string
+  type: string // STRING / TEXT / SECRET / NUMBER / BOOLEAN / SELECT
+  required: boolean
+  defaultValue: string | null
+  placeholder: string | null
+  options: string[] | null
+}
+
+export interface PluginView {
+  pluginId: string
+  version: string
+  supportsCollect: boolean
+  configSchema: ConfigFieldView[]
+}
+
+export interface SourceInstanceView {
+  id: string
+  pluginId: string
+  pluginVersion: string
+  sourceKey: string
+  name: string
+  status: string // ACTIVE / DISABLED
+  triggerMode: string // MANUAL / SCHEDULED
+  maintainer: string | null
+  configVersion: number
+  syncCursor: string | null
+  defaultAccessMode: string | null
+  defaultSensitivity: string | null
+  projectId: string | null
+  mappingJson: string | null
+  configJson: string | null
+  hasSecrets: boolean
+  createdAt: string
+  updatedAt: string
+}
+
+export interface SourceUpsertRequest {
+  pluginId: string
+  pluginVersion?: string
+  sourceKey: string
+  name: string
+  status?: string
+  triggerMode?: string
+  maintainer?: string
+  defaultAccessMode?: string
+  defaultSensitivity?: string
+  projectId?: string
+  mapping?: { businessDomains: string[]; contentTypes: string[]; valueSource?: string }
+  /** null = 不改动（仅更新时有意义）；secret 字段传 ****** 或空 = 保留已存密文 */
+  config?: Record<string, string> | null
+  cursorPolicy?: 'KEEP' | 'RESET'
+}
+
+export interface SourceTestView {
+  ok: boolean
+  message: string
+}
+
+export interface SourcePreviewItemView {
+  sourceRecordId: string
+  sourceRevision: string | null
+  title: string
+  format: string | null
+  sourceUpdatedAt: string | null
+}
+
+export interface SourcePreviewView {
+  items: SourcePreviewItemView[]
+  limited: boolean
+  message: string | null
+}
+
+export interface SourceRunItemView {
+  sourceRecordId: string
+  title: string | null
+  status: string // RECEIVED / REPLAY / FAILED
+  submissionId: string | null
+  revisionId: string | null
+  error: string | null
+}
+
+export interface SourceRunView {
+  id: string
+  sourceInstanceId: string
+  triggerMode: string // MANUAL / SCHEDULED / RETRY
+  status: string // RUNNING / SUCCESS / PARTIAL / FAILED
+  cursorBefore: string | null
+  cursorAfter: string | null
+  totalCount: number
+  receivedCount: number
+  replayCount: number
+  failedCount: number
+  error: string | null
+  taskId: string | null
+  createdBy: string | null
+  startedAt: string | null
+  finishedAt: string | null
+  items: SourceRunItemView[]
+}
+
+export const SOURCE_STATUS_LABEL: Record<string, string> = {
+  ACTIVE: '启用',
+  DISABLED: '停用',
+}
+export const SOURCE_STATUS_COLOR: Record<string, string> = {
+  ACTIVE: 'green',
+  DISABLED: 'default',
+}
+
+export const TRIGGER_MODE_LABEL: Record<string, string> = {
+  MANUAL: '手动',
+  SCHEDULED: '周期',
+  RETRY: '重试',
+}
+
+export const RUN_STATUS_LABEL: Record<string, string> = {
+  RUNNING: '进行中',
+  SUCCESS: '成功',
+  PARTIAL: '部分失败',
+  FAILED: '失败',
+}
+export const RUN_STATUS_COLOR: Record<string, string> = {
+  RUNNING: 'processing',
+  SUCCESS: 'green',
+  PARTIAL: 'orange',
+  FAILED: 'red',
+}
+
+export const RUN_ITEM_STATUS_LABEL: Record<string, string> = {
+  RECEIVED: '已接收',
+  REPLAY: '重放',
+  FAILED: '失败',
+}
+export const RUN_ITEM_STATUS_COLOR: Record<string, string> = {
+  RECEIVED: 'green',
+  REPLAY: 'blue',
+  FAILED: 'red',
+}

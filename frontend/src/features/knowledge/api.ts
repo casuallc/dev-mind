@@ -15,11 +15,17 @@ import type {
   MaterialView,
   OutlineView,
   ParseRunView,
+  PluginView,
   Receipt,
   RelationView,
   RevisionView,
   SearchResult,
   SectionView,
+  SourceInstanceView,
+  SourcePreviewView,
+  SourceRunView,
+  SourceTestView,
+  SourceUpsertRequest,
   SubmissionView,
 } from './types'
 
@@ -177,3 +183,41 @@ export async function searchMaterialRevisions(keyword: string): Promise<
       sourceLocation: h.sourceLocation,
     }))
 }
+
+// ---------------- M1 采集插件 / 来源实例 / 同步运行 ----------------
+
+export const listPlugins = () => api.get<PluginView[]>(`${BASE}/plugins`)
+
+export const getPluginSchema = (pluginId: string) =>
+  api.get<PluginView>(`${BASE}/plugins/${encodeURIComponent(pluginId)}/config-schema`)
+
+export const listSources = () => api.get<SourceInstanceView[]>(`${BASE}/sources`)
+
+export const createSource = (body: SourceUpsertRequest) =>
+  api.post<SourceInstanceView>(`${BASE}/sources`, body)
+
+export const updateSource = (id: string, body: SourceUpsertRequest) =>
+  api.put<SourceInstanceView>(`${BASE}/sources/${encodeURIComponent(id)}`, body)
+
+export const deleteSource = (id: string) =>
+  api.del<void>(`${BASE}/sources/${encodeURIComponent(id)}`)
+
+export const testSource = (id: string) =>
+  api.post<SourceTestView>(`${BASE}/sources/${encodeURIComponent(id)}/test`)
+
+export const previewSource = (id: string, limit?: number) =>
+  api.post<SourcePreviewView>(`${BASE}/sources/${encodeURIComponent(id)}/preview${qs({ limit })}`)
+
+export const updateSourceCursor = (id: string, body: { cursor: string; reason: string }) =>
+  api.put<SourceInstanceView>(`${BASE}/sources/${encodeURIComponent(id)}/cursor`, body)
+
+export const triggerSourceRun = (id: string) =>
+  api.post<SourceRunView>(`${BASE}/sources/${encodeURIComponent(id)}/runs`)
+
+export const listSourceRuns = (id: string) =>
+  api.get<SourceRunView[]>(`${BASE}/sources/${encodeURIComponent(id)}/runs`)
+
+export const retrySourceRun = (id: string, runId: string) =>
+  api.post<SourceRunView>(
+    `${BASE}/sources/${encodeURIComponent(id)}/runs/${encodeURIComponent(runId)}/retry`,
+  )
