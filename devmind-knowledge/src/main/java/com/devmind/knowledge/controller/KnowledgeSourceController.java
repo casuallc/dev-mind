@@ -2,14 +2,25 @@ package com.devmind.knowledge.controller;
 
 import com.devmind.common.exception.DevMindException;
 import com.devmind.common.exception.ErrorCode;
+import com.devmind.knowledge.dto.KnowledgeSourceCommands.CursorUpdateRequest;
+import com.devmind.knowledge.dto.KnowledgeSourceCommands.SourceUpsertRequest;
 import com.devmind.knowledge.dto.KnowledgeViews.ConfigFieldView;
 import com.devmind.knowledge.dto.KnowledgeViews.PluginView;
+import com.devmind.knowledge.dto.KnowledgeViews.SourceInstanceView;
+import com.devmind.knowledge.dto.KnowledgeViews.SourcePreviewView;
+import com.devmind.knowledge.dto.KnowledgeViews.SourceTestView;
 import com.devmind.knowledge.plugin.CollectionContracts;
 import com.devmind.knowledge.plugin.KnowledgeCollectionPlugin;
 import com.devmind.knowledge.plugin.KnowledgePluginRegistry;
+import com.devmind.knowledge.service.KnowledgeSourceService;
+import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.PutMapping;
+import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.util.List;
@@ -23,9 +34,12 @@ import java.util.List;
 public class KnowledgeSourceController {
 
     private final KnowledgePluginRegistry registry;
+    private final KnowledgeSourceService sourceService;
 
-    public KnowledgeSourceController(KnowledgePluginRegistry registry) {
+    public KnowledgeSourceController(KnowledgePluginRegistry registry,
+                                     KnowledgeSourceService sourceService) {
         this.registry = registry;
+        this.sourceService = sourceService;
     }
 
     // ---------------- 插件目录 ----------------
@@ -40,6 +54,49 @@ public class KnowledgeSourceController {
         KnowledgeCollectionPlugin plugin = registry.findLatest(pluginId)
                 .orElseThrow(() -> new DevMindException(ErrorCode.NOT_FOUND, "采集插件不存在: " + pluginId));
         return toView(plugin);
+    }
+
+    // ---------------- 来源实例管理 ----------------
+
+    @GetMapping("/sources")
+    public List<SourceInstanceView> sources() {
+        return sourceService.list();
+    }
+
+    @PostMapping("/sources")
+    public SourceInstanceView createSource(@RequestBody SourceUpsertRequest req) {
+        return sourceService.create(req);
+    }
+
+    @GetMapping("/sources/{id}")
+    public SourceInstanceView source(@PathVariable String id) {
+        return sourceService.get(id);
+    }
+
+    @PutMapping("/sources/{id}")
+    public SourceInstanceView updateSource(@PathVariable String id, @RequestBody SourceUpsertRequest req) {
+        return sourceService.update(id, req);
+    }
+
+    @DeleteMapping("/sources/{id}")
+    public void deleteSource(@PathVariable String id) {
+        sourceService.delete(id);
+    }
+
+    @PostMapping("/sources/{id}/test")
+    public SourceTestView testSource(@PathVariable String id) {
+        return sourceService.test(id);
+    }
+
+    @PostMapping("/sources/{id}/preview")
+    public SourcePreviewView previewSource(@PathVariable String id,
+                                           @RequestParam(required = false) Integer limit) {
+        return sourceService.preview(id, limit);
+    }
+
+    @PutMapping("/sources/{id}/cursor")
+    public SourceInstanceView updateCursor(@PathVariable String id, @RequestBody CursorUpdateRequest req) {
+        return sourceService.updateCursor(id, req);
     }
 
     static PluginView toView(KnowledgeCollectionPlugin plugin) {

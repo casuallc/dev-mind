@@ -40,11 +40,41 @@ public class KnowledgeSourceInstanceEntity {
     @Column(length = 16, nullable = false)
     private String status = STATUS_ACTIVE;
 
-    /** 配置快照（JSON）；M0 手工来源为空对象。 */
+    /** 配置快照（JSON，secret 字段为 enc1: 密文）；M0 手工来源为空对象。 */
     @Lob
     @JdbcTypeCode(SqlTypes.LONGVARCHAR)
     @Column(length = 16_777_216)
     private String configJson;
+
+    /** 配置版本：任何影响采集范围/身份的变更 +1；游标处理由变更时显式指定。 */
+    @Column(name = "config_version")
+    private Integer configVersion = 1;
+
+    /** 触发方式：MANUAL 手动 / SCHEDULED 由 devmind-task 周期任务触发（payload 带 sourceInstanceId）。 */
+    @Column(name = "trigger_mode", length = 16, nullable = false)
+    private String triggerMode = TRIGGER_MANUAL;
+
+    /** 同步游标（列名避开 H2 保留字 CURSOR）；空 = 未开始采集。 */
+    @Column(name = "sync_cursor", length = 1024)
+    private String syncCursor;
+
+    /** 分类映射 JSON：{businessDomains:[], contentTypes:[], valueSource:"SUGGESTED"}，采集条目缺省时套用。 */
+    @Lob
+    @JdbcTypeCode(SqlTypes.LONGVARCHAR)
+    @Column(name = "mapping_json", length = 16_777_216)
+    private String mappingJson;
+
+    /** 采集资料缺省访问模式（PRIVATE/PROJECT）；空 = PRIVATE。 */
+    @Column(name = "default_access_mode", length = 16)
+    private String defaultAccessMode;
+
+    /** 采集资料缺省敏感级；空 = 网关缺省（RESTRICTED）。 */
+    @Column(name = "default_sensitivity", length = 16)
+    private String defaultSensitivity;
+
+    /** defaultAccessMode=PROJECT 时的项目 FK。 */
+    @Column(name = "project_id", length = 32)
+    private String projectId;
 
     @Column(length = 64)
     private String maintainer;
@@ -54,6 +84,9 @@ public class KnowledgeSourceInstanceEntity {
 
     public static final String STATUS_ACTIVE = "ACTIVE";
     public static final String STATUS_DISABLED = "DISABLED";
+    public static final String TRIGGER_MANUAL = "MANUAL";
+    public static final String TRIGGER_SCHEDULED = "SCHEDULED";
+    public static final String TRIGGER_RETRY = "RETRY";
     public static final String MANUAL_ID = "manual";
 
     public String getId() { return id; }
@@ -70,6 +103,21 @@ public class KnowledgeSourceInstanceEntity {
     public void setStatus(String status) { this.status = status; }
     public String getConfigJson() { return configJson; }
     public void setConfigJson(String configJson) { this.configJson = configJson; }
+    /** 存量行可能为 NULL（ddl-auto 不补默认值），读取一律走 getter 兜底。 */
+    public Integer getConfigVersion() { return configVersion == null ? 1 : configVersion; }
+    public void setConfigVersion(Integer configVersion) { this.configVersion = configVersion; }
+    public String getTriggerMode() { return triggerMode == null ? TRIGGER_MANUAL : triggerMode; }
+    public void setTriggerMode(String triggerMode) { this.triggerMode = triggerMode; }
+    public String getSyncCursor() { return syncCursor; }
+    public void setSyncCursor(String syncCursor) { this.syncCursor = syncCursor; }
+    public String getMappingJson() { return mappingJson; }
+    public void setMappingJson(String mappingJson) { this.mappingJson = mappingJson; }
+    public String getDefaultAccessMode() { return defaultAccessMode; }
+    public void setDefaultAccessMode(String defaultAccessMode) { this.defaultAccessMode = defaultAccessMode; }
+    public String getDefaultSensitivity() { return defaultSensitivity; }
+    public void setDefaultSensitivity(String defaultSensitivity) { this.defaultSensitivity = defaultSensitivity; }
+    public String getProjectId() { return projectId; }
+    public void setProjectId(String projectId) { this.projectId = projectId; }
     public String getMaintainer() { return maintainer; }
     public void setMaintainer(String maintainer) { this.maintainer = maintainer; }
     public Instant getCreatedAt() { return createdAt; }

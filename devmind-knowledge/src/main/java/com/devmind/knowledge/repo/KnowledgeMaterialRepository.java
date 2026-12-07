@@ -8,6 +8,7 @@ import java.util.Optional;
 
 public interface KnowledgeMaterialRepository extends JpaRepository<KnowledgeMaterialEntity, String> {
     Optional<KnowledgeMaterialEntity> findBySourceInstanceIdAndSourceRecordId(String sourceInstanceId, String sourceRecordId);
+    long countBySourceInstanceId(String sourceInstanceId);
     List<KnowledgeMaterialEntity> findAllByOrderByUpdatedAtDesc();
     List<KnowledgeMaterialEntity> findByStatusOrderByUpdatedAtDesc(String status);
 }
