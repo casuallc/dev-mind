@@ -8,6 +8,7 @@ import com.devmind.common.exception.ErrorCode;
 import com.devmind.task.api.AsyncTaskHandler;
 import com.devmind.task.api.ScheduleSpec;
 import com.devmind.task.api.TaskOptions;
+import com.devmind.task.api.TaskSubmitter;
 import com.devmind.task.api.TaskTypeView;
 import com.devmind.task.api.TaskUpsertRequest;
 import com.devmind.task.engine.AsyncTaskExecutor;
@@ -39,7 +40,7 @@ import java.util.List;
  * tick/执行线程立刻可见。</p>
  */
 @Service
-public class AsyncTaskService {
+public class AsyncTaskService implements TaskSubmitter {
 
     private static final Logger log = LoggerFactory.getLogger(AsyncTaskService.class);
 
@@ -68,6 +69,7 @@ public class AsyncTaskService {
     }
 
     /** 一次性任务提交（IMMEDIATE/DELAY，固定 max_runs=1）。返回任务 id。 */
+    @Override
     public String submit(String type, String payload, TaskOptions opts) {
         dispatcher.require(type);
         TaskOptions o = opts == null ? TaskOptions.builder().build() : opts;

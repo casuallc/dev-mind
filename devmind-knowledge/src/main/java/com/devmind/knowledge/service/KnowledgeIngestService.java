@@ -125,7 +125,15 @@ public class KnowledgeIngestService {
     }
 
     public ReceiptView submit(IngestCommand command) {
-        Normalized n = normalize(command);
+        return submitAs(command, actor());
+    }
+
+    /**
+     * M1 同步运行入口：显式提交身份（来源实例维护人）。幂等指纹含提交身份，
+     * 同一来源实例的同步提交身份稳定，重放判定不受影响。
+     */
+    public ReceiptView submitAs(IngestCommand command, String actor) {
+        Normalized n = normalize(command, actor);
         String fingerprint = fingerprint(n);
         String submissionLock = "sub:" + n.sourceInstanceId + ":" + n.submissionKey;
         String identityLock = "mat:" + n.sourceInstanceId + ":"
@@ -150,7 +158,7 @@ public class KnowledgeIngestService {
                     throw new DevMindException(ErrorCode.CONFLICT,
                             "相同幂等键对应不同请求内容，不能复用接收结果；请使用新的 submissionKey");
                 }
-                audit.record(actor(), "submission", sub.getId(), "SUBMIT_REPLAY", true, null);
+                audit.record(n.actor, "submission", sub.getId(), "SUBMIT_REPLAY", true, null);
                 return receipt(sub, true);
             }
             if (KnowledgeSubmissionEntity.STATUS_ANOMALY.equals(sub.getStatus())) {
@@ -184,7 +192,7 @@ public class KnowledgeIngestService {
             sub.setSourceRecordId(n.sourceRecordId == null ? KnowledgeIds.of("rec") : n.sourceRecordId);
             sub.setSourceRevision(n.sourceRevision);
             sub.setContentDigest(sha256(n.bytes));
-            sub.setSubmittedBy(actor());
+            sub.setSubmittedBy(n.actor);
             sub.setAccessScopeSnapshot(accessSnapshot(n));
             sub.setStatus(KnowledgeSubmissionEntity.STATUS_RECEIVED);
             sub.setReceivedAt(Instant.now());
@@ -220,7 +228,7 @@ public class KnowledgeIngestService {
                         throw new DevMindException(ErrorCode.INTERNAL, "附件存储未装配，无法登记文件原件");
                     }
                     attachmentId = store.storeManaged(new ByteArrayInputStream(n.bytes), n.bytes.length,
-                            n.originalName(), n.fileContentType(), actor(), n.tagsCsv(), n.title(), MANAGED_BY);
+                            n.originalName(), n.fileContentType(), n.actor, n.tagsCsv(), n.title(), MANAGED_BY);
                     revision.setAttachmentId(attachmentId);
                 }
                 revision = revisions.save(revision);
@@ -239,20 +247,20 @@ public class KnowledgeIngestService {
             sub.setStatus(KnowledgeSubmissionEntity.STATUS_REGISTERED);
             sub.setDecidedAt(Instant.now());
             submissions.save(sub);
-            audit.record(actor(), "submission", sub.getId(), "SUBMIT", true, null);
+            audit.record(n.actor, "submission", sub.getId(), "SUBMIT", true, null);
             return receipt(sub, false);
         } catch (DevMindException e) {
             fail(sub, e.getMessage());
             compensate(attachmentId);
             discardEmptyMaterial(material, materialCreated);
-            audit.record(actor(), "submission", sub.getId(), "SUBMIT", false, e.getMessage());
+            audit.record(n.actor, "submission", sub.getId(), "SUBMIT", false, e.getMessage());
             throw e;
         } catch (RuntimeException e) {
             String message = "知识接收失败: " + e.getMessage();
             fail(sub, message);
             compensate(attachmentId);
             discardEmptyMaterial(material, materialCreated);
-            audit.record(actor(), "submission", sub.getId(), "SUBMIT", false, message);
+            audit.record(n.actor, "submission", sub.getId(), "SUBMIT", false, message);
             throw new DevMindException(ErrorCode.INTERNAL, message, e);
         }
     }
@@ -347,7 +355,7 @@ public class KnowledgeIngestService {
         revision.setCollectedAt(n.collectedAt == null ? Instant.now() : n.collectedAt);
         revision.setSourceFieldsJson(n.sourceFieldsJson);
         revision.setTags(n.tagsCsv);
-        revision.setCreatedBy(actor());
+        revision.setCreatedBy(n.actor);
         revision.setCreatedAt(Instant.now());
         revision.setParseStatus(KnowledgeMaterialRevisionEntity.PARSE_PENDING);
         revision.setBusinessDomainPending(n.businessDomains.isEmpty());
@@ -416,17 +424,11 @@ public class KnowledgeIngestService {
 
     // ---------------- 归一与校验 ----------------
 
-    private Normalized normalize(IngestCommand c) {
+    private Normalized normalize(IngestCommand c, String actor) {
         if (c == null) {
             throw new DevMindException(ErrorCode.BAD_REQUEST, "提交内容不能为空");
         }
         String protocolVersion = required(c.protocolVersion(), "protocolVersion", 16);
-        String sourceType = c.sourceType() == null || c.sourceType().isBlank()
-                ? "MANUAL" : c.sourceType().trim().toUpperCase(Locale.ROOT);
-        if (!"MANUAL".equals(sourceType)) {
-            throw new DevMindException(ErrorCode.BAD_REQUEST,
-                    "M0 仅支持手工提交（sourceType=MANUAL），来源插件在 M1 接入");
-        }
         String submissionKey = required(c.submissionKey(), "submissionKey", 128);
         String sourceInstanceId = c.sourceInstanceId() == null || c.sourceInstanceId().isBlank()
                 ? KnowledgeSourceInstanceEntity.MANUAL_ID : c.sourceInstanceId().trim();
@@ -434,6 +436,14 @@ public class KnowledgeIngestService {
                 .orElseThrow(() -> new DevMindException(ErrorCode.NOT_FOUND, "来源实例不存在: " + sourceInstanceId));
         if (!KnowledgeSourceInstanceEntity.STATUS_ACTIVE.equals(source.getStatus())) {
             throw new DevMindException(ErrorCode.CONFLICT, "来源实例已停用: " + sourceInstanceId);
+        }
+        // M1：来源类型须与实例插件一致（手工实例 pluginId=manual，保持 M0 的 MANUAL 语义）
+        String sourceType = c.sourceType() == null || c.sourceType().isBlank()
+                ? source.getPluginId().toUpperCase(Locale.ROOT)
+                : c.sourceType().trim().toUpperCase(Locale.ROOT);
+        if (!sourceType.equalsIgnoreCase(source.getPluginId())) {
+            throw new DevMindException(ErrorCode.BAD_REQUEST,
+                    "sourceType 与来源实例插件不匹配: " + sourceType + " != " + source.getPluginId());
         }
         String title = required(c.title(), "title", 500);
         byte[] bytes;
@@ -498,7 +508,7 @@ public class KnowledgeIngestService {
                 parseTime(c.sourceUpdatedAt(), "sourceUpdatedAt"), parseTime(c.collectedAt(), "collectedAt"),
                 businessDomains, contentTypes, valueSource, normalizeTags(c.tags()),
                 accessMode, sensitivity, projectId, sourceFieldsJson,
-                blankToDefault(c.maintainer(), actor()));
+                blankToDefault(c.maintainer(), actor), actor);
     }
 
     private List<String> validCodes(List<String> codes, boolean businessDomain) {
@@ -572,7 +582,7 @@ public class KnowledgeIngestService {
                 n.sourceUpdatedAt == null ? "" : n.sourceUpdatedAt.toString(),
                 n.collectedAt == null ? "" : n.collectedAt.toString(),
                 n.sourceFieldsJson == null ? "" : n.sourceFieldsJson,
-                n.maintainer, actor());
+                n.maintainer, n.actor);
         return sha256(canonical.getBytes(StandardCharsets.UTF_8));
     }
 
@@ -658,6 +668,6 @@ public class KnowledgeIngestService {
                               String sourceUrl, String sourceLocation, Instant sourceUpdatedAt,
                               Instant collectedAt, List<String> businessDomains, List<String> contentTypes,
                               String valueSource, String tagsCsv, String accessMode, String sensitivity,
-                              String projectId, String sourceFieldsJson, String maintainer) {
+                              String projectId, String sourceFieldsJson, String maintainer, String actor) {
     }
 }

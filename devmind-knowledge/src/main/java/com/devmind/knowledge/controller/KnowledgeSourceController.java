@@ -8,11 +8,14 @@ import com.devmind.knowledge.dto.KnowledgeViews.ConfigFieldView;
 import com.devmind.knowledge.dto.KnowledgeViews.PluginView;
 import com.devmind.knowledge.dto.KnowledgeViews.SourceInstanceView;
 import com.devmind.knowledge.dto.KnowledgeViews.SourcePreviewView;
+import com.devmind.knowledge.dto.KnowledgeViews.SourceRunView;
 import com.devmind.knowledge.dto.KnowledgeViews.SourceTestView;
 import com.devmind.knowledge.plugin.CollectionContracts;
 import com.devmind.knowledge.plugin.KnowledgeCollectionPlugin;
 import com.devmind.knowledge.plugin.KnowledgePluginRegistry;
+import com.devmind.auth.IdentityService;
 import com.devmind.knowledge.service.KnowledgeSourceService;
+import com.devmind.knowledge.service.KnowledgeSourceSyncService;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -35,11 +38,17 @@ public class KnowledgeSourceController {
 
     private final KnowledgePluginRegistry registry;
     private final KnowledgeSourceService sourceService;
+    private final KnowledgeSourceSyncService syncService;
+    private final IdentityService identityService;
 
     public KnowledgeSourceController(KnowledgePluginRegistry registry,
-                                     KnowledgeSourceService sourceService) {
+                                     KnowledgeSourceService sourceService,
+                                     KnowledgeSourceSyncService syncService,
+                                     IdentityService identityService) {
         this.registry = registry;
         this.sourceService = sourceService;
+        this.syncService = syncService;
+        this.identityService = identityService;
     }
 
     // ---------------- 插件目录 ----------------
@@ -97,6 +106,28 @@ public class KnowledgeSourceController {
     @PutMapping("/sources/{id}/cursor")
     public SourceInstanceView updateCursor(@PathVariable String id, @RequestBody CursorUpdateRequest req) {
         return sourceService.updateCursor(id, req);
+    }
+
+    // ---------------- 同步运行 ----------------
+
+    @PostMapping("/sources/{id}/runs")
+    public SourceRunView triggerRun(@PathVariable String id) {
+        return syncService.triggerRun(id, identityService.currentActor());
+    }
+
+    @GetMapping("/sources/{id}/runs")
+    public List<SourceRunView> runs(@PathVariable String id) {
+        return syncService.listRuns(id);
+    }
+
+    @GetMapping("/sources/{id}/runs/{runId}")
+    public SourceRunView run(@PathVariable String id, @PathVariable String runId) {
+        return syncService.getRun(id, runId);
+    }
+
+    @PostMapping("/sources/{id}/runs/{runId}/retry")
+    public SourceRunView retryRun(@PathVariable String id, @PathVariable String runId) {
+        return syncService.retryRun(id, runId, identityService.currentActor());
     }
 
     static PluginView toView(KnowledgeCollectionPlugin plugin) {
