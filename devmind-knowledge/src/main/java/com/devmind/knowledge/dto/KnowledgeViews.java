@@ -1,0 +1,97 @@
+package com.devmind.knowledge.dto;
+
+import java.time.Instant;
+import java.util.List;
+
+/** CAP-119 M0 对外视图（REST/前端共用）；时间由全局 JacksonConfig 统一格式化。 */
+public final class KnowledgeViews {
+
+    private KnowledgeViews() {
+    }
+
+    public record ClassificationView(String code, String name) {
+    }
+
+    public record ClassificationsView(List<ClassificationView> businessDomains,
+                                      List<ClassificationView> contentTypes) {
+    }
+
+    public record ClassificationSelection(String code, String valueSource, boolean primary) {
+    }
+
+    /** 接收回执：原件、资料修订与接收记录可靠登记后才返回。replay=true 表示幂等重放。 */
+    public record ReceiptView(String submissionId, String sourceInstanceId, String sourceRecordId,
+                              String materialId, String revisionId, int revisionNo,
+                              String sourceRevision, String status, String parseStatus,
+                              boolean replay) {
+    }
+
+    public record SubmissionView(String id, String sourceInstanceId, String submissionKey,
+                                 String protocolVersion, String sourceRecordId, String sourceRevision,
+                                 String contentDigest, String submittedBy, String status,
+                                 String materialId, String revisionId, String error,
+                                 Instant receivedAt, Instant decidedAt) {
+    }
+
+    public record RevisionView(String id, String materialId, int revisionNo, String sourceRevision,
+                               String contentDigest, String title, String format,
+                               String sourceLocation, String parseStatus,
+                               boolean businessDomainPending, boolean contentTypePending,
+                               String attachmentId, String sourceFieldsJson,
+                               Instant collectedAt, Instant createdAt,
+                               List<ClassificationSelection> businessDomains,
+                               List<ClassificationSelection> contentTypes) {
+    }
+
+    public record MaterialView(String id, String sourceInstanceId, String sourceRecordId,
+                               String maintainer, String accessMode, String sensitivity,
+                               String projectId, String status, String title, int latestRevisionNo,
+                               String parseStatus, List<ClassificationSelection> businessDomains,
+                               List<ClassificationSelection> contentTypes,
+                               Instant createdAt, Instant updatedAt) {
+    }
+
+    public record MaterialDetailView(MaterialView material, List<RevisionView> revisions) {
+    }
+
+    public record ArtifactView(String id, String revisionId, String artifactType, String status,
+                               int attemptCount, String error, String body, Instant createdAt,
+                               Instant updatedAt) {
+    }
+
+    public record SectionRefView(String ref, String label, String kind, int start, int end) {
+    }
+
+    public record OutlineView(String revisionId, String artifactId, String status,
+                              List<SectionRefView> sections) {
+    }
+
+    public record SectionView(String revisionId, String artifactId, String ref, String label,
+                              String kind, int start, int end, int offset, String body,
+                              int returnedChars, int totalChars, boolean truncated,
+                              Integer nextOffset) {
+    }
+
+    public record AnomalyView(Long id, String sourceInstanceId, String sourceRecordId,
+                              String sourceRevision, String existingRevisionId, String incomingDigest,
+                              String details, String status, Instant createdAt, Instant resolvedAt,
+                              String resolvedBy) {
+    }
+
+    public record GrantView(Long id, String materialId, String subjectType, String subjectId,
+                            String permission, String grantedBy, Instant createdAt) {
+    }
+
+    public record SearchHitView(String kind, String materialId, String revisionId, String itemId,
+                                String itemRevisionId, String title, String materialTitle,
+                                String snippet, String sourceLocation, String parseStatus,
+                                List<ClassificationSelection> businessDomains,
+                                List<ClassificationSelection> contentTypes) {
+    }
+
+    public record SearchResultView(String keyword, List<SearchHitView> hits, int total, boolean limited) {
+    }
+
+    public record ParseRunView(ReceiptView receipt, ArtifactView artifact) {
+    }
+}

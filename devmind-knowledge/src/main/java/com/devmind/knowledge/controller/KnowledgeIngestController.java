@@ -1,0 +1,230 @@
+package com.devmind.knowledge.controller;
+
+import com.devmind.common.exception.DevMindException;
+import com.devmind.common.exception.ErrorCode;
+import com.devmind.knowledge.config.KnowledgeProperties;
+import com.devmind.knowledge.dto.IngestCommand;
+import com.devmind.knowledge.dto.KnowledgeViews.AnomalyView;
+import com.devmind.knowledge.dto.KnowledgeViews.ArtifactView;
+import com.devmind.knowledge.dto.KnowledgeViews.ClassificationsView;
+import com.devmind.knowledge.dto.KnowledgeViews.GrantView;
+import com.devmind.knowledge.dto.KnowledgeViews.MaterialDetailView;
+import com.devmind.knowledge.dto.KnowledgeViews.MaterialView;
+import com.devmind.knowledge.dto.KnowledgeViews.OutlineView;
+import com.devmind.knowledge.dto.KnowledgeViews.ParseRunView;
+import com.devmind.knowledge.dto.KnowledgeViews.ReceiptView;
+import com.devmind.knowledge.dto.KnowledgeViews.RevisionView;
+import com.devmind.knowledge.dto.KnowledgeViews.SearchResultView;
+import com.devmind.knowledge.dto.KnowledgeViews.SectionView;
+import com.devmind.knowledge.dto.KnowledgeViews.SubmissionView;
+import com.devmind.knowledge.dto.SubmitRequest;
+import com.devmind.knowledge.service.KnowledgeAccessGateway;
+import com.devmind.knowledge.service.KnowledgeIngestService;
+import org.springframework.http.ContentDisposition;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.MediaType;
+import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.annotation.DeleteMapping;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
+import org.springframework.web.bind.annotation.RequestPart;
+import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.multipart.MultipartFile;
+
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.util.Arrays;
+import java.util.List;
+
+/**
+ * CAP-119 M0 REST API：统一接收（JSON/文件）+ 资料读取/检索/授权/异常。
+ * 权限判定全在服务层；本控制器只做绑定、格式归一与响应封装。
+ */
+@RestController
+@RequestMapping("/api/knowledge-ingest")
+public class KnowledgeIngestController {
+
+    private final KnowledgeIngestService ingest;
+    private final KnowledgeAccessGateway gateway;
+    private final KnowledgeProperties props;
+
+    public KnowledgeIngestController(KnowledgeIngestService ingest,
+                                     KnowledgeAccessGateway gateway,
+                                     KnowledgeProperties props) {
+        this.ingest = ingest;
+        this.gateway = gateway;
+        this.props = props;
+    }
+
+    // ---------------- 字典与接收 ----------------
+
+    @GetMapping("/classifications")
+    public ClassificationsView classifications() {
+        return gateway.classifications();
+    }
+
+    @PostMapping("/submissions")
+    public ReceiptView submitJson(@RequestBody SubmitRequest req) {
+        return ingest.submit(toCommand(req));
+    }
+
+    /** 文件提交：multipart 字段与 JSON 对齐，分类用逗号分隔。 */
+    @PostMapping(value = "/submissions/upload", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
+    public ReceiptView submitFile(@RequestPart("file") MultipartFile file,
+                                  @RequestParam String protocolVersion,
+                                  @RequestParam String submissionKey,
+                                  @RequestParam String title,
+                                  @RequestParam(required = false) String sourceType,
+                                  @RequestParam(required = false) String sourceInstanceId,
+                                  @RequestParam(required = false) String sourceRecordId,
+                                  @RequestParam(required = false) String sourceRevision,
+                                  @RequestParam(required = false) String sourceUrl,
+                                  @RequestParam(required = false) String sourceLocation,
+                                  @RequestParam(required = false) String sourceUpdatedAt,
+                                  @RequestParam(required = false) String collectedAt,
+                                  @RequestParam(required = false) String businessDomains,
+                                  @RequestParam(required = false) String contentTypes,
+                                  @RequestParam(required = false) String valueSource,
+                                  @RequestParam(required = false) String tags,
+                                  @RequestParam(required = false) String accessMode,
+                                  @RequestParam(required = false) String sensitivity,
+                                  @RequestParam(required = false) String projectId,
+                                  @RequestParam(required = false) String maintainer) {
+        long maxBytes = (long) props.getMaxContentMb() * 1024 * 1024;
+        if (file.getSize() > maxBytes) {
+            throw new DevMindException(ErrorCode.BAD_REQUEST,
+                    "文件超过上限 " + props.getMaxContentMb() + "MB");
+        }
+        byte[] bytes;
+        try {
+            bytes = file.getBytes();
+        } catch (IOException e) {
+            throw new DevMindException(ErrorCode.BAD_REQUEST, "文件读取失败: " + e.getMessage());
+        }
+        return ingest.submit(new IngestCommand(protocolVersion, sourceType, sourceInstanceId,
+                submissionKey, sourceRecordId, sourceRevision, title, null, null, bytes,
+                file.getOriginalFilename(), file.getContentType(), sourceUrl, sourceLocation,
+                sourceUpdatedAt, collectedAt, split(businessDomains), split(contentTypes),
+                valueSource, split(tags), accessMode, sensitivity, projectId, null, maintainer));
+    }
+
+    @GetMapping("/submissions")
+    public List<SubmissionView> submissions(@RequestParam(required = false) String status) {
+        return gateway.submissions(status);
+    }
+
+    @GetMapping("/submissions/{id}")
+    public SubmissionView submission(@PathVariable String id) {
+        return gateway.submission(id);
+    }
+
+    // ---------------- 资料 / 修订 ----------------
+
+    @GetMapping("/materials")
+    public List<MaterialView> materials(@RequestParam(required = false) String status,
+                                        @RequestParam(required = false) Integer size) {
+        return gateway.materials(status, size);
+    }
+
+    @GetMapping("/materials/{id}")
+    public MaterialDetailView material(@PathVariable String id) {
+        return gateway.material(id);
+    }
+
+    @GetMapping("/material-revisions/{id}")
+    public RevisionView revision(@PathVariable String id) {
+        return gateway.revision(id);
+    }
+
+    @GetMapping("/material-revisions/{id}/original")
+    public ResponseEntity<byte[]> original(@PathVariable String id) {
+        KnowledgeAccessGateway.OriginalFile file = gateway.original(id);
+        String type = file.contentType() == null || file.contentType().isBlank()
+                ? MediaType.APPLICATION_OCTET_STREAM_VALUE : file.contentType();
+        ContentDisposition disposition = ContentDisposition.attachment()
+                .filename(file.originalName() == null ? id : file.originalName(), StandardCharsets.UTF_8)
+                .build();
+        return ResponseEntity.ok()
+                .header(HttpHeaders.CONTENT_DISPOSITION, disposition.toString())
+                .contentType(MediaType.parseMediaType(type))
+                .body(file.bytes());
+    }
+
+    @GetMapping("/material-revisions/{id}/artifacts")
+    public List<ArtifactView> artifacts(@PathVariable String id) {
+        return gateway.artifactList(id);
+    }
+
+    @GetMapping("/material-revisions/{id}/outline")
+    public OutlineView outline(@PathVariable String id) {
+        return gateway.outline(id);
+    }
+
+    @GetMapping("/material-revisions/{id}/sections/{sectionRef}")
+    public SectionView section(@PathVariable String id, @PathVariable String sectionRef,
+                               @RequestParam(required = false) Integer offset,
+                               @RequestParam(required = false) Integer limit) {
+        return gateway.section(id, sectionRef, offset, limit);
+    }
+
+    @PostMapping("/material-revisions/{id}/parse-runs")
+    public ParseRunView retryParse(@PathVariable String id) {
+        return gateway.retryParse(id);
+    }
+
+    // ---------------- 检索 / 异常 / 授权 ----------------
+
+    @GetMapping("/search")
+    public SearchResultView search(@RequestParam String keyword,
+                                   @RequestParam(required = false) Integer size) {
+        return gateway.search(keyword, size);
+    }
+
+    @GetMapping("/anomalies")
+    public List<AnomalyView> anomalies(@RequestParam(required = false) String status) {
+        return gateway.anomalies(status);
+    }
+
+    @PostMapping("/anomalies/{id}/resolve")
+    public AnomalyView resolveAnomaly(@PathVariable Long id) {
+        return gateway.resolveAnomaly(id);
+    }
+
+    @GetMapping("/materials/{id}/grants")
+    public List<GrantView> grants(@PathVariable String id) {
+        return gateway.materialGrants(id);
+    }
+
+    @PostMapping("/materials/{id}/grants")
+    public GrantView addGrant(@PathVariable String id, @RequestBody GrantRequest req) {
+        return gateway.addGrant(id, req.subjectType(), req.subjectId(), req.permission());
+    }
+
+    @DeleteMapping("/materials/{id}/grants/{grantId}")
+    public void removeGrant(@PathVariable String id, @PathVariable Long grantId) {
+        gateway.removeGrant(id, grantId);
+    }
+
+    private static IngestCommand toCommand(SubmitRequest r) {
+        return new IngestCommand(r.protocolVersion(), r.sourceType(), r.sourceInstanceId(),
+                r.submissionKey(), r.sourceRecordId(), r.sourceRevision(), r.title(), r.format(),
+                r.content(), null, null, null, r.sourceUrl(), r.sourceLocation(),
+                r.sourceUpdatedAt(), r.collectedAt(), r.businessDomains(), r.contentTypes(),
+                r.valueSource(), r.tags(), r.accessMode(), r.sensitivity(), r.projectId(),
+                r.sourceFields(), r.maintainer());
+    }
+
+    private static List<String> split(String csv) {
+        if (csv == null || csv.isBlank()) {
+            return List.of();
+        }
+        return Arrays.stream(csv.split(",")).map(String::trim).filter(s -> !s.isEmpty()).toList();
+    }
+
+    public record GrantRequest(String subjectType, String subjectId, String permission) {
+    }
+}
