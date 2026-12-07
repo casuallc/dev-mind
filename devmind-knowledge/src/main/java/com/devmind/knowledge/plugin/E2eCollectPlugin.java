@@ -21,7 +21,8 @@ import java.util.Map;
  *       游标按下标推进（"0","1",…）；</li>
  *   <li>{@code failConnect}——"true" 时 testConnection 失败（模拟凭据失效）；</li>
  *   <li>{@code failRecordId}——collect 时该记录的标题置空（触发接收 400 → 运行 PARTIAL）；</li>
- *   <li>{@code failCollect}——"true" 时 collect 整体抛错（运行 FAILED，游标不动）。</li>
+ *   <li>{@code failCollect}——"true" 时 collect 整体抛错（运行 FAILED，游标不动）；</li>
+ *   <li>{@code token}/{@code expectToken}——SECRET 凭据与期望值，断言解密链路到达插件。</li>
  * </ul>
  */
 @Component
@@ -48,15 +49,21 @@ public class E2eCollectPlugin implements KnowledgeCollectionPlugin {
     public List<CollectionContracts.ConfigField> configSchema() {
         return List.of(
                 CollectionContracts.ConfigField.text("itemsJson", "条目清单 JSON", true),
+                CollectionContracts.ConfigField.secret("token", "访问凭据（验证加密/脱敏链路）", false),
                 CollectionContracts.ConfigField.string("failConnect", "模拟连接失败(true)", false),
                 CollectionContracts.ConfigField.string("failRecordId", "模拟条目失败 recordId", false),
-                CollectionContracts.ConfigField.string("failCollect", "模拟整体拉取失败(true)", false));
+                CollectionContracts.ConfigField.string("failCollect", "模拟整体拉取失败(true)", false),
+                CollectionContracts.ConfigField.string("expectToken", "断言解密凭据等于该值", false));
     }
 
     @Override
     public CollectionContracts.TestResult testConnection(Map<String, String> config) {
         if (truthy(config.get("failConnect"))) {
             return CollectionContracts.TestResult.fail("模拟连接失败（failConnect=true）");
+        }
+        String tokenError = checkToken(config);
+        if (tokenError != null) {
+            return CollectionContracts.TestResult.fail(tokenError);
         }
         return CollectionContracts.TestResult.ok("连接成功，条目数 " + parseItems(config).size());
     }
@@ -76,6 +83,10 @@ public class E2eCollectPlugin implements KnowledgeCollectionPlugin {
     public CollectionContracts.CollectResult collect(Map<String, String> config, String cursor, int maxItems) {
         if (truthy(config.get("failCollect"))) {
             throw new DevMindException(ErrorCode.INTERNAL, "模拟整体拉取失败（failCollect=true）");
+        }
+        String tokenError = checkToken(config);
+        if (tokenError != null) {
+            throw new DevMindException(ErrorCode.INTERNAL, tokenError);
         }
         String failRecordId = config.get("failRecordId");
         List<Map<String, Object>> all = parseItems(config);
@@ -100,6 +111,15 @@ public class E2eCollectPlugin implements KnowledgeCollectionPlugin {
                     null, null, null, List.of(), List.of(), List.of(), null, String.valueOf(i)));
         }
         return new CollectionContracts.CollectResult(batch, end < all.size());
+    }
+
+    /** 配置了 expectToken 时断言解密后的 token 与之相等——验证凭据加密→解密链路到达插件。 */
+    private static String checkToken(Map<String, String> config) {
+        String expect = config.get("expectToken");
+        if (expect == null || expect.isBlank()) {
+            return null;
+        }
+        return expect.equals(config.get("token")) ? null : "解密凭据与 expectToken 不符（加密链路异常）";
     }
 
     @SuppressWarnings("unchecked")

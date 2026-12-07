@@ -66,4 +66,13 @@ class E2eCollectPluginTest {
         assertEquals("r1", preview.items().get(0).sourceRecordId());
         assertEquals("文档一", preview.items().get(0).title());
     }
+
+    @Test
+    void expectTokenAssertsDecryptedSecretReachesPlugin() {
+        Map<String, String> ok = Map.of("itemsJson", ITEMS, "token", "abc", "expectToken", "abc");
+        assertTrue(plugin.testConnection(ok).ok());
+        Map<String, String> bad = Map.of("itemsJson", ITEMS, "token", "xyz", "expectToken", "abc");
+        assertFalse(plugin.testConnection(bad).ok());
+        assertThrows(DevMindException.class, () -> plugin.collect(bad, null, 10));
+    }
 }
