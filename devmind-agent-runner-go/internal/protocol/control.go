@@ -37,6 +37,14 @@ type TerminalComplete struct {
 	Cwd   string `json:"cwd"`
 }
 
+type FileOperation struct {
+	Op      string   `json:"op"`
+	Root    string   `json:"root"`
+	Path    string   `json:"path"`
+	Roots   []string `json:"roots"`
+	Content *string  `json:"content"`
+}
+
 type Launch struct {
 	ProjectID       string            `json:"projectId"`
 	WorkspaceOwner  string            `json:"workspaceOwner"`
@@ -198,6 +206,8 @@ func DecodeCommand(data []byte) (Command, error) {
 		command.Payload = new(TerminalExec)
 	case "terminal_complete":
 		command.Payload = new(TerminalComplete)
+	case "file":
+		command.Payload = new(FileOperation)
 	case "exec":
 		command.Payload = new(Exec)
 	case "pkg":

@@ -133,6 +133,7 @@ type runner struct {
 	terminals           map[string]*terminalSlot
 	terminalJobs        int
 	terminalCompletions int
+	fileJobs            int
 	terminalAllowlist   []string
 	terminalTimeout     time.Duration
 }
@@ -287,6 +288,8 @@ func (r *runner) dispatch(ctx context.Context, l *control.Link, command protocol
 		if slot := r.terminals[command.SessionID]; slot != nil && slot.cancelCommand != nil {
 			slot.cancelCommand(errTerminalCancelled)
 		}
+	case "file":
+		r.startFileOperation(ctx, l, command)
 	default:
 		if ack, ok := unsupportedRequests[command.Type]; ok {
 			l.Send(frame{"type": ack, "requestId": command.RequestID, "ok": false, "error": unsupported})
@@ -310,7 +313,6 @@ func validLaunchEnv(env map[string]string) bool {
 }
 
 var unsupportedRequests = map[string]string{
-	"file":                "file_ack",
 	"terminal_ws_prepare": "terminal_ws_prepare_ack", "workspace_file_write": "workspace_file_write_ack",
 	"verify_push": "verify_ack", "verify_pack": "verify_ack", "verify_patch": "verify_ack",
 }

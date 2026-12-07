@@ -187,6 +187,19 @@ func TestControlAndClaudeSession(t *testing.T) {
 	if hello["protocolVersion"] != float64(2) {
 		t.Fatalf("unexpected protocol version: %v", hello)
 	}
+	fileRequest := frame{"type": "file", "requestId": "file-write", "root": dir,
+		"roots": []string{dir}, "path": "browse.txt", "op": "write", "content": "node content"}
+	sendFrame(t, conn, fileRequest)
+	if ack := nextFrame(t, conn, "file_ack"); ack["requestId"] != "file-write" || ack["ok"] != true {
+		t.Fatalf("file write failed: %v", ack)
+	}
+	fileRequest["requestId"], fileRequest["op"] = "file-read", "read"
+	delete(fileRequest, "content")
+	sendFrame(t, conn, fileRequest)
+	if ack := nextFrame(t, conn, "file_ack"); ack["requestId"] != "file-read" || ack["ok"] != true ||
+		ack["payload"].(map[string]any)["content"] != "node content" {
+		t.Fatalf("file read failed: %v", ack)
+	}
 	sendFrame(t, conn, frame{"type": "launch", "sessionId": "bad", "kind": "chat", "repo": frame{}})
 	if nextFrame(t, conn, "launched")["ok"] != false {
 		t.Fatal("repository launch should be rejected")

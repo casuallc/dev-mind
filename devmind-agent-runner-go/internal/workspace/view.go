@@ -92,12 +92,16 @@ func (v *View) Query(ctx context.Context, action, repo, name string) (any, error
 }
 
 func viewPath(name string, rootAllowed bool) (string, error) {
+	return limitedViewPath(name, rootAllowed, 8)
+}
+
+func limitedViewPath(name string, rootAllowed bool, maxDepth int) (string, error) {
 	if rootAllowed && (name == "" || name == "/" || name == ".") {
 		return ".", nil
 	}
 	name = strings.ReplaceAll(name, `\`, "/")
 	parts := strings.Split(name, "/")
-	if len(parts) > 8 {
+	if len(parts) > maxDepth {
 		return "", errors.New("workspace path exceeds depth limit")
 	}
 	for _, part := range parts {
@@ -145,7 +149,12 @@ func openViewDir(root *os.Root, name string) (*os.Root, error) {
 
 // OpenChildDirectory opens a relative directory under root without following links.
 func OpenChildDirectory(root *os.Root, name string) (*os.Root, error) {
-	rel, err := viewPath(name, true)
+	return OpenChildDirectoryDepth(root, name, 8)
+}
+
+// OpenChildDirectoryDepth supports a caller's protocol-specific directory depth limit.
+func OpenChildDirectoryDepth(root *os.Root, name string, maxDepth int) (*os.Root, error) {
+	rel, err := limitedViewPath(name, true, maxDepth)
 	if err != nil {
 		return nil, err
 	}
