@@ -152,19 +152,19 @@ func extractPackageEntry(ctx context.Context, root *os.Root, entry *zip.File) er
 	if err != nil {
 		return errors.New("could not create classification ZIP file")
 	}
-	count, copyErr := io.Copy(file, io.LimitReader(packageReader{ctx, src}, int64(entry.UncompressedSize64)+1))
+	count, copyErr := io.Copy(file, io.LimitReader(contextReader{ctx, src}, int64(entry.UncompressedSize64)+1))
 	if err := errors.Join(copyErr, file.Close()); err != nil || uint64(count) != entry.UncompressedSize64 {
 		return errors.New("could not extract classification ZIP entry")
 	}
 	return nil
 }
 
-type packageReader struct {
+type contextReader struct {
 	ctx context.Context
 	src io.Reader
 }
 
-func (r packageReader) Read(p []byte) (int, error) {
+func (r contextReader) Read(p []byte) (int, error) {
 	if err := r.ctx.Err(); err != nil {
 		return 0, err
 	}

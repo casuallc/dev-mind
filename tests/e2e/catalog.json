@@ -166,6 +166,13 @@
       "cap": "CAP-34"
     },
     {
+      "id": "regression.node-file-operations",
+      "test": "Regression.test_node_file_operations",
+      "suite": "regression",
+      "owner": "agent",
+      "cap": "CAP-65"
+    },
+    {
       "id": "regression.classify-runner-lifecycle",
       "test": "Regression.test_classify_runner_lifecycle",
       "suite": "regression",

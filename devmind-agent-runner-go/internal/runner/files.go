@@ -23,9 +23,13 @@ func (r *runner) startFileOperation(ctx context.Context, link *control.Link, com
 	r.children.Add(1)
 	go func() {
 		defer r.children.Done()
-		job, cancel := context.WithTimeout(ctx, 25*time.Second)
+		timeout := 25 * time.Second
+		if req.Op == "upload" || req.Op == "download" {
+			timeout = 280 * time.Second
+		}
+		job, cancel := context.WithTimeout(ctx, timeout)
 		defer cancel()
-		data, err := nodeops.FileOperation(job, nodeops.FileRequest(*req))
+		data, err := nodeops.FileOperation(job, nodeops.FileRequest(*req), r.transfers)
 		if err == nil {
 			ack["ok"], ack["payload"] = true, data
 			// The Java service receives individual JSON messages up to 512 KiB.

@@ -404,7 +404,7 @@ class Regression(unittest.TestCase):
                 str(runner), "-config", str(config), "-server-url", server_url,
                 "-workspace-root", str(folder / "workspaces"),
                 "-claude-path", str(Path(claude).resolve()),
-            ], environment, min_protocol=17 if shell_exec else 2)
+            ], environment, min_protocol=18 if shell_exec else 2)
         jar_source = ROOT / "devmind-agent-runner" / "target" / "devmind-agent-runner.jar"
         self.assertTrue(jar_source.is_file(),
                         "runner jar missing; build with mvn -q install -DskipTests")
@@ -1277,6 +1277,50 @@ echo shell-stderr >&2""")
             observed = [(ev["type"], (ev.get("content") or "")[:200]) for ev in events[-5:]]
             self.assertLess(time.monotonic(), deadline, f"项目映射会话未就绪，最后事件 {observed}")
             time.sleep(0.2)
+
+    def test_node_file_operations(self):
+        name = "e2e-node-files-" + uuid.uuid4().hex[:8]
+        root = self.workspace / name
+        root.mkdir()
+        (root / "nested").mkdir()
+        blocked = self.workspace / (name + "-outside.txt")
+        blocked.write_text("outside", encoding="utf-8")
+        node = self._cap104_start_runner(name, go_chat=bool(os.environ.get("E2E_GO_RUNNER")), shell_exec=True)
+        node_route = f"/agent-nodes/{node}"
+        self.api.request("PUT", node_route, {"fileRoots": [str(root)]})
+        base = node_route + "/files"
+
+        def endpoint(op, relative="", allowed=root):
+            return base + "/" + op + "?" + urllib.parse.urlencode({"root": str(allowed), "path": relative})
+
+        text_path = {"root": str(root), "path": "note.txt"}
+        content = "节点文件\n"
+        self.assertEqual(len(content.encode()), self.api.request("PUT", base + "/content",
+                         dict(text_path, content=content))["size"])
+        self.assertEqual(content, self.api.request("GET", endpoint("read", "note.txt"))["content"])
+        listing = self.api.request("GET", endpoint("list"))
+        self.assertEqual(["nested", "note.txt"], [entry["name"] for entry in listing["entries"]])
+        self.api.request("GET", endpoint("list", allowed=self.workspace), expected=409)
+        self.api.request("GET", endpoint("read", "../" + blocked.name), expected=409)
+        self.api.request("POST", base + "/rename", dict(text_path, newName="nested"), expected=409)
+        self.assertEqual("renamed.txt", self.api.request("POST", base + "/rename",
+                         dict(text_path, newName="renamed.txt"))["name"])
+        self.assertFalse((root / "note.txt").exists())
+
+        for filename, data in (("payload.bin", bytes(range(256)) * 4096), ("empty.bin", b"")):
+            upload = self.api.upload(endpoint("upload", "nested"), filename, data)
+            relative = "nested/" + filename
+            self.assertEqual(relative, upload["path"])
+            self.assertEqual(len(data), upload["size"])
+            self.assertEqual(data, self.api.request("GET", endpoint("download", relative), response_bytes=True))
+        self.api.request("GET", endpoint("read", "nested/payload.bin"), expected=409)
+        nested = {"root": str(root), "path": "nested"}
+        self.api.request("POST", base + "/delete", dict(nested, recursive=False), expected=409)
+        self.api.request("POST", base + "/delete", dict(nested, recursive=True))
+        self.assertFalse((root / "nested").exists())
+        self.api.request("POST", base + "/delete", {"root": str(root), "path": "renamed.txt"})
+        self.assertEqual([], self.api.request("GET", endpoint("list"))["entries"])
+        self.assertEqual("outside", blocked.read_text(encoding="utf-8"))
 
     def test_classify_runner_lifecycle(self):
         name = "e2e-classify-" + uuid.uuid4().hex[:8]

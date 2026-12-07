@@ -7,9 +7,9 @@ import (
 )
 
 const (
-	Version              = 2
-	TerminalShellVersion = 17
-	MaxFrame             = 16 << 20
+	Version         = 2
+	NodeFileVersion = 18
+	MaxFrame        = 16 << 20
 
 	CloseUnauthorized = 1008
 	CloseReplaced     = 4000
@@ -38,11 +38,16 @@ type TerminalComplete struct {
 }
 
 type FileOperation struct {
-	Op      string   `json:"op"`
-	Root    string   `json:"root"`
-	Path    string   `json:"path"`
-	Roots   []string `json:"roots"`
-	Content *string  `json:"content"`
+	Op         string   `json:"op"`
+	Root       string   `json:"root"`
+	Path       string   `json:"path"`
+	Roots      []string `json:"roots"`
+	Content    *string  `json:"content"`
+	NewName    string   `json:"newName"`
+	Recursive  bool     `json:"recursive"`
+	TransferID string   `json:"transferId"`
+	Size       *int64   `json:"size"`
+	SHA256     string   `json:"sha256"`
 }
 
 type Launch struct {

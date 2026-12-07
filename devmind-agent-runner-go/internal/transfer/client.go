@@ -62,8 +62,16 @@ func (c *Client) DownloadVerified(ctx context.Context, path string, manifest Man
 // The caller keeps target private until both checks pass.
 func (c *Client) DownloadVerifiedTo(ctx context.Context, path string, manifest Manifest, limit int64,
 	timeout time.Duration, target io.Writer) error {
+	if manifest.TotalBytes <= 0 {
+		return errors.New("invalid bundle manifest")
+	}
+	return c.downloadVerifiedTo(ctx, path, manifest, limit, timeout, target)
+}
+
+func (c *Client) downloadVerifiedTo(ctx context.Context, path string, manifest Manifest, limit int64,
+	timeout time.Duration, target io.Writer) error {
 	digest, err := hex.DecodeString(manifest.SHA256)
-	if err != nil || len(digest) != sha256.Size || manifest.TotalBytes <= 0 {
+	if err != nil || len(digest) != sha256.Size || manifest.TotalBytes < 0 {
 		return errors.New("invalid bundle manifest")
 	}
 	if manifest.TotalBytes > limit {

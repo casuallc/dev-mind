@@ -101,6 +101,7 @@ def isolated_app(folder):
               "devmind.worklog.git-import-enabled": False,
               "devmind.decision-lab.scripts-dir": str(lab_scripts),
               "devmind.classify.storage-dir": str(data / "classify-packages"),
+              "devmind.agent.file-transfer-dir": str(data / "file-transfers"),
               # CAP-66：报告上行端点拼给 runner；情报同步走外网，隔离环境关闭（富化由单测覆盖）
               "devmind.security.server-url": f"http://127.0.0.1:{port}",
               "devmind.security.intel-enabled": False}
