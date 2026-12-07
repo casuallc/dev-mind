@@ -22,6 +22,12 @@ public class KnowledgeProperties {
     private int maxSectionChars = 20_000;
     /** 检索结果单页上限。 */
     private int maxSearchSize = 100;
+    /** FR-07 来源凭据加密密钥（base64 或原始串）；空 = 走 data/auth.key → 自动生成文件链。 */
+    private String cryptoKey;
+    /** 范围预览单次条目上限。 */
+    private int previewLimit = 50;
+    /** 单次 collect 拉取批量上限。 */
+    private int collectBatchSize = 200;
 
     public int getMaxContentMb() { return maxContentMb; }
     public void setMaxContentMb(int maxContentMb) { this.maxContentMb = maxContentMb; }
@@ -37,4 +43,10 @@ public class KnowledgeProperties {
     public void setMaxSectionChars(int maxSectionChars) { this.maxSectionChars = maxSectionChars; }
     public int getMaxSearchSize() { return maxSearchSize; }
     public void setMaxSearchSize(int maxSearchSize) { this.maxSearchSize = maxSearchSize; }
+    public String getCryptoKey() { return cryptoKey; }
+    public void setCryptoKey(String cryptoKey) { this.cryptoKey = cryptoKey; }
+    public int getPreviewLimit() { return previewLimit; }
+    public void setPreviewLimit(int previewLimit) { this.previewLimit = previewLimit; }
+    public int getCollectBatchSize() { return collectBatchSize; }
+    public void setCollectBatchSize(int collectBatchSize) { this.collectBatchSize = collectBatchSize; }
 }

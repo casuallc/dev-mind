@@ -95,6 +95,48 @@ public final class KnowledgeViews {
     public record ParseRunView(ReceiptView receipt, ArtifactView artifact) {
     }
 
+    // ---------------- 采集插件与来源实例（FR-07） ----------------
+
+    public record ConfigFieldView(String key, String label, String type, boolean required,
+                                  String defaultValue, String placeholder, List<String> options) {
+    }
+
+    public record PluginView(String pluginId, String version, boolean supportsCollect,
+                             List<ConfigFieldView> configSchema) {
+    }
+
+    /** configJson 已脱敏（secret 字段只回掩码），hasSecrets 标记是否存在已存密文。 */
+    public record SourceInstanceView(String id, String pluginId, String pluginVersion,
+                                     String sourceKey, String name, String status,
+                                     String triggerMode, String maintainer, Integer configVersion,
+                                     String syncCursor, String defaultAccessMode,
+                                     String defaultSensitivity, String projectId,
+                                     String mappingJson, String configJson, boolean hasSecrets,
+                                     Instant createdAt, Instant updatedAt) {
+    }
+
+    public record SourceTestView(boolean ok, String message) {
+    }
+
+    public record SourcePreviewItemView(String sourceRecordId, String sourceRevision, String title,
+                                        String format, Instant sourceUpdatedAt) {
+    }
+
+    public record SourcePreviewView(List<SourcePreviewItemView> items, boolean limited, String message) {
+    }
+
+    public record SourceRunItemView(String sourceRecordId, String title, String status,
+                                    String submissionId, String revisionId, String error) {
+    }
+
+    public record SourceRunView(String id, String sourceInstanceId, String triggerMode,
+                                String status, String cursorBefore, String cursorAfter,
+                                int totalCount, int receivedCount, int replayCount, int failedCount,
+                                String error, String taskId, String createdBy,
+                                Instant startedAt, Instant finishedAt,
+                                List<SourceRunItemView> items) {
+    }
+
     // ---------------- 知识条目（FR-05） ----------------
 
     public record ItemView(String id, String title, String status, String sensitivity,
