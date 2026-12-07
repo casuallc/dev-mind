@@ -4,7 +4,9 @@ import java.util.Optional;
 
 /**
  * CAP-32 附件内容解析 SPI（chat 等运行时 → attachment 模块：把 attachmentId 解析为
- * 下发 claude 的图片素材）。实现方 devmind-attachment 注册 Bean；消费方以
+ * 下发 claude 的图片素材）。托管附件的 resolve/resolveAny/meta 一律返回 empty，不能
+ * 通过业务会话归属绕过资料权限；知识网关须使用 ManagedAttachmentContentResolver。
+ * 实现方 devmind-attachment 注册 Bean；消费方以
  * {@code ObjectProvider<AttachmentContentResolver>} 探测注入，未装配时带附件的输入
  * 应报错提示（不静默丢图），纯文本输入不受影响。
  */

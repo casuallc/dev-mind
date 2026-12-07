@@ -39,6 +39,10 @@ public class AttachmentEntity {
     @ColumnDefault("'PRIVATE'")
     private String scope;
 
+    /** CAP-119：稳定托管域标识；null=普通附件。守卫缺失时仍按托管资产拒绝访问。 */
+    @Column(name = "managed_by", length = 64)
+    private String managedBy;
+
     /** 相对 rootDir 的存储路径（yyyy/MM/<id>.<ext>） */
     @Column(name = "storage_path", length = 512)
     private String storagePath;
@@ -81,6 +85,8 @@ public class AttachmentEntity {
     public void setSha256(String sha256) { this.sha256 = sha256; }
     public String getScope() { return scope; }
     public void setScope(String scope) { this.scope = scope; }
+    public String getManagedBy() { return managedBy; }
+    public void setManagedBy(String managedBy) { this.managedBy = managedBy; }
     public String getStoragePath() { return storagePath; }
     public void setStoragePath(String storagePath) { this.storagePath = storagePath; }
     public String getDescription() { return description; }

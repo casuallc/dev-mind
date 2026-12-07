@@ -45,7 +45,9 @@ class AttachmentServiceTest {
         repo = new FakeRepo();
         AttachmentProperties props = new AttachmentProperties();
         props.setRootDir(tempDir.toString());
-        service = new AttachmentService(repo.jpa(), props, fakeIdentity());
+        service = new AttachmentService(repo.jpa(), props, fakeIdentity(), new AttachmentReferencePolicy(
+                new org.springframework.beans.factory.support.StaticListableBeanFactory()
+                        .getBeanProvider(com.devmind.common.attachment.AttachmentReferenceGuard.class)));
     }
 
     @SuppressWarnings("unchecked")

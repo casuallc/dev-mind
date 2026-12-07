@@ -27,6 +27,13 @@ public class AttachmentStoreImpl implements AttachmentStore {
     }
 
     @Override
+    public String storeManaged(InputStream in, long size, String originalName, String contentType,
+                               String uploadedBy, String tags, String description, String managedBy) {
+        return service.storeManagedForSystem(in, size, originalName, contentType,
+                uploadedBy, tags, description, managedBy);
+    }
+
+    @Override
     public void delete(String attachmentId) {
         service.deleteForSystem(attachmentId);
     }

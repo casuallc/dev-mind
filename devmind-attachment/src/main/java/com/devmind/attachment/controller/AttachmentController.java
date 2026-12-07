@@ -76,7 +76,8 @@ public class AttachmentController {
                 .contentType(MediaType.parseMediaType(raw.entity().getContentType()))
                 .contentLength(raw.entity().getSizeBytes())
                 .header(HttpHeaders.CONTENT_DISPOSITION, disposition.toString())
-                .cacheControl(CacheControl.maxAge(1, TimeUnit.HOURS).cachePrivate())
+                .cacheControl(raw.managed() ? CacheControl.noStore()
+                        : CacheControl.maxAge(1, TimeUnit.HOURS).cachePrivate())
                 .body(resource);
     }
 

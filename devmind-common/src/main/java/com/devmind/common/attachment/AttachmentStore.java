@@ -33,6 +33,16 @@ public interface AttachmentStore {
                  String scope, String uploadedBy, String tags, String description);
 
     /**
+     * CAP-119：在附件首次登记时一并持久化托管域，禁止先 store 再补标记（会产生权限旁路窗口）。
+     * managedBy 必须匹配 AttachmentReferenceGuard.id；引用尚未登记时读/删默认拒绝。
+     * 不支持托管的旧实现必须显式失败，不能回落普通 store。
+     */
+    default String storeManaged(InputStream in, long size, String originalName, String contentType,
+                                String uploadedBy, String tags, String description, String managedBy) {
+        throw new UnsupportedOperationException("附件存储未实现托管写入");
+    }
+
+    /**
      * 系统内部删除（元数据 + 磁盘文件），bypass 用户校验——仅限系统编排路径调用
      * （如 CAP-83 产出附件同名覆盖删旧）；不存在静默忽略。
      */

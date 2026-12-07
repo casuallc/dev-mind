@@ -6,6 +6,7 @@ import com.devmind.attachment.model.AttachmentEntity;
 import com.devmind.attachment.repo.AttachmentRepository;
 import com.devmind.auth.IdentityService;
 import com.devmind.auth.model.UserEntity;
+import com.devmind.common.attachment.AttachmentReadContext;
 import com.devmind.common.exception.DevMindException;
 import com.devmind.common.exception.ErrorCode;
 import org.slf4j.Logger;
@@ -49,12 +50,14 @@ public class AttachmentService {
     private final AttachmentRepository repo;
     private final AttachmentProperties props;
     private final IdentityService identityService;
+    private final AttachmentReferencePolicy referencePolicy;
 
     public AttachmentService(AttachmentRepository repo, AttachmentProperties props,
-                             IdentityService identityService) {
+                             IdentityService identityService, AttachmentReferencePolicy referencePolicy) {
         this.repo = repo;
         this.props = props;
         this.identityService = identityService;
+        this.referencePolicy = referencePolicy;
     }
 
     // ---------------- 上传 ----------------
@@ -72,7 +75,7 @@ public class AttachmentService {
         try {
             AttachmentEntity ent = storeStream(file.getInputStream(), file.getSize(),
                     file.getOriginalFilename(), file.getContentType(), scope, tags, description,
-                    expireDays, identityService.currentActor());
+                    expireDays, identityService.currentActor(), null);
             return AttachmentView.of(ent);
         } catch (IOException e) {
             throw new DevMindException(ErrorCode.INTERNAL, "附件读取失败: " + e.getMessage(), e);
@@ -85,7 +88,17 @@ public class AttachmentService {
     String storeForSystem(InputStream in, long size, String originalName, String contentType,
                           String scope, String uploadedBy, String tags, String description) {
         return storeStream(in, size, originalName, contentType, scope, tags, description,
-                null, uploadedBy).getId();
+                null, uploadedBy, null).getId();
+    }
+
+    /** 托管标记与元数据同一次登记，绝不先暴露为普通附件。 */
+    String storeManagedForSystem(InputStream in, long size, String originalName, String contentType,
+                                 String uploadedBy, String tags, String description, String managedBy) {
+        if (managedBy == null || !managedBy.matches("[a-z][a-z0-9._-]{0,63}")) {
+            throw new DevMindException(ErrorCode.BAD_REQUEST, "托管域标识格式无效");
+        }
+        return storeStream(in, size, originalName, contentType, AttachmentEntity.SCOPE_PRIVATE,
+                tags, description, null, uploadedBy, managedBy).getId();
     }
 
     /** 系统内部删除（bypass 用户校验）：仅限系统编排路径（产出附件覆盖删旧）；不存在静默忽略。 */
@@ -100,7 +113,8 @@ public class AttachmentService {
      */
     private AttachmentEntity storeStream(InputStream in, long size, String originalName,
                                          String contentType, String scope, String tags,
-                                         String description, Integer expireDays, String uploadedBy) {
+                                         String description, Integer expireDays, String uploadedBy,
+                                         String managedBy) {
         long maxBytes = (long) props.getMaxSizeMb() * 1024 * 1024;
         if (size > maxBytes) {
             throw new DevMindException(ErrorCode.BAD_REQUEST,
@@ -157,6 +171,7 @@ public class AttachmentService {
         ent.setSha256(sha256);
         ent.setScope(AttachmentEntity.SCOPE_SHARED.equals(scope)
                 ? AttachmentEntity.SCOPE_SHARED : AttachmentEntity.SCOPE_PRIVATE);
+        ent.setManagedBy(managedBy);
         ent.setStoragePath(relPath);
         ent.setDescription(normalizeDescription(description));
         ent.setTags(normalizeTags(tags));
@@ -178,11 +193,11 @@ public class AttachmentService {
     }
 
     public List<AttachmentView> list(String scope, String keyword, String type, String tag) {
-        List<AttachmentEntity> visible = isAdmin()
-                ? repo.findAll()
-                : repo.findByUploadedByOrScopeOrderByCreatedAtDesc(
-                        identityService.currentActor(), AttachmentEntity.SCOPE_SHARED);
-        return visible.stream()
+        String actor = identityService.currentActor();
+        boolean admin = isAdmin();
+        // 托管资料的授权用户未必是上传者，不能先按 PRIVATE/SHARED 排除。
+        return repo.findAll().stream()
+                .filter(e -> readable(e, actor, admin))
                 .filter(e -> scope == null || scope.isBlank() || scope.equals(e.getScope()))
                 .filter(e -> keyword == null || keyword.isBlank() || matchesKeyword(e, keyword))
                 .filter(e -> type == null || type.isBlank()
@@ -206,15 +221,16 @@ public class AttachmentService {
         if (!path.startsWith(rootDir()) || !Files.exists(path)) {
             throw new DevMindException(ErrorCode.NOT_FOUND, "附件文件不存在: " + attachmentId);
         }
-        return new RawAttachment(ent, path);
+        return new RawAttachment(ent, path, referencePolicy.isManaged(ent));
     }
 
-    public record RawAttachment(AttachmentEntity entity, Path path) {}
+    public record RawAttachment(AttachmentEntity entity, Path path, boolean managed) {}
 
     // ---------------- scope / 删除 ----------------
 
     public AttachmentView updateScope(String attachmentId, String scope) {
         AttachmentEntity ent = requireOwned(attachmentId);
+        requireScopeChangeAllowed(ent);
         ent.setScope(scope);
         repo.save(ent);
         return AttachmentView.of(ent);
@@ -251,6 +267,7 @@ public class AttachmentService {
      */
     public AttachmentView updateMeta(String attachmentId, String description, String tags, String expiresAt) {
         AttachmentEntity ent = requireOwned(attachmentId);
+        requireScopeChangeAllowed(ent);
         if (description != null) {
             ent.setDescription(normalizeDescription(description));
         }
@@ -267,14 +284,27 @@ public class AttachmentService {
     /** CAP-68 定时清理入口（AttachmentCleanupTask 调用）：硬删 expires_at < now，返回删除数。 */
     public int cleanupExpired(Instant now) {
         List<AttachmentEntity> expired = repo.findByExpiresAtBefore(now);
+        int deleted = 0;
         for (AttachmentEntity ent : expired) {
+            if (referencePolicy.isManaged(ent)) {
+                log.info("跳过托管原件过期清理: id={} reason=managed-reference", ent.getId());
+                continue;
+            }
+            if (!referencePolicy.canDelete(ent)) {
+                log.warn("跳过附件过期清理: id={} reason=reference-guard-unavailable", ent.getId());
+                continue;
+            }
             deleteEntity(ent);
+            deleted++;
             log.info("过期附件已清理: id={} name={} expiresAt={}", ent.getId(), ent.getOriginalName(), ent.getExpiresAt());
         }
-        return expired.size();
+        return deleted;
     }
 
     private void deleteEntity(AttachmentEntity ent) {
+        if (!referencePolicy.canDelete(ent)) {
+            throw new DevMindException(ErrorCode.CONFLICT, "附件受托管引用保护，不能删除");
+        }
         repo.delete(ent);
         Path path = rootDir().resolve(ent.getStoragePath()).normalize();
         try {
@@ -290,19 +320,34 @@ public class AttachmentService {
     AttachmentEntity requireVisible(String attachmentId) {
         AttachmentEntity ent = repo.findById(attachmentId)
                 .orElseThrow(() -> new DevMindException(ErrorCode.NOT_FOUND, "附件不存在: " + attachmentId));
-        String actor = identityService.currentActor();
-        boolean readable = AttachmentEntity.SCOPE_SHARED.equals(ent.getScope())
-                || actor.equals(ent.getUploadedBy()) || isAdmin();
-        if (!readable) {
+        if (!readable(ent, identityService.currentActor(), isAdmin())) {
             throw new DevMindException(ErrorCode.NOT_FOUND, "附件不存在: " + attachmentId);
         }
         return ent;
     }
 
-    /** 写操作（scope/删除）：仅上传者或 ADMIN。 */
+    private boolean readable(AttachmentEntity ent, String actor, boolean admin) {
+        boolean allowed = referencePolicy.canRead(ent, AttachmentReadContext.user(actor));
+        if (referencePolicy.isManaged(ent)) {
+            return allowed;
+        }
+        return allowed && (AttachmentEntity.SCOPE_SHARED.equals(ent.getScope())
+                || actor.equals(ent.getUploadedBy()) || admin);
+    }
+
+    private void requireScopeChangeAllowed(AttachmentEntity ent) {
+        if (!referencePolicy.canChangeScope(ent)) {
+            throw new DevMindException(ErrorCode.CONFLICT, "附件受托管引用保护，不能更改范围或生命周期");
+        }
+    }
+
+    /** 写操作（scope/删除）：仅上传者或 ADMIN，且不得越过资料读取权限。 */
     private AttachmentEntity requireOwned(String attachmentId) {
         AttachmentEntity ent = repo.findById(attachmentId)
                 .orElseThrow(() -> new DevMindException(ErrorCode.NOT_FOUND, "附件不存在: " + attachmentId));
+        if (!referencePolicy.canRead(ent, AttachmentReadContext.user(identityService.currentActor()))) {
+            throw new DevMindException(ErrorCode.NOT_FOUND, "附件不存在: " + attachmentId);
+        }
         String actor = identityService.currentActor();
         if (!actor.equals(ent.getUploadedBy()) && !isAdmin()) {
             throw new DevMindException(ErrorCode.FORBIDDEN, "只有上传者或管理员可以操作该附件");
