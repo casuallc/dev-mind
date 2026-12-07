@@ -1,0 +1,477 @@
+// CAP-119 知识收集与分析（M0）：与后端 devmind-knowledge 视图/命令 DTO 对齐的类型定义。
+// 时间字段由后端全局 JacksonConfig 序列化为 'yyyy-MM-dd HH:mm:ss'，前端一律 fmtTime 渲染。
+
+export interface ClassificationOption {
+  code: string
+  name: string
+}
+
+export interface Classifications {
+  businessDomains: ClassificationOption[]
+  contentTypes: ClassificationOption[]
+}
+
+/** 分类值来源与是否主分类（接收修订/条目修订共用） */
+export interface ClassificationSelection {
+  code: string
+  valueSource: string
+  primary: boolean
+}
+
+// ---------------- 接收 / 资料 ----------------
+
+export interface Receipt {
+  submissionId: string
+  sourceInstanceId: string
+  sourceRecordId: string
+  materialId: string | null
+  revisionId: string | null
+  revisionNo: number
+  sourceRevision: string | null
+  status: string
+  parseStatus: string | null
+  replay: boolean
+}
+
+export interface SubmissionView {
+  id: string
+  sourceInstanceId: string
+  submissionKey: string
+  protocolVersion: string
+  sourceRecordId: string
+  sourceRevision: string | null
+  contentDigest: string | null
+  submittedBy: string
+  status: string
+  materialId: string | null
+  revisionId: string | null
+  error: string | null
+  receivedAt: string
+  decidedAt: string | null
+}
+
+export interface RevisionView {
+  id: string
+  materialId: string
+  revisionNo: number
+  sourceRevision: string | null
+  contentDigest: string | null
+  title: string
+  format: string
+  sourceLocation: string | null
+  parseStatus: string
+  businessDomainPending: boolean
+  contentTypePending: boolean
+  attachmentId: string | null
+  sourceFieldsJson: string | null
+  collectedAt: string
+  createdAt: string
+  businessDomains: ClassificationSelection[]
+  contentTypes: ClassificationSelection[]
+}
+
+export interface MaterialView {
+  id: string
+  sourceInstanceId: string
+  sourceRecordId: string
+  maintainer: string
+  accessMode: string
+  sensitivity: string
+  projectId: string | null
+  status: string
+  title: string
+  latestRevisionNo: number
+  parseStatus: string
+  businessDomains: ClassificationSelection[]
+  contentTypes: ClassificationSelection[]
+  createdAt: string
+  updatedAt: string
+}
+
+export interface MaterialDetail {
+  material: MaterialView
+  revisions: RevisionView[]
+}
+
+export interface ArtifactView {
+  id: string
+  revisionId: string
+  artifactType: string
+  status: string
+  attemptCount: number
+  error: string | null
+  body: string | null
+  createdAt: string
+  updatedAt: string
+}
+
+export interface SectionRef {
+  ref: string
+  label: string
+  kind: string
+  start: number
+  end: number
+}
+
+export interface OutlineView {
+  revisionId: string
+  artifactId: string
+  status: string
+  sections: SectionRef[]
+}
+
+export interface SectionView {
+  revisionId: string
+  artifactId: string
+  ref: string
+  label: string
+  kind: string
+  start: number
+  end: number
+  offset: number
+  body: string
+  returnedChars: number
+  totalChars: number
+  truncated: boolean
+  nextOffset: number | null
+}
+
+export interface ParseRunView {
+  receipt: Receipt
+  artifact: ArtifactView
+}
+
+export interface AnomalyView {
+  id: number
+  sourceInstanceId: string
+  sourceRecordId: string
+  sourceRevision: string | null
+  existingRevisionId: string | null
+  incomingDigest: string | null
+  details: string
+  status: string
+  createdAt: string
+  resolvedAt: string | null
+  resolvedBy: string | null
+}
+
+export interface MaterialGrant {
+  id: number
+  materialId: string
+  subjectType: string
+  subjectId: string
+  permission: string
+  grantedBy: string
+  createdAt: string
+}
+
+export interface RevokeGrantRequest {
+  reason?: string
+}
+
+// ---------------- 检索 ----------------
+
+export interface SearchHit {
+  kind: 'MATERIAL' | 'ITEM'
+  materialId: string | null
+  revisionId: string | null
+  itemId: string | null
+  itemRevisionId: string | null
+  title: string
+  materialTitle: string | null
+  snippet: string | null
+  sourceLocation: string | null
+  parseStatus: string | null
+  businessDomains: ClassificationSelection[]
+  contentTypes: ClassificationSelection[]
+}
+
+export interface SearchResult {
+  keyword: string
+  hits: SearchHit[]
+  total: number
+  limited: boolean
+}
+
+// ---------------- 知识条目（FR-05） ----------------
+
+export interface ItemView {
+  id: string
+  title: string
+  status: string
+  sensitivity: string
+  latestRevisionNo: number
+  currentPublishedRevisionId: string | null
+  primaryBusinessDomain: string | null
+  primaryContentType: string | null
+  needsVerification: boolean
+  evidenceStale: boolean
+  createdBy: string
+  createdAt: string
+  updatedAt: string
+}
+
+export interface EvidenceView {
+  id: number
+  materialRevisionId: string
+  artifactId: string | null
+  locatorType: string
+  locator: string
+  quote: string | null
+  createdBy: string
+  createdAt: string
+}
+
+export interface ApplicabilityView {
+  id: number
+  dimension: string
+  operator: string
+  value: string | null
+  startValue: string | null
+  endValue: string | null
+  unit: string | null
+  evidenceId: number | null
+  confirmed: boolean
+  confirmedBy: string | null
+  confirmedAt: string | null
+}
+
+export interface ItemRevisionView {
+  id: string
+  itemId: string
+  revisionNo: number
+  title: string
+  conclusion: string
+  applicabilitySummary: string | null
+  status: string
+  sensitivity: string
+  needsVerification: boolean
+  effectiveScopeSnapshot: string | null
+  evidenceStale: boolean
+  evidenceVisible: boolean
+  evidence: EvidenceView[]
+  applicability: ApplicabilityView[]
+  businessDomains: ClassificationSelection[]
+  contentTypes: ClassificationSelection[]
+  primaryBusinessDomain: string | null
+  primaryContentType: string | null
+  createdBy: string
+  createdAt: string
+  submittedAt: string | null
+  reviewedBy: string | null
+  reviewedAt: string | null
+  reviewComment: string | null
+  publishedAt: string | null
+  upstreamAnalysisRunId: string | null
+}
+
+export interface ItemDetail {
+  item: ItemView
+  revisions: ItemRevisionView[]
+}
+
+export interface ItemGrantView {
+  id: number
+  itemRevisionId: string
+  subjectType: string
+  subjectId: string
+  status: string
+  grantedBy: string
+  createdAt: string
+  revokedBy: string | null
+  revokedAt: string | null
+  revokeReason: string | null
+}
+
+export interface RelationView {
+  id: number
+  sourceItemRevisionId: string
+  targetItemRevisionId: string
+  relationType: string
+  status: string
+  sourceEvidenceId: number | null
+  targetEvidenceId: number | null
+  proposedBy: string
+  createdAt: string
+  confirmedBy: string | null
+  confirmedAt: string | null
+  comment: string | null
+}
+
+// ---------------- 写入命令 ----------------
+
+export interface EvidenceInput {
+  materialRevisionId: string
+  locatorType: string
+  locator: string
+  quote?: string
+}
+
+export interface ApplicabilityInput {
+  dimension: string
+  operator: string
+  value?: string
+  startValue?: string
+  endValue?: string
+  unit?: string
+  confirmed?: boolean
+}
+
+export interface ItemDraftRequest {
+  title: string
+  conclusion: string
+  applicabilitySummary?: string
+  businessDomains: string[]
+  primaryBusinessDomain?: string
+  contentTypes: string[]
+  primaryContentType?: string
+  evidence: EvidenceInput[]
+  applicability: ApplicabilityInput[]
+  upstreamAnalysisRunId?: string
+}
+
+export interface MaterialSubmitRequest {
+  protocolVersion: string
+  sourceType: string
+  submissionKey: string
+  title: string
+  format?: string
+  content?: string
+  sourceRecordId?: string
+  sourceRevision?: string
+  sourceUrl?: string
+  sourceLocation?: string
+  businessDomains?: string[]
+  contentTypes?: string[]
+  tags?: string[]
+  accessMode?: string
+  sensitivity?: string
+  projectId?: string
+  maintainer?: string
+}
+
+// ---------------- 枚举与中文标签 ----------------
+
+export const SENSITIVITY_OPTIONS = [
+  { value: 'NORMAL', label: '普通' },
+  { value: 'INTERNAL', label: '内部' },
+  { value: 'CONFIDENTIAL', label: '机密' },
+  { value: 'RESTRICTED', label: '严格受限' },
+]
+
+export const ACCESS_MODE_OPTIONS = [
+  { value: 'PRIVATE', label: '私有（仅维护人/授权）' },
+  { value: 'PROJECT', label: '项目可见' },
+]
+
+export const SENSITIVITY_LABEL: Record<string, string> = Object.fromEntries(
+  SENSITIVITY_OPTIONS.map((o) => [o.value, o.label]),
+)
+export const SENSITIVITY_COLOR: Record<string, string> = {
+  NORMAL: 'default',
+  INTERNAL: 'blue',
+  CONFIDENTIAL: 'orange',
+  RESTRICTED: 'red',
+}
+
+export const PARSE_STATUS_LABEL: Record<string, string> = {
+  PENDING: '待解析',
+  PARSED: '已解析',
+  PARTIAL: '部分解析',
+  FAILED: '解析失败',
+}
+export const PARSE_STATUS_COLOR: Record<string, string> = {
+  PENDING: 'default',
+  PARSED: 'green',
+  PARTIAL: 'orange',
+  FAILED: 'red',
+}
+
+export const ITEM_STATUS_LABEL: Record<string, string> = {
+  DRAFT: '草稿',
+  PENDING_REVIEW: '待审核',
+  PUBLISHED: '已发布',
+  ARCHIVED: '已归档',
+}
+export const ITEM_STATUS_COLOR: Record<string, string> = {
+  DRAFT: 'default',
+  PENDING_REVIEW: 'gold',
+  PUBLISHED: 'green',
+  ARCHIVED: 'default',
+}
+export const ITEM_STATUS_OPTIONS = Object.entries(ITEM_STATUS_LABEL).map(([value, label]) => ({
+  value,
+  label,
+}))
+
+export const LOCATOR_TYPE_OPTIONS = [
+  { value: 'SECTION', label: '章节' },
+  { value: 'PAGE', label: '页码' },
+  { value: 'CELL', label: '单元格' },
+  { value: 'LINE', label: '行' },
+]
+
+export const DIMENSION_OPTIONS = [
+  { value: 'PRODUCT', label: '产品' },
+  { value: 'VERSION', label: '版本' },
+  { value: 'OS', label: '操作系统' },
+  { value: 'ARCH', label: '架构' },
+  { value: 'DEPLOY', label: '部署形态' },
+  { value: 'PROJECT', label: '项目' },
+  { value: 'ENV', label: '环境' },
+  { value: 'SOURCE_VERSION', label: '源版本' },
+  { value: 'TARGET_VERSION', label: '目标版本' },
+  { value: 'TEST_CONDITION', label: '测试条件' },
+  { value: 'SPEC', label: '规格' },
+  { value: 'LICENSE', label: '许可' },
+  { value: 'AUDIENCE', label: '受众' },
+  { value: 'DEPENDENCY', label: '依赖' },
+]
+
+export const OPERATOR_OPTIONS = [
+  { value: 'EQ', label: '等于' },
+  { value: 'IN', label: '属于（逗号分隔）' },
+  { value: 'RANGE', label: '区间' },
+  { value: 'ALL', label: '全部' },
+  { value: 'UNKNOWN', label: '未知' },
+]
+
+export const RELATION_TYPE_OPTIONS = [
+  { value: 'DUPLICATE', label: '重复' },
+  { value: 'SUPPLEMENT', label: '补充' },
+  { value: 'PARALLEL', label: '并行' },
+  { value: 'SUPERSEDE', label: '取代' },
+  { value: 'CONFLICT', label: '冲突' },
+]
+
+export const RELATION_TYPE_LABEL: Record<string, string> = Object.fromEntries(
+  RELATION_TYPE_OPTIONS.map((o) => [o.value, o.label]),
+)
+export const RELATION_STATUS_LABEL: Record<string, string> = {
+  PROPOSED: '待确认',
+  CONFIRMED: '已确认',
+  REJECTED: '已驳回',
+}
+
+export const MATERIAL_SUBJECT_TYPE_OPTIONS = [
+  { value: 'USER', label: '用户' },
+  { value: 'ROLE', label: '角色' },
+  { value: 'DEPT', label: '部门' },
+  { value: 'PROJECT', label: '项目' },
+]
+
+export const ITEM_SUBJECT_TYPE_OPTIONS = [
+  { value: 'USER', label: '用户' },
+  { value: 'ROLE', label: '角色' },
+]
+
+export const MATERIAL_PERMISSION_OPTIONS = [
+  { value: 'READ', label: '阅读' },
+  { value: 'REVIEW', label: '审核' },
+  { value: 'MANAGE', label: '管理' },
+]
+
+/** 生成手工提交幂等键（一次表单会话内稳定；重试复用同键由后端重放/冲突判定） */
+export function newSubmissionKey(): string {
+  return `manual-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`
+}

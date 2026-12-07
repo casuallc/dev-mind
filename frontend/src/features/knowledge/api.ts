@@ -1,0 +1,179 @@
+// CAP-119 M0 知识收集/分析 REST 客户端：网关 /api/knowledge-ingest。
+import { api } from '../../shared/api/client'
+import type {
+  AnomalyView,
+  ArtifactView,
+  Classifications,
+  ItemDetail,
+  ItemDraftRequest,
+  ItemGrantView,
+  ItemRevisionView,
+  ItemView,
+  MaterialDetail,
+  MaterialGrant,
+  MaterialSubmitRequest,
+  MaterialView,
+  OutlineView,
+  ParseRunView,
+  Receipt,
+  RelationView,
+  RevisionView,
+  SearchResult,
+  SectionView,
+  SubmissionView,
+} from './types'
+
+const BASE = '/knowledge-ingest'
+
+function qs(params: Record<string, string | number | undefined | null>): string {
+  const sp = new URLSearchParams()
+  Object.entries(params).forEach(([k, v]) => {
+    if (v != null && String(v) !== '') sp.set(k, String(v))
+  })
+  const s = sp.toString()
+  return s ? `?${s}` : ''
+}
+
+// ---------------- 字典 / 接收 ----------------
+
+export const getClassifications = () => api.get<Classifications>(`${BASE}/classifications`)
+
+export const submitMaterialJson = (body: MaterialSubmitRequest) =>
+  api.post<Receipt>(`${BASE}/submissions`, body)
+
+export const submitMaterialFile = (form: FormData) => api.upload<Receipt>(`${BASE}/submissions/upload`, form)
+
+export const listSubmissions = (status?: string) =>
+  api.get<SubmissionView[]>(`${BASE}/submissions${qs({ status })}`)
+
+// ---------------- 资料 / 修订 ----------------
+
+export const listMaterials = (status?: string) =>
+  api.get<MaterialView[]>(`${BASE}/materials${qs({ status })}`)
+
+export const getMaterial = (id: string) => api.get<MaterialDetail>(`${BASE}/materials/${encodeURIComponent(id)}`)
+
+export const getRevision = (id: string) =>
+  api.get<RevisionView>(`${BASE}/material-revisions/${encodeURIComponent(id)}`)
+
+export const getArtifacts = (revisionId: string) =>
+  api.get<ArtifactView[]>(`${BASE}/material-revisions/${encodeURIComponent(revisionId)}/artifacts`)
+
+export const getOutline = (revisionId: string) =>
+  api.get<OutlineView>(`${BASE}/material-revisions/${encodeURIComponent(revisionId)}/outline`)
+
+export const getSection = (revisionId: string, sectionRef: string, offset?: number) =>
+  api.get<SectionView>(
+    `${BASE}/material-revisions/${encodeURIComponent(revisionId)}/sections/${encodeURIComponent(sectionRef)}${qs({ offset })}`,
+  )
+
+export const retryParse = (revisionId: string) =>
+  api.post<ParseRunView>(`${BASE}/material-revisions/${encodeURIComponent(revisionId)}/parse-runs`)
+
+/** 鉴权下载原件（附件 /raw 受托管守卫，必须走知识网关） */
+export async function downloadOriginal(revision: RevisionView): Promise<void> {
+  const blob = await api.getBlob(
+    `${BASE}/material-revisions/${encodeURIComponent(revision.id)}/original`,
+  )
+  const url = URL.createObjectURL(blob)
+  const a = document.createElement('a')
+  a.href = url
+  a.download = revision.title ? `${revision.title}.${revision.format.toLowerCase()}` : revision.id
+  document.body.appendChild(a)
+  a.click()
+  a.remove()
+  URL.revokeObjectURL(url)
+}
+
+// ---------------- 检索 / 异常 / 资料授权 ----------------
+
+export const searchKnowledge = (keyword: string, size?: number) =>
+  api.get<SearchResult>(`${BASE}/search${qs({ keyword, size })}`)
+
+export const listAnomalies = (status?: string) =>
+  api.get<AnomalyView[]>(`${BASE}/anomalies${qs({ status })}`)
+
+export const resolveAnomaly = (id: number) => api.post<AnomalyView>(`${BASE}/anomalies/${id}/resolve`)
+
+export const listMaterialGrants = (materialId: string) =>
+  api.get<MaterialGrant[]>(`${BASE}/materials/${encodeURIComponent(materialId)}/grants`)
+
+export const addMaterialGrant = (
+  materialId: string,
+  body: { subjectType: string; subjectId: string; permission: string },
+) => api.post<MaterialGrant>(`${BASE}/materials/${encodeURIComponent(materialId)}/grants`, body)
+
+export const removeMaterialGrant = (materialId: string, grantId: number) =>
+  api.del<void>(
+    `${BASE}/materials/${encodeURIComponent(materialId)}/grants/${grantId}`,
+  )
+
+// ---------------- 知识条目（FR-05） ----------------
+
+export interface ItemQuery {
+  status?: string
+  domain?: string
+  contentType?: string
+  size?: number
+}
+
+export const listItems = (q: ItemQuery = {}) => api.get<ItemView[]>(`${BASE}/items${qs({ ...q })}`)
+
+export const getItem = (id: string) => api.get<ItemDetail>(`${BASE}/items/${encodeURIComponent(id)}`)
+
+export const createItem = (body: ItemDraftRequest) => api.post<ItemDetail>(`${BASE}/items`, body)
+
+export const saveItemDraft = (revisionId: string, body: ItemDraftRequest) =>
+  api.put<ItemRevisionView>(`${BASE}/item-revisions/${encodeURIComponent(revisionId)}/draft`, body)
+
+export const submitItem = (revisionId: string) =>
+  api.post<ItemRevisionView>(`${BASE}/item-revisions/${encodeURIComponent(revisionId)}/submit`)
+
+export const reviewItem = (revisionId: string, body: { action: string; comment?: string }) =>
+  api.post<ItemRevisionView>(`${BASE}/item-revisions/${encodeURIComponent(revisionId)}/review`, body)
+
+export const newItemDraft = (revisionId: string) =>
+  api.post<ItemRevisionView>(`${BASE}/item-revisions/${encodeURIComponent(revisionId)}/drafts`)
+
+export const listItemRelations = (itemId: string) =>
+  api.get<RelationView[]>(`${BASE}/items/${encodeURIComponent(itemId)}/relations`)
+
+export const proposeRelation = (
+  revisionId: string,
+  body: {
+    targetItemRevisionId: string
+    type: string
+    sourceEvidenceId?: number
+    targetEvidenceId?: number
+    comment?: string
+  },
+) => api.post<RelationView>(`${BASE}/item-revisions/${encodeURIComponent(revisionId)}/relations`, body)
+
+export const reviewRelation = (id: number, body: { action: string; comment?: string }) =>
+  api.post<RelationView>(`${BASE}/relations/${id}/review`, body)
+
+export const listItemGrants = (revisionId: string) =>
+  api.get<ItemGrantView[]>(`${BASE}/item-revisions/${encodeURIComponent(revisionId)}/grants`)
+
+export const addItemGrant = (revisionId: string, body: { subjectType: string; subjectId: string }) =>
+  api.post<ItemGrantView>(`${BASE}/item-revisions/${encodeURIComponent(revisionId)}/grants`, body)
+
+export const revokeItemGrant = (revisionId: string, grantId: number) =>
+  api.del<ItemGrantView>(
+    `${BASE}/item-revisions/${encodeURIComponent(revisionId)}/grants/${grantId}`,
+  )
+
+// 证据选择器用：按关键字检索可读资料修订（复用 /search 的 MATERIAL 命中）
+export async function searchMaterialRevisions(keyword: string): Promise<
+  { revisionId: string; title: string; materialTitle: string | null; sourceLocation: string | null }[]
+> {
+  const res = await searchKnowledge(keyword, 20)
+  return res.hits
+    .filter((h) => h.kind === 'MATERIAL' && h.revisionId != null)
+    .map((h) => ({
+      revisionId: h.revisionId as string,
+      title: h.title,
+      materialTitle: h.materialTitle,
+      sourceLocation: h.sourceLocation,
+    }))
+}
