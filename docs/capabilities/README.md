@@ -21,7 +21,7 @@
 | [CAP-01](CAP-01-auth.md) | 用户认证与权限 | 管理 | 已实现 | 登录鉴权与角色，所有操作的 actor 基础 |
 | [CAP-02](CAP-02-project-management.md) | 项目管理 | 管理 | 已实现 | 注册项目与服务器，其余能力的挂载点 |
 | [CAP-03](CAP-03-document-management.md) | 文档管理 | 管理 | 已实现 | 版本化文档库（DB），需求/方案/报告跟需求走 |
-| [CAP-04](CAP-04-knowledge-base.md) | 知识库管理 | 管理 | 已废弃 → CAP-117（模块已删除重建，eb6b8f93） | 经验分层（global/projects/inbox）+ 捕获；消费统一为检索命中注入 |
+| [CAP-04](CAP-04-knowledge-base.md) | 知识库管理 | 管理 | 已废弃（模块已删除重建，eb6b8f93） | 经验分层（global/projects/inbox）+ 捕获；消费统一为检索命中注入 |
 | [CAP-05](CAP-05-agent-session.md) | Agent 会话管理 | 底座 | 已实现（经 CAP-31/34/42/50/51/53/54 多轮演进） | 起/管/收 headless agent 会话，worktree 隔离，看板 |
 | [CAP-06](CAP-06-notification.md) | 通知中心 | 底座 | 已实现 | 事件分级路由，多通道推送，远程快捷动作 |
 | [CAP-07](CAP-07-server-adapter.md) | 服务器适配器 | 底座 | 已废弃 → CAP-36（模块已删除） | 原 SSH/HTTP 插件化服务器控制，远程执行统一切 runner exec 帧 |
@@ -132,7 +132,6 @@
 | [CAP-113](CAP-113-repo-commit-file-diff.md) | 代码库提交文件 Diff 与原文查看 | 管理 | 已实现（2026-11-23） | 提交详情点击变更文件看逐行 diff（着色+行号+增删统计）与提交时完整原文（落地 CAP-111 O1） |
 | [CAP-114](CAP-114-workspace-scheduled-cleanup.md) | 会话工作区定时清理 | 会话 | 已实现（2026-11-23） | 平台级定时清理超龄终态会话工作区（复用 workspace_release 丢弃式释放链路），策略在设置页「工作区清理」tab 可视化配置 + 立即执行 + 结果通知 |
 | [CAP-115](CAP-115-worktree-terminal.md) | Worktree 终端 | 会话 | 设计定稿（2026-11-23） | 基于 bash 直接操作 git worktree 的轻量改动入口：terminal_workspaces 独立登记载体 + terminal_ws_prepare 物化帧（协议 v26）+ 写锁/占用预检，bash 终端通道（写 Profile/危险命令二次确认/文件最小读写）+ worktree 列表页与终端面板，收口复用抽取的 finalize 内核（文本短码确认）+ 定期提醒与清理纳入 |
-| [CAP-117](CAP-117-knowledge-foundation.md) | 知识库重建：M1 知识管理底座 | 管理/底座 | 定稿未实施 | 按企业AI知识库方案 V1.1 重建：完整文档主体（不切分不向量化）、八大领域、实体与软件版本、修订与生命周期、关联关系确认制、简化权限、KnowledgeAccessGateway 唯一读入口 |
 
 ## 持续助手实施主线（规划，均未实施）
 

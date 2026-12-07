@@ -83,25 +83,6 @@ public final class ApiPermissionCatalog {
             rule("PUT", "/api/skills/*/files/*", "admin.skills.action.manage-files"),
             rule("DELETE", "/api/skills/*/files/*", "admin.skills.action.manage-files"),
 
-            // ---------- 知识库（CAP-117）----------
-            rule("POST", "/api/knowledge/documents", "admin.knowledge.action.create"),
-            rule("PUT", "/api/knowledge/documents/*", "admin.knowledge.action.edit"),
-            rule("POST", "/api/knowledge/documents/*/revisions", "admin.knowledge.action.edit"),
-            rule("POST", "/api/knowledge/documents/*/revisions/markdown", "admin.knowledge.action.edit"),
-            rule("POST", "/api/knowledge/documents/*/submit", "admin.knowledge.action.edit"),
-            rule("POST", "/api/knowledge/documents/*/review", "admin.knowledge.action.review"),
-            rule("POST", "/api/knowledge/documents/*/status", "admin.knowledge.action.edit"),
-            rule("POST", "/api/knowledge/documents/revisions/*/reparse", "admin.knowledge.action.edit"),
-            rule("PUT", "/api/knowledge/documents/revisions/*/applicability", "admin.knowledge.action.edit"),
-            // POST /api/knowledge/relations（提案）刻意不登记：回落粗粒度认证 = 全员可提（FR-10）
-            rule("POST", "/api/knowledge/relations/*/confirm", "admin.knowledge.action.manage-relation"),
-            rule("POST", "/api/knowledge/relations/*/reject", "admin.knowledge.action.manage-relation"),
-            rule("POST", "/api/knowledge/entities", "admin.knowledge.action.manage-entity"),
-            rule("PUT", "/api/knowledge/entities/*", "admin.knowledge.action.manage-entity"),
-            rule("DELETE", "/api/knowledge/entities/*", "admin.knowledge.action.manage-entity"),
-            rule("POST", "/api/knowledge/entities/*/versions", "admin.knowledge.action.manage-entity"),
-            rule("DELETE", "/api/knowledge/entities/versions/*", "admin.knowledge.action.manage-entity"),
-
             // ---------- Agent 节点 ----------
             rule("POST", "/api/agent-nodes", "admin.agent-nodes.action.manage-node"),
             rule("POST", "/api/agent-nodes/*/enable", "admin.agent-nodes.action.manage-node"),

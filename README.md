@@ -17,7 +17,6 @@ devmind-common/    公共契约（错误码、SPI、DomainEvent）
 devmind-auth/      CAP-01 认证/RBAC（JWT HS256）
 devmind-project/   CAP-02 项目管理 + CAP-13 研发主线（Requirement/Design/WorkItem）
 devmind-docs/      CAP-03 文档库（DB 版本化，需求/方案/套件/报告）
-devmind-knowledge/ CAP-04 知识库（经验沉淀与注入）
 devmind-skill/     Skill 管理（附件/导出）
 devmind-session/   CAP-05 Agent 会话（headless claude 子进程 + worktree）
 devmind-notification/ CAP-06 通知中心（WS 站内/bark/企微）

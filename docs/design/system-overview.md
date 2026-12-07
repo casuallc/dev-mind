@@ -68,7 +68,7 @@ agent-runner 节点（瘦 jar 无 Spring，可 Windows 服务托管）
 
 ### 3.4 知识
 
-多库容器 + 检索注入（CAP-92 下线 FULL 全量注入；场景绑库、装配时按任务检索命中片段），万级文档摄入（文件/文件夹/ZIP + Tika + devmind-task 异步），Lucene BM25 单路检索（CAP-116 去向量化），飞书 wiki/docx 导入与增量同步，Git 副本同步，自动分类/摘要/标签，近重复报告与复核提醒，全局知识中心 + 后台菜单组管理台（库总览/导入/召回验证/治理报告），inbox 提案 AI 分诊（决策引擎），知识库绑定问答（多库+引用快照），SOLUTION 方案一键沉淀文档。依据 CAP-04/44/45/46/55/84/85/86/92。
+**整体已下线（2026-12-07）**：`devmind-knowledge` 模块删除，后台「知识库」菜单组/页签/操作权限、`/api/knowledge/**` 端点、问答与场景的检索注入链路、前端知识库页面一并移除，`kb_*` 表与已上传源文件保留在库/盘上但无代码读写。此前能力（CAP-04/44/45/46/84/85/86/92 演进出的多库容器、Tika 摄入、Lucene BM25 检索、飞书导入、分诊与绑定问答）随模块删除不可用；重建方案档案（CAP-117/118）同批删除。
 
 ### 3.5 工作日志
 
@@ -98,7 +98,7 @@ CAP-63 多租户 ｜ CAP-66 安全扫描 ｜ CAP-79 记忆闭环 ｜ CAP-81 远�
 | 模块 | 职责 |
 |---|---|
 | devmind-common | 公共契约：错误码/SPI/DomainEvent/agent.runtime 会话内核/VerifyToken |
-| devmind-auth / project / docs / knowledge / skill | 认证 RBAC / 项目+研发主线 / 文档库 / 知识库 / Skill 管理 |
+| devmind-auth / project / docs / skill | 认证 RBAC / 项目+研发主线 / 文档库 / Skill 管理 |
 | devmind-session / chat | 项目开发会话 / 通用问答 |
 | devmind-agent / agent-runner | 节点注册与指令下发（WS）/ runner 执行体（瘦 jar） |
 | devmind-execution / build / deploy / test / release | 执行底座 + 四大执行器 |
@@ -117,7 +117,7 @@ CAP-63 多租户 ｜ CAP-66 安全扫描 ｜ CAP-79 记忆闭环 ｜ CAP-81 远�
 - CAP-24 用户 Git 身份 → **CAP-35** 统一账号
 - CAP-25/31 工作区布局 → **CAP-42** → 粒度 **CAP-51** → cwd **CAP-53**
 - CAP-28 报告链路 → **CAP-41** → 存储服务端 git 仓 **CAP-74** → 回 DB **CAP-89**（已实现）
-- CAP-04 知识库 → **CAP-44**（容器化/RAG）→ **CAP-84**（v2 混合检索/摄入）→ **CAP-92**（下线全量注入，场景绑库检索）→ **CAP-116**（M1 去向量化，检索收敛单路 BM25）
+- CAP-04 知识库 → **CAP-44**（容器化/RAG）→ **CAP-84**（v2 混合检索/摄入）→ **CAP-92**（下线全量注入，场景绑库检索）→ **CAP-116**（M1 去向量化，检索收敛单路 BM25）→ **2026-12-07 模块整体删除**（重建档案 CAP-117/118 同批删除，当前无知识库模块）
 - CAP-34 的 `"local"` 保留值已废除：无本机会话，一切走 runner
 - CAP-55 首发分诊模型口径经 **CAP-56** 更正（multilingual 不可用，用 typed-decisions）
 

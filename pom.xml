@@ -25,7 +25,6 @@
         <module>devmind-auth</module>
         <module>devmind-project</module>
         <module>devmind-docs</module>
-        <module>devmind-knowledge</module>
         <module>devmind-model</module>
         <module>devmind-decision</module>
         <module>devmind-decision-lab</module>
@@ -88,11 +87,6 @@
             <dependency>
                 <groupId>com.devmind</groupId>
                 <artifactId>devmind-docs</artifactId>
-                <version>${project.version}</version>
-            </dependency>
-            <dependency>
-                <groupId>com.devmind</groupId>
-                <artifactId>devmind-knowledge</artifactId>
                 <version>${project.version}</version>
             </dependency>
             <dependency>
