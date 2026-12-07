@@ -37,10 +37,23 @@ func (r *runner) startWorkspaceMutation(ctx context.Context, link *control.Link,
 		return
 	}
 	ctx = workspace.WithGitProxy(ctx, r.nodeProxy.Load().For("git"))
+	if r.workspaceMutations == nil {
+		r.workspaceMutations = make(map[*protocol.WorkspaceMutation]struct{})
+	}
+	r.workspaceMutations[req] = struct{}{}
+	var terminals []<-chan struct{}
+	for id, slot := range r.terminals {
+		if slot.view.MatchesRepository(req.ProjectID, req.WorkspaceOwner, req.WorkspaceKey) {
+			terminals = append(terminals, r.retireTerminal(id))
+		}
+	}
 	r.workspaceJobs++
 	r.children.Add(1)
 	go func() {
 		defer r.children.Done()
+		for _, closed := range terminals {
+			<-closed
+		}
 		finalize := command.Type == "workspace_finalize"
 		perRepo := 120 * time.Second
 		if finalize {
@@ -70,6 +83,7 @@ func (r *runner) startWorkspaceMutation(ctx context.Context, link *control.Link,
 		}
 		r.mu.Lock()
 		defer r.mu.Unlock()
+		delete(r.workspaceMutations, req)
 		r.workspaceJobs--
 		if (!finalize && (err == nil || detail != "")) || (finalize && req.WorkspaceKey == "" && err == nil) {
 			r.recentIDs = slices.DeleteFunc(r.recentIDs, func(id string) bool {
@@ -97,6 +111,7 @@ func (r *runner) rememberView(id string, view *workspace.View) {
 	r.recentViews[id] = view
 	r.recentIDs = append(r.recentIDs, id)
 	if len(r.recentIDs) > limit {
+		r.retireTerminal(r.recentIDs[0])
 		delete(r.recentViews, r.recentIDs[0])
 		r.recentIDs = r.recentIDs[1:]
 	}

@@ -99,6 +99,15 @@ func (s *Shell) Close() {
 	<-s.done
 }
 
+func (s *Shell) Alive() bool {
+	select {
+	case <-s.done:
+		return false
+	default:
+		return true
+	}
+}
+
 // Run sends one authorized command and waits for delimiters on both streams.
 // Cancellation closes the shell, so the next command must start a fresh one.
 func (s *Shell) Run(ctx context.Context, command string) (Outcome, error) {

@@ -402,7 +402,7 @@ class Regression(unittest.TestCase):
                 str(runner), "-config", str(config), "-server-url", server_url,
                 "-workspace-root", str(folder / "workspaces"),
                 "-claude-path", str(Path(claude).resolve()),
-            ], environment, min_protocol=15 if shell_exec else 2)
+            ], environment, min_protocol=16 if shell_exec else 2)
         jar_source = ROOT / "devmind-agent-runner" / "target" / "devmind-agent-runner.jar"
         self.assertTrue(jar_source.is_file(),
                         "runner jar missing; build with mvn -q install -DskipTests")
@@ -1436,7 +1436,9 @@ time.sleep(90)
         git(self.workspace, "init", "--bare", "--initial-branch=main", str(origin))
         git(self.workspace, "init", "--initial-branch=main", str(source))
         (source / "message.txt").write_bytes(b"initial\n")
-        git(source, "add", "message.txt")
+        (source / "src").mkdir()
+        (source / "src" / "terminal.txt").write_bytes(b"terminal fixture\n")
+        git(source, "add", "message.txt", "src/terminal.txt")
         git(source, "commit", "-m", "initial fixture")
         git(source, "push", origin.as_uri(), "main")
 
@@ -1481,6 +1483,18 @@ time.sleep(90)
         self.assertNotIn(".git", [entry["name"] for entry in tree["entries"]])
         self.assertFalse(tree["truncated"])
 
+        terminal_route = session_path + "/terminal/exec"
+        self.assertEqual("src", self.api.request("POST", terminal_route, {"command": "cd src"})["cwd"])
+        printed = self.api.request("POST", terminal_route, {"command": "cat terminal.txt", "cwd": ""})
+        self.assertEqual("src", printed["cwd"])
+        self.assertEqual("terminal fixture", printed["stdout"].strip())
+        missing = self.api.request("POST", terminal_route, {"command": "cat nonexistent.txt"})
+        self.assertTrue(missing["ok"])
+        self.assertNotEqual(0, missing["exitCode"])
+        self.assertEqual("", self.api.request("POST", terminal_route, {"command": "cd .."})["cwd"])
+        self.api.request("POST", terminal_route, {"command": "cd .."}, expected=409)
+        self.api.request("POST", terminal_route, {"command": "git push"}, expected=409)
+
         # Once the initial snapshot is cached, status changes only via runner push.
         # A live fallback would generate a new timestamp for every request.
         deadline = time.monotonic() + 25
@@ -1519,6 +1533,8 @@ time.sleep(90)
         self.api.request("POST", session_path + "/finish")
         self._cap109_wait_status(sid, ("DONE",), timeout=30)
         self.assertEqual(preview, self.api.request("GET", file_route))
+        self.assertEqual("updated", self.api.request("POST", terminal_route,
+                                                     {"command": "cat message.txt"})["stdout"].strip())
 
         self.api.request("POST", session_path + "/finalize", {"discardChanges": False}, expected=409)
         self.assertEqual(b"updated", tracked.read_bytes().strip())
@@ -1532,11 +1548,18 @@ time.sleep(90)
         self.assertEqual(b"updated", git(origin, "show", "main:message.txt"))
         self.assertEqual(b"updated", git(origin, "show", f"{branch}:message.txt"))
         self.assertTrue(worktree.is_dir())
+        self.assertTrue(self.api.request("POST", terminal_route, {"command": "pwd"})["ok"])
+
+        # The Java runner keeps its Bash working directory open during release.
+        # Close it explicitly for the baseline so Windows can remove the worktree.
+        if not os.environ.get("E2E_GO_RUNNER"):
+            self.assertTrue(self.api.request("POST", terminal_route, {"command": "exit"})["ok"])
 
         self.assertTrue(self.api.request("DELETE", session_path + "/workspace")["ok"])
         self.assertEqual("RELEASED", self.api.request("GET", session_path)["workspaceState"])
         self.assertFalse(worktree.exists())
         self.api.request("GET", file_route, expected=409)
+        self.api.request("POST", terminal_route, {"command": "pwd"}, expected=409)
         self.assertEqual(b"updated", git(origin, "show", f"{branch}:message.txt"))
 
     def test_session_create_attachments_in_view(self):

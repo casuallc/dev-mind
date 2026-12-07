@@ -35,6 +35,8 @@ type Options struct {
 	ProjectPaths      map[string]string
 	ExecAllowlist     []string
 	ExecShell         string
+	TerminalAllowlist []string
+	TerminalTimeout   time.Duration
 	ExecWorkDir       string
 	ScanToolPaths     map[string]string
 	Labels            []string
@@ -72,6 +74,8 @@ func Run(ctx context.Context, opts Options) error {
 		worklogRoot:       opts.WorklogRoot,
 		execAllowlist:     opts.ExecAllowlist,
 		execShell:         opts.ExecShell,
+		terminalAllowlist: opts.TerminalAllowlist,
+		terminalTimeout:   opts.TerminalTimeout,
 		execWorkDir:       opts.ExecWorkDir,
 		scanToolPaths:     opts.ScanToolPaths,
 		labels:            opts.Labels,
@@ -124,6 +128,12 @@ type runner struct {
 	sessionRetention  workspace.SessionRetention
 	gcInitialDelay    time.Duration
 	gcInterval        time.Duration
+
+	workspaceMutations map[*protocol.WorkspaceMutation]struct{}
+	terminals          map[string]*terminalSlot
+	terminalJobs       int
+	terminalAllowlist  []string
+	terminalTimeout    time.Duration
 }
 
 func (r *runner) run(ctx context.Context) {
@@ -139,6 +149,13 @@ func (r *runner) run(ctx context.Context) {
 	r.transfers = transfer.New(r.endpoint, r.token, r.tlsConfig)
 	defer r.transfers.CloseIdleConnections()
 	defer r.children.Wait()
+	defer func() {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		for id := range r.terminals {
+			r.retireTerminal(id)
+		}
+	}()
 	r.children.Add(2)
 	go r.refreshToolchain(ctx)
 	go r.refreshWorkspaceUsage(ctx, workspaceUsageInterval)
@@ -164,7 +181,7 @@ func (r *runner) connected(link *control.Link) {
 	}
 	protocolVersion := protocol.Version
 	if r.execShell != "" {
-		protocolVersion = protocol.ManagedNodeVersion
+		protocolVersion = protocol.TerminalExecVersion
 	}
 	hello := frame{"type": "hello", "os": runtime.GOOS + " / " + runtime.GOARCH,
 		"capabilities": "claude", "version": r.version, "protocolVersion": protocolVersion, "activeSessions": active}
@@ -261,6 +278,8 @@ func (r *runner) dispatch(ctx context.Context, l *control.Link, command protocol
 		r.startWorkspaceMutation(ctx, l, command, s != nil)
 	case "workspace_query":
 		r.startWorkspaceQuery(ctx, l, command, s)
+	case "terminal_exec":
+		r.startTerminalExec(ctx, l, command, s)
 	default:
 		if ack, ok := unsupportedRequests[command.Type]; ok {
 			l.Send(frame{"type": ack, "requestId": command.RequestID, "ok": false, "error": unsupported})
@@ -284,8 +303,8 @@ func validLaunchEnv(env map[string]string) bool {
 }
 
 var unsupportedRequests = map[string]string{
-	"file":          "file_ack",
-	"terminal_exec": "terminal_exec_ack", "terminal_complete": "terminal_complete_ack",
+	"file":                "file_ack",
+	"terminal_complete":   "terminal_complete_ack",
 	"terminal_ws_prepare": "terminal_ws_prepare_ack", "workspace_file_write": "workspace_file_write_ack",
 	"verify_push": "verify_ack", "verify_pack": "verify_ack", "verify_patch": "verify_ack",
 }

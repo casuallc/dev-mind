@@ -7,9 +7,9 @@ import (
 )
 
 const (
-	Version            = 2
-	ManagedNodeVersion = 15
-	MaxFrame           = 16 << 20
+	Version             = 2
+	TerminalExecVersion = 16
+	MaxFrame            = 16 << 20
 
 	CloseUnauthorized = 1008
 	CloseReplaced     = 4000
@@ -25,6 +25,11 @@ type Command struct {
 
 	Payload any `json:"-"`
 	Size    int `json:"-"`
+}
+
+type TerminalExec struct {
+	Command string `json:"command"`
+	Cwd     string `json:"cwd"`
 }
 
 type Launch struct {
@@ -184,6 +189,8 @@ func DecodeCommand(data []byte) (Command, error) {
 		command.Payload = new(WorkspaceMutation)
 	case "workspace_query":
 		command.Payload = new(WorkspaceQuery)
+	case "terminal_exec":
+		command.Payload = new(TerminalExec)
 	case "exec":
 		command.Payload = new(Exec)
 	case "pkg":

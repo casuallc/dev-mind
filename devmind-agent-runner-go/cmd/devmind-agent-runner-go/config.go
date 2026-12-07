@@ -36,6 +36,8 @@ type settings struct {
 	ProjectPaths            map[string]string `json:"projectPaths"`
 	ExecAllowlist           []string          `json:"execAllowlist"`
 	ExecShell               string            `json:"execShell"`
+	TerminalAllowlist       []string          `json:"terminalAllowlist"`
+	TerminalTimeoutSec      int               `json:"terminalTimeoutSec"`
 	ScanToolPaths           map[string]string `json:"scanToolPaths"`
 	WorkDir                 string            `json:"workDir"`
 	Labels                  []string          `json:"labels"`
@@ -126,6 +128,9 @@ func defaultSettings() settings {
 
 func (cfg settings) options() (runner.Options, error) {
 	var opts runner.Options
+	if cfg.TerminalTimeoutSec < 0 || cfg.TerminalTimeoutSec > 60 {
+		return opts, errors.New("terminalTimeoutSec must be between 0 and 60")
+	}
 	if cfg.ToolchainRefreshMinutes < 0 || int64(cfg.ToolchainRefreshMinutes) > int64((1<<63-1)/time.Minute) {
 		return opts, errors.New("toolchainRefreshMinutes must be a nonnegative duration in minutes")
 	}
@@ -240,7 +245,9 @@ func (cfg settings) options() (runner.Options, error) {
 		WorkspaceRoot: workspace, WorklogRoot: worklog, ProjectPaths: cfg.ProjectPaths,
 		ExecAllowlist: cfg.ExecAllowlist, MaxConcurrent: cfg.MaxConcurrent, Version: version,
 		ExecShell: shell, ExecWorkDir: cfg.WorkDir, ScanToolPaths: cfg.ScanToolPaths,
-		Labels: labels, ToolchainPaths: cfg.ToolchainPaths, ServiceName: cfg.ServiceName,
+		TerminalAllowlist: cfg.TerminalAllowlist,
+		TerminalTimeout:   time.Duration(cfg.TerminalTimeoutSec) * time.Second,
+		Labels:            labels, ToolchainPaths: cfg.ToolchainPaths, ServiceName: cfg.ServiceName,
 		ToolchainRefresh:  time.Duration(cfg.ToolchainRefreshMinutes) * time.Minute,
 		BuildRetention:    time.Duration(cfg.BuildGCHours) * time.Hour,
 		SessionRetention:  time.Duration(cfg.SessionGCDays) * day,

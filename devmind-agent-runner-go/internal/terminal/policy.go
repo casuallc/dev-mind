@@ -14,7 +14,7 @@ import (
 
 var readCommands = []string{
 	"ls", "dir", "pwd", "cat", "type", "head", "tail", "find", "grep", "echo",
-	"wc", "du", "df", "tree", "which", "where", "git",
+	"wc", "du", "df", "tree", "which", "where", "git", "true", "false",
 }
 
 var readGitCommands = []string{

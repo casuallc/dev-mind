@@ -28,6 +28,8 @@ type session struct {
 	output        *sessionOutput
 	collectDone   chan struct{}
 	collectLink   *control.Link
+
+	terminalClosed bool
 }
 
 func (r *runner) runSession(service, ctx context.Context, s *session, id string, f *protocol.Launch, proxy *protocol.NodeProxy) {
@@ -62,6 +64,15 @@ func (r *runner) runClaude(service, ctx context.Context, s *session, id string, 
 		return fail(err.Error())
 	}
 	defer func() {
+		if f.Kind == "chat" {
+			r.mu.Lock()
+			s.terminalClosed = true
+			closed := r.retireTerminal(id)
+			r.mu.Unlock()
+			if closed != nil {
+				<-closed
+			}
+		}
 		if err := cleanup(); err != nil {
 			r.emit(event(id, "system", "Could not clean the session workspace", "stderr", nil))
 		}

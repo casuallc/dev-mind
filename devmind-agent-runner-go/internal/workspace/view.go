@@ -68,6 +68,9 @@ func (v *View) open() (*os.Root, error) {
 	return root, nil
 }
 
+// OpenDirectory opens this view only while it still identifies the original workspace.
+func (v *View) OpenDirectory() (*os.Root, error) { return v.open() }
+
 func (v *View) Query(ctx context.Context, action, repo, name string) (any, error) {
 	root, err := v.open()
 	if err != nil {
