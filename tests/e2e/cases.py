@@ -2472,6 +2472,766 @@ exit 1
         self.api.request("GET", f"/repos/{repo_id}/commits/--help/file-diff?path=a.txt",
                          expected=400)
 
+    # ---------------- CAP-119 知识收集与分析 ----------------
+
+    def _kn_submit(self, key, title, content, *, client=None, record=None, source_revision=None,
+                   fmt="MD", domains=("TECH",), types=("GUIDE",), sensitivity="NORMAL",
+                   access_mode="PRIVATE", project_id=None, maintainer=None, expected=200):
+        body = {"protocolVersion": "1", "submissionKey": key, "title": title, "format": fmt,
+                "content": content, "businessDomains": list(domains),
+                "contentTypes": list(types), "sensitivity": sensitivity,
+                "accessMode": access_mode}
+        if record is not None:
+            body["sourceRecordId"] = record
+        if source_revision is not None:
+            body["sourceRevision"] = source_revision
+        if project_id is not None:
+            body["projectId"] = project_id
+        if maintainer is not None:
+            body["maintainer"] = maintainer
+        return (client or self.api).request("POST", "/knowledge-ingest/submissions", body,
+                                            expected=expected)
+
+    def _kn_upload(self, key, title, filename, content, *, client=None, fields=None, expected=200):
+        payload = {"protocolVersion": "1", "submissionKey": key, "title": title}
+        payload.update(fields or {})
+        return (client or self.api).upload("/knowledge-ingest/submissions/upload", filename,
+                                           content, fields=payload, expected=expected)
+
+    @staticmethod
+    def _kn_evidence(revision_id, locator="L1", quote=None):
+        return {"materialRevisionId": revision_id, "locatorType": "SECTION",
+                "locator": locator, "quote": quote}
+
+    def _kn_item(self, title, conclusion, *, client=None, evidence=None, applicability=None,
+                 summary=None, domains=("TECH",), primary_domain="TECH", types=("GUIDE",),
+                 primary_type="GUIDE", expected=200):
+        body = {"title": title, "conclusion": conclusion,
+                "businessDomains": list(domains), "primaryBusinessDomain": primary_domain,
+                "contentTypes": list(types), "primaryContentType": primary_type}
+        if summary is not None:
+            body["applicabilitySummary"] = summary
+        if evidence is not None:
+            body["evidence"] = evidence
+        if applicability is not None:
+            body["applicability"] = applicability
+        return (client or self.api).request("POST", "/knowledge-ingest/items", body,
+                                            expected=expected)
+
+    def _kn_publish(self, revision_id, *, client=None, comment=None):
+        client = client or self.api
+        client.request("POST", f"/knowledge-ingest/item-revisions/{revision_id}/submit")
+        body = {"action": "PUBLISH"}
+        if comment is not None:
+            body["comment"] = comment
+        return client.request("POST",
+                              f"/knowledge-ingest/item-revisions/{revision_id}/review", body)
+
+    def _kn_search(self, keyword, *, client=None, size=None):
+        path = "/knowledge-ingest/search?keyword=" + urllib.parse.quote(keyword, safe="")
+        if size is not None:
+            path += "&size=" + str(size)
+        return (client or self.api).request("GET", path)
+
+    def _kn_user(self, role="VIEWER"):
+        from support import Api
+        username = "e2e-kn-" + uuid.uuid4().hex[:10]
+        password = "e2e-" + uuid.uuid4().hex
+        self.api.request("POST", "/auth/users",
+                         {"username": username, "password": password, "role": role})
+        self.addCleanup(self._ensure_user_absent, username)
+        client = Api(self.api.base)
+        client.login(username, password)
+        return client, username
+
+    def _kn_custom_user(self, actions):
+        from support import Api
+        code = "E2E_KN_" + uuid.uuid4().hex[:8].upper()
+        # baseRole 必须 DEVELOPER：VIEWER 只读底线会拦下所有写操作（CAP-108），与 ACTION 授权无关
+        self.api.request("POST", "/auth/roles",
+                         {"code": code.lower(), "name": "E2E 知识角色", "baseRole": "DEVELOPER"})
+        self.addCleanup(self._ensure_role_absent, code)
+        username = "e2e-kn-" + uuid.uuid4().hex[:10]
+        password = "e2e-" + uuid.uuid4().hex
+        self.api.request("POST", "/auth/users",
+                         {"username": username, "password": password, "role": code})
+        self.addCleanup(self._ensure_user_absent, username)
+        self.api.request("PUT", "/auth/menus/grants", {"role": code, "menuKeys": list(actions)})
+        client = Api(self.api.base)
+        client.login(username, password)
+        return client, username
+
+    def test_knowledge_ingest_revisions(self):
+        token = "E2E-KN-ING-" + uuid.uuid4().hex[:8].upper()
+        classifications = self.api.request("GET", "/knowledge-ingest/classifications")
+        self.assertIn("TECH", {c["code"] for c in classifications["businessDomains"]})
+        self.assertIn("GUIDE", {c["code"] for c in classifications["contentTypes"]})
+
+        record = "rec-" + uuid.uuid4().hex[:10]
+        content1 = f"# 知识说明\n\n{token} 第一版内容。\n"
+        key1 = token + "-k1"
+        first = self._kn_submit(key1, token + " 资料", content1, record=record)
+        self.assertEqual("REGISTERED", first["status"])
+        self.assertFalse(first["replay"])
+        self.assertEqual(1, first["revisionNo"])
+        self.assertEqual("PARSED", first["parseStatus"])
+        self.assertEqual(record, first["sourceRecordId"])
+        material_id = first["materialId"]
+        revision1 = first["revisionId"]
+
+        replay = self._kn_submit(key1, token + " 资料", content1, record=record)
+        self.assertTrue(replay["replay"])
+        self.assertEqual(material_id, replay["materialId"])
+        self.assertEqual(revision1, replay["revisionId"])
+
+        # 相同幂等键不同请求内容 → 409，不覆盖已有接收结果
+        self._kn_submit(key1, token + " 资料", content1 + "改写", record=record, expected=409)
+
+        submission = self.api.request("GET", "/knowledge-ingest/submissions/" + first["submissionId"])
+        self.assertEqual("REGISTERED", submission["status"])
+        self.assertEqual(material_id, submission["materialId"])
+        self.assertEqual(revision1, submission["revisionId"])
+        self.assertIsNone(submission["error"])
+
+        revision_view = self.api.request("GET",
+                                         "/knowledge-ingest/material-revisions/" + revision1)
+        self.assertEqual(hashlib.sha256(content1.encode("utf-8")).hexdigest(),
+                         revision_view["contentDigest"])
+        self.assertEqual("MD", revision_view["format"])
+        self.assertIsNone(revision_view["attachmentId"])
+        self.assertEqual("PARSED", revision_view["parseStatus"])
+        self.api.request("GET", f"/knowledge-ingest/material-revisions/{revision1}/original",
+                         expected=404)
+
+        # 稳定记录源修订号：新号追加修订；同号同内容复用；同号异内容记异常且不覆盖
+        content_r1 = f"# 知识说明\n\n{token} r1 内容。\n"
+        r1 = self._kn_submit(token + "-r1", token + " 资料", content_r1, record=record,
+                             source_revision="r1")
+        self.assertEqual(2, r1["revisionNo"])
+        self.assertEqual(material_id, r1["materialId"])
+        content_r2 = f"# 知识说明\n\n{token} r2 内容。\n"
+        r2 = self._kn_submit(token + "-r2", token + " 资料", content_r2, record=record,
+                             source_revision="r2")
+        self.assertEqual(3, r2["revisionNo"])
+        reuse = self._kn_submit(token + "-r1-reuse", token + " 资料", content_r1, record=record,
+                                source_revision="r1")
+        self.assertFalse(reuse["replay"])
+        self.assertEqual(2, reuse["revisionNo"])
+        self.assertEqual(r1["revisionId"], reuse["revisionId"])
+
+        anomaly_key = token + "-r1-conflict"
+        self._kn_submit(anomaly_key, token + " 资料", content_r1 + "冲突", record=record,
+                        source_revision="r1", expected=409)
+        # 异常键永久 409（重复提交不再新增异常）
+        self._kn_submit(anomaly_key, token + " 资料", content_r1 + "冲突", record=record,
+                        source_revision="r1", expected=409)
+
+        anomalies = self.api.request("GET", "/knowledge-ingest/anomalies?status=OPEN")
+        matched = [a for a in anomalies if a["sourceRecordId"] == record]
+        self.assertEqual(1, len(matched))
+        anomaly = matched[0]
+        self.assertEqual("OPEN", anomaly["status"])
+        self.assertEqual("r1", anomaly["sourceRevision"])
+        self.assertEqual(r1["revisionId"], anomaly["existingRevisionId"])
+        resolved = self.api.request("POST",
+                                    f"/knowledge-ingest/anomalies/{anomaly['id']}/resolve")
+        self.assertEqual("RESOLVED", resolved["status"])
+        self.assertEqual("admin", resolved["resolvedBy"])
+        remaining = self.api.request("GET", "/knowledge-ingest/anomalies?status=OPEN")
+        self.assertNotIn(anomaly["id"], {a["id"] for a in remaining})
+
+        detail = self.api.request("GET", "/knowledge-ingest/materials/" + material_id)
+        self.assertEqual(3, detail["material"]["latestRevisionNo"])
+        self.assertEqual("NORMAL", detail["material"]["sensitivity"])
+        self.assertEqual([3, 2, 1], [r["revisionNo"] for r in detail["revisions"]])
+        self.assertEqual(r1["revisionId"], detail["revisions"][1]["id"])
+        self.assertEqual(hashlib.sha256(content_r1.encode("utf-8")).hexdigest(),
+                         detail["revisions"][1]["contentDigest"])
+
+        # 无源修订号：内容与最新修订不同则追号，A→B→A 内容回到首位也追加新号
+        record2 = "rec-" + uuid.uuid4().hex[:10]
+        content_a = f"# 说明\n\n{token} A 版。\n"
+        content_b = f"# 说明\n\n{token} B 版。\n"
+        a1 = self._kn_submit(token + "-a1", token + " A", content_a, record=record2)
+        b2 = self._kn_submit(token + "-b1", token + " A", content_b, record=record2)
+        a3 = self._kn_submit(token + "-a2", token + " A", content_a, record=record2)
+        self.assertEqual([1, 2, 3], [a1["revisionNo"], b2["revisionNo"], a3["revisionNo"]])
+        self.assertNotEqual(a1["revisionId"], a3["revisionId"])
+        same_key = self._kn_submit(token + "-b1", token + " A", content_b, record=record2)
+        self.assertTrue(same_key["replay"])
+        self.assertEqual(b2["revisionId"], same_key["revisionId"])
+        detail2 = self.api.request("GET", "/knowledge-ingest/materials/" + a1["materialId"])
+        digests = {r["id"]: r["contentDigest"] for r in detail2["revisions"]}
+        self.assertEqual(digests[a1["revisionId"]], digests[a3["revisionId"]])
+
+        # 文件提交：托管原件可原样下载，解析产物成功
+        file_text = f"# 文件资料\n\n{token} 文件正文。\n"
+        file_bytes = file_text.encode("utf-8")
+        upload_fields = {"businessDomains": "TECH", "contentTypes": "GUIDE"}
+        uploaded = self._kn_upload(token + "-file", token + " 文件资料", token + ".md",
+                                   file_bytes, fields=upload_fields)
+        self.assertEqual("REGISTERED", uploaded["status"])
+        self.assertEqual(1, uploaded["revisionNo"])
+        self.assertEqual("PARSED", uploaded["parseStatus"])
+        upload_replay = self._kn_upload(token + "-file", token + " 文件资料", token + ".md",
+                                        file_bytes, fields=upload_fields)
+        self.assertTrue(upload_replay["replay"])
+        self.assertEqual(uploaded["revisionId"], upload_replay["revisionId"])
+        file_revision = self.api.request(
+            "GET", "/knowledge-ingest/material-revisions/" + uploaded["revisionId"])
+        self.assertIsNotNone(file_revision["attachmentId"])
+        original = self.api.request(
+            "GET", f"/knowledge-ingest/material-revisions/{uploaded['revisionId']}/original",
+            response_bytes=True)
+        self.assertEqual(file_bytes, original)
+        artifacts = self.api.request(
+            "GET", f"/knowledge-ingest/material-revisions/{uploaded['revisionId']}/artifacts")
+        self.assertEqual(1, len(artifacts))
+        self.assertEqual("PARSED_TEXT", artifacts[0]["artifactType"])
+        self.assertEqual("SUCCEEDED", artifacts[0]["status"])
+        self.assertEqual(1, artifacts[0]["attemptCount"])
+
+        # 接收参数校验
+        base = {"protocolVersion": "1", "title": token + " 校验", "format": "MD",
+                "content": "# 校验\n"}
+        self.api.request("POST", "/knowledge-ingest/submissions", base, expected=400)
+        self.api.request("POST", "/knowledge-ingest/submissions",
+                         {**base, "submissionKey": token + "-v1", "sourceType": "JIRA"},
+                         expected=400)
+        self.api.request("POST", "/knowledge-ingest/submissions",
+                         {**base, "submissionKey": token + "-v2", "format": "PDF"}, expected=400)
+        self.api.request("POST", "/knowledge-ingest/submissions",
+                         {**base, "submissionKey": token + "-v3", "accessMode": "PUBLIC"},
+                         expected=400)
+        self.api.request("POST", "/knowledge-ingest/submissions",
+                         {**base, "submissionKey": token + "-v4", "accessMode": "PROJECT"},
+                         expected=400)
+        self.api.request("POST", "/knowledge-ingest/submissions",
+                         {**base, "submissionKey": token + "-v5", "sensitivity": "SECRET"},
+                         expected=400)
+        self.api.request("POST", "/knowledge-ingest/submissions",
+                         {**base, "submissionKey": token + "-v6",
+                          "businessDomains": ["NOPE"]}, expected=400)
+        self.api.request("POST", "/knowledge-ingest/submissions",
+                         {**base, "submissionKey": token + "-v7",
+                          "contentTypes": ["NOPE"]}, expected=400)
+        self.api.request("POST", "/knowledge-ingest/submissions",
+                         {**base, "submissionKey": token + "-v8", "content": ""}, expected=400)
+        self._kn_upload(token + "-v9", token + " 伪 PDF", token + ".pdf", b"not a pdf",
+                        expected=400)
+        self._kn_upload(token + "-v10", token + " 旧格式", token + ".doc", b"legacy",
+                        expected=400)
+
+    def test_knowledge_analysis_chain(self):
+        token = "E2E-KN-ANALYSIS-" + uuid.uuid4().hex[:8].upper()
+        content = f"# 安装步骤\n\n执行 {token} 命令完成安装。\n第二行用于分页。\n"
+        receipt = self._kn_submit(token + "-src", token + " 来源资料", content,
+                                  record="rec-" + uuid.uuid4().hex[:10])
+        self.assertEqual("REGISTERED", receipt["status"])
+        self.assertEqual("PARSED", receipt["parseStatus"])
+        revision_id = receipt["revisionId"]
+
+        outline = self.api.request(
+            "GET", f"/knowledge-ingest/material-revisions/{revision_id}/outline")
+        self.assertEqual("SUCCEEDED", outline["status"])
+        self.assertEqual(1, len(outline["sections"]))
+        self.assertEqual("L1", outline["sections"][0]["ref"])
+        self.assertEqual("HEADING", outline["sections"][0]["kind"])
+        self.assertEqual(0, outline["sections"][0]["start"])
+        self.assertEqual(len(content), outline["sections"][0]["end"])
+
+        section = self.api.request(
+            "GET", f"/knowledge-ingest/material-revisions/{revision_id}/sections/L1")
+        self.assertEqual(content, section["body"])
+        self.assertEqual(len(content), section["totalChars"])
+        self.assertEqual(len(content), section["returnedChars"])
+        self.assertFalse(section["truncated"])
+        self.assertIsNone(section["nextOffset"])
+
+        page = self.api.request(
+            "GET", f"/knowledge-ingest/material-revisions/{revision_id}/sections/L1?limit=5")
+        self.assertEqual(content[:5], page["body"])
+        self.assertEqual(5, page["returnedChars"])
+        self.assertTrue(page["truncated"])
+        self.assertEqual(5, page["nextOffset"])
+        rest = self.api.request(
+            "GET",
+            f"/knowledge-ingest/material-revisions/{revision_id}/sections/L1?offset=5&limit=100000")
+        self.assertEqual(content[5:], rest["body"])
+        self.assertFalse(rest["truncated"])
+        self.assertIsNone(rest["nextOffset"])
+        self.api.request(
+            "GET",
+            f"/knowledge-ingest/material-revisions/{revision_id}/sections/L1"
+            f"?offset={len(content) + 1}", expected=400)
+        self.api.request(
+            "GET", f"/knowledge-ingest/material-revisions/{revision_id}/sections/L1?limit=0",
+            expected=400)
+        self.api.request(
+            "GET", f"/knowledge-ingest/material-revisions/{revision_id}/sections/L99",
+            expected=404)
+
+        evidence = [self._kn_evidence(revision_id, quote=f"执行 {token} 命令完成安装。")]
+        applicability = [{"dimension": "VERSION", "operator": "EQ", "value": "9.1",
+                          "confirmed": True}]
+        created = self._kn_item(token + " 知识标题", token + " 结论：按步骤安装。",
+                                evidence=evidence, summary="适用于 9.x",
+                                applicability=applicability)
+        item = created["item"]
+        irev = created["revisions"][0]
+        self.assertEqual("DRAFT", item["status"])
+        self.assertEqual("NORMAL", item["sensitivity"])
+        self.assertFalse(item["needsVerification"])
+        self.assertIsNone(item["primaryBusinessDomain"])
+        self.assertEqual(1, irev["revisionNo"])
+        self.assertEqual("DRAFT", irev["status"])
+        self.assertTrue(irev["evidenceVisible"])
+        self.assertEqual(1, len(irev["evidence"]))
+        self.assertEqual(revision_id, irev["evidence"][0]["materialRevisionId"])
+        self.assertEqual("SECTION", irev["evidence"][0]["locatorType"])
+        self.assertEqual("L1", irev["evidence"][0]["locator"])
+        self.assertEqual("TECH", irev["primaryBusinessDomain"])
+        self.assertEqual("GUIDE", irev["primaryContentType"])
+        self.assertEqual([("TECH", "CONFIRMED", True)],
+                         [(c["code"], c["valueSource"], c["primary"])
+                          for c in irev["businessDomains"]])
+        self.assertEqual(1, len(irev["applicability"]))
+        self.assertEqual("9.1", irev["applicability"][0]["value"])
+        self.assertTrue(irev["applicability"][0]["confirmed"])
+        item_id = item["id"]
+        irev_id = irev["id"]
+
+        updated_body = {"title": irev["title"],
+                        "conclusion": f"{token} 结论：按步骤安装（已核对）。",
+                        "businessDomains": ["TECH"], "primaryBusinessDomain": "TECH",
+                        "contentTypes": ["GUIDE"], "primaryContentType": "GUIDE",
+                        "applicabilitySummary": "适用于 9.x", "evidence": evidence,
+                        "applicability": applicability}
+        saved = self.api.request("PUT", f"/knowledge-ingest/item-revisions/{irev_id}/draft",
+                                 updated_body)
+        self.assertEqual(f"{token} 结论：按步骤安装（已核对）。", saved["conclusion"])
+
+        # 审核发布闸门
+        self.api.request("POST", f"/knowledge-ingest/item-revisions/{irev_id}/review",
+                         {"action": "PUBLISH"}, expected=409)
+        submitted = self.api.request("POST",
+                                     f"/knowledge-ingest/item-revisions/{irev_id}/submit")
+        self.assertEqual("PENDING_REVIEW", submitted["status"])
+        self.assertIsNotNone(submitted["submittedAt"])
+        self.api.request("POST", f"/knowledge-ingest/item-revisions/{irev_id}/submit",
+                         expected=409)
+        self.api.request("PUT", f"/knowledge-ingest/item-revisions/{irev_id}/draft",
+                         updated_body, expected=409)
+        self.api.request("POST", f"/knowledge-ingest/item-revisions/{irev_id}/review",
+                         {"action": "NOPE"}, expected=400)
+        published = self.api.request("POST", f"/knowledge-ingest/item-revisions/{irev_id}/review",
+                                     {"action": "PUBLISH", "comment": "初审通过"})
+        self.assertEqual("PUBLISHED", published["status"])
+        self.assertIsNotNone(published["publishedAt"])
+        self.assertEqual("admin", published["reviewedBy"])
+        self.assertEqual("初审通过", published["reviewComment"])
+        self.assertEqual(1, len(published["evidence"]))
+        self.api.request("POST", f"/knowledge-ingest/item-revisions/{irev_id}/review",
+                         {"action": "PUBLISH"}, expected=409)
+        detail = self.api.request("GET", "/knowledge-ingest/items/" + item_id)
+        self.assertEqual("PUBLISHED", detail["item"]["status"])
+        self.assertEqual("TECH", detail["item"]["primaryBusinessDomain"])
+        self.assertEqual("GUIDE", detail["item"]["primaryContentType"])
+        self.assertEqual(irev_id, detail["item"]["currentPublishedRevisionId"])
+        self.assertFalse(detail["item"]["evidenceStale"])
+
+        hits = self._kn_search(token)
+        kinds = {h["kind"] for h in hits["hits"]}
+        self.assertIn("MATERIAL", kinds)
+        self.assertIn("ITEM", kinds)
+        item_hits = [h for h in hits["hits"] if h["kind"] == "ITEM"]
+        self.assertEqual(1, len(item_hits))
+        self.assertEqual(item_id, item_hits[0]["itemId"])
+        self.assertEqual(irev_id, item_hits[0]["itemRevisionId"])
+        self.assertIsNone(item_hits[0]["materialTitle"])
+        self.assertIn(token, item_hits[0]["snippet"])
+        self.assertIn("ITEM", {h["kind"] for h in self._kn_search(token.lower())["hits"]})
+
+        # 已发布修订 → 新草稿：证据/适用性/主分类复制，可改结论、退回、再提交发布
+        draft2 = self.api.request("POST",
+                                  f"/knowledge-ingest/item-revisions/{irev_id}/drafts")
+        self.assertEqual("DRAFT", draft2["status"])
+        self.assertEqual(2, draft2["revisionNo"])
+        self.assertTrue(draft2["evidenceVisible"])
+        self.assertEqual(1, len(draft2["evidence"]))
+        self.assertEqual("9.1", draft2["applicability"][0]["value"])
+        self.assertTrue(draft2["applicability"][0]["confirmed"])
+        self.assertEqual("TECH", draft2["primaryBusinessDomain"])
+        self.assertEqual("GUIDE", draft2["primaryContentType"])
+        irev2 = draft2["id"]
+        detail = self.api.request("GET", "/knowledge-ingest/items/" + item_id)
+        self.assertEqual("DRAFT", detail["item"]["status"])
+        self.assertEqual(2, detail["item"]["latestRevisionNo"])
+
+        body2 = dict(updated_body)
+        body2["conclusion"] = f"{token} 第二版结论。"
+        saved2 = self.api.request("PUT", f"/knowledge-ingest/item-revisions/{irev2}/draft",
+                                  body2)
+        self.assertEqual(f"{token} 第二版结论。", saved2["conclusion"])
+        self.api.request("POST", f"/knowledge-ingest/item-revisions/{irev2}/submit")
+        returned = self.api.request("POST",
+                                    f"/knowledge-ingest/item-revisions/{irev2}/review",
+                                    {"action": "RETURN", "comment": "请补充适用版本"})
+        self.assertEqual("DRAFT", returned["status"])
+        self.assertEqual("请补充适用版本", returned["reviewComment"])
+        self.assertIsNone(returned["submittedAt"])
+        self.api.request("POST", f"/knowledge-ingest/item-revisions/{irev2}/submit")
+        published2 = self.api.request(
+            "POST", f"/knowledge-ingest/item-revisions/{irev2}/review", {"action": "PUBLISH"})
+        self.assertEqual("PUBLISHED", published2["status"])
+        detail = self.api.request("GET", "/knowledge-ingest/items/" + item_id)
+        self.assertEqual(irev2, detail["item"]["currentPublishedRevisionId"])
+        self.assertEqual("PUBLISHED", detail["item"]["status"])
+
+        # 关系：提出 → 校验 → 确认 → 重复审核 409
+        relation = self.api.request(
+            "POST", f"/knowledge-ingest/item-revisions/{irev2}/relations",
+            {"targetItemRevisionId": irev_id, "type": "SUPPLEMENT", "comment": "第二版补充第一版"})
+        self.assertEqual("PROPOSED", relation["status"])
+        self.assertEqual(irev2, relation["sourceItemRevisionId"])
+        self.assertEqual(irev_id, relation["targetItemRevisionId"])
+        self.assertEqual("SUPPLEMENT", relation["relationType"])
+        self.api.request("POST", f"/knowledge-ingest/item-revisions/{irev2}/relations",
+                         {"targetItemRevisionId": irev2, "type": "SUPPLEMENT"}, expected=400)
+        self.api.request("POST", f"/knowledge-ingest/item-revisions/{irev2}/relations",
+                         {"targetItemRevisionId": irev_id, "type": "NOPE"}, expected=400)
+        self.api.request("POST", f"/knowledge-ingest/item-revisions/{irev2}/relations",
+                         {"type": "SUPPLEMENT"}, expected=400)
+        listed = self.api.request("GET", f"/knowledge-ingest/items/{item_id}/relations")
+        self.assertEqual([relation["id"]], [r["id"] for r in listed])
+        confirmed = self.api.request("POST",
+                                     f"/knowledge-ingest/relations/{relation['id']}/review",
+                                     {"action": "CONFIRM", "comment": "关系成立"})
+        self.assertEqual("CONFIRMED", confirmed["status"])
+        self.assertEqual("admin", confirmed["confirmedBy"])
+        self.api.request("POST", f"/knowledge-ingest/relations/{relation['id']}/review",
+                         {"action": "CONFIRM"}, expected=409)
+
+        # 结论授权只作用于已发布修订；重复授权幂等；跨修订撤权 404
+        draft3 = self.api.request("POST", f"/knowledge-ingest/item-revisions/{irev2}/drafts")
+        irev3 = draft3["id"]
+        self.assertEqual(3, draft3["revisionNo"])
+        self.api.request("POST", f"/knowledge-ingest/item-revisions/{irev3}/grants",
+                         {"subjectType": "USER", "subjectId": "e2e-nobody"}, expected=409)
+        self.api.request("POST", f"/knowledge-ingest/item-revisions/{irev2}/grants",
+                         {"subjectType": "DEPT", "subjectId": "e2e-dept"}, expected=400)
+        grant = self.api.request("POST", f"/knowledge-ingest/item-revisions/{irev2}/grants",
+                                 {"subjectType": "USER", "subjectId": "e2e-nobody"})
+        self.assertEqual("ACTIVE", grant["status"])
+        duplicate = self.api.request("POST", f"/knowledge-ingest/item-revisions/{irev2}/grants",
+                                     {"subjectType": "USER", "subjectId": "e2e-nobody"})
+        self.assertEqual(grant["id"], duplicate["id"])
+        grants = self.api.request("GET", f"/knowledge-ingest/item-revisions/{irev2}/grants")
+        self.assertEqual(1, len(grants))
+        self.api.request(
+            "DELETE", f"/knowledge-ingest/item-revisions/{irev_id}/grants/{grant['id']}",
+            expected=404)
+        revoked = self.api.request(
+            "DELETE", f"/knowledge-ingest/item-revisions/{irev2}/grants/{grant['id']}")
+        self.assertEqual("REVOKED", revoked["status"])
+        self.assertEqual("admin", revoked["revokedBy"])
+        again = self.api.request(
+            "DELETE", f"/knowledge-ingest/item-revisions/{irev2}/grants/{grant['id']}")
+        self.assertEqual("REVOKED", again["status"])
+
+    def test_knowledge_evidence_access(self):
+        token = "E2E-KN-ACCESS-" + uuid.uuid4().hex[:8].upper()
+        text = (f"# 配置章节 {token}\n\n执行 {token} 命令完成配置，然后重启服务。\n"
+                f"第二段内容用于章节分页与摘要验证。\n")
+        file_bytes = text.encode("utf-8")
+        receipt = self._kn_upload(token + "-file", token + " 配置手册", token + ".md",
+                                  file_bytes,
+                                  fields={"businessDomains": "TECH",
+                                          "contentTypes": "STANDARD"})
+        self.assertEqual("REGISTERED", receipt["status"])
+        self.assertEqual("PARSED", receipt["parseStatus"])
+        material_id = receipt["materialId"]
+        revision_id = receipt["revisionId"]
+
+        evidence = [self._kn_evidence(revision_id, quote=f"执行 {token} 命令完成配置。")]
+        created = self._kn_item(token + " 已发布结论", f"{token} 结论：按文档配置。",
+                                evidence=evidence, types=("STANDARD",),
+                                primary_type="STANDARD")
+        item_id = created["item"]["id"]
+        irev = created["revisions"][0]["id"]
+        published = self._kn_publish(irev)
+        self.assertEqual("PUBLISHED", published["status"])
+
+        draft = self._kn_item(token + " 内部草稿", f"{token} 草稿结论仅作者可见。",
+                              types=("STANDARD",), primary_type="STANDARD")
+        draft_item_id = draft["item"]["id"]
+        self.assertTrue(draft["item"]["needsVerification"])
+        self.assertEqual("DRAFT", draft["item"]["status"])
+
+        viewer, username = self._kn_user("VIEWER")
+        # 未授权：条目、资料、正文、原件、检索全部不可见
+        viewer.request("GET", "/knowledge-ingest/items/" + item_id, expected=404)
+        viewer.request("GET", "/knowledge-ingest/item-revisions/" + irev, expected=404)
+        viewer.request("GET", "/knowledge-ingest/items/" + draft_item_id, expected=404)
+        viewer.request("GET", "/knowledge-ingest/materials/" + material_id, expected=404)
+        viewer.request("GET", "/knowledge-ingest/material-revisions/" + revision_id,
+                       expected=404)
+        viewer.request("GET",
+                       f"/knowledge-ingest/material-revisions/{revision_id}/outline", expected=404)
+        viewer.request("GET",
+                       f"/knowledge-ingest/material-revisions/{revision_id}/original", expected=404)
+        self.assertNotIn(material_id,
+                         {m["id"] for m in viewer.request("GET", "/knowledge-ingest/materials")})
+        self.assertNotIn(item_id,
+                         {i["id"] for i in viewer.request("GET", "/knowledge-ingest/items")})
+        self.assertEqual(0, self._kn_search(token, client=viewer)["total"])
+
+        # 结论授权：只看到结论，证据与原文位置仍然隐藏
+        grant = self.api.request("POST", f"/knowledge-ingest/item-revisions/{irev}/grants",
+                                 {"subjectType": "USER", "subjectId": username})
+        self.assertEqual("ACTIVE", grant["status"])
+        visible = viewer.request("GET", "/knowledge-ingest/items/" + item_id)
+        self.assertEqual("PUBLISHED", visible["item"]["status"])
+        self.assertEqual(irev, visible["revisions"][0]["id"])
+        self.assertFalse(visible["revisions"][0]["evidenceVisible"])
+        self.assertEqual([], visible["revisions"][0]["evidence"])
+        viewer.request("GET", "/knowledge-ingest/materials/" + material_id, expected=404)
+        granted_hits = self._kn_search(token, client=viewer)
+        self.assertEqual(1, granted_hits["total"])
+        self.assertEqual(["ITEM"], [h["kind"] for h in granted_hits["hits"]])
+
+        # 资料 READ 授权：证据与正文转为可见，可读原件
+        material_grant = self.api.request(
+            "POST", f"/knowledge-ingest/materials/{material_id}/grants",
+            {"subjectType": "USER", "subjectId": username, "permission": "READ"})
+        self.assertEqual("READ", material_grant["permission"])
+        material_view = viewer.request("GET", "/knowledge-ingest/materials/" + material_id)
+        self.assertEqual(material_id, material_view["material"]["id"])
+        self.assertEqual(revision_id, material_view["revisions"][0]["id"])
+        self.assertIn(material_id,
+                      {m["id"] for m in viewer.request("GET", "/knowledge-ingest/materials")})
+
+        item_view = viewer.request("GET", "/knowledge-ingest/items/" + item_id)
+        self.assertTrue(item_view["revisions"][0]["evidenceVisible"])
+        self.assertEqual(1, len(item_view["revisions"][0]["evidence"]))
+        self.assertEqual(revision_id,
+                         item_view["revisions"][0]["evidence"][0]["materialRevisionId"])
+
+        outline = viewer.request(
+            "GET", f"/knowledge-ingest/material-revisions/{revision_id}/outline")
+        self.assertEqual(1, len(outline["sections"]))
+        self.assertEqual("L1", outline["sections"][0]["ref"])
+        section = viewer.request(
+            "GET", f"/knowledge-ingest/material-revisions/{revision_id}/sections/L1")
+        self.assertEqual(text, section["body"])
+        self.assertEqual(len(text), section["totalChars"])
+        page = viewer.request(
+            "GET", f"/knowledge-ingest/material-revisions/{revision_id}/sections/L1?limit=8")
+        self.assertEqual(text[:8], page["body"])
+        self.assertTrue(page["truncated"])
+        self.assertEqual(8, page["nextOffset"])
+        rest = viewer.request(
+            "GET", f"/knowledge-ingest/material-revisions/{revision_id}/sections/L1?offset=8")
+        self.assertEqual(text[8:], rest["body"])
+        self.assertFalse(rest["truncated"])
+        viewer.request(
+            "GET",
+            f"/knowledge-ingest/material-revisions/{revision_id}/sections/L1"
+            f"?offset={len(text) + 1}", expected=400)
+        viewer.request(
+            "GET", f"/knowledge-ingest/material-revisions/{revision_id}/sections/L1?limit=0",
+            expected=400)
+        viewer.request(
+            "GET", f"/knowledge-ingest/material-revisions/{revision_id}/sections/NOPE",
+            expected=404)
+        self.assertEqual(file_bytes, viewer.request(
+            "GET", f"/knowledge-ingest/material-revisions/{revision_id}/original",
+            response_bytes=True))
+
+        both_hits = self._kn_search(token, client=viewer)
+        self.assertEqual(2, both_hits["total"])
+        self.assertEqual({"MATERIAL", "ITEM"}, {h["kind"] for h in both_hits["hits"]})
+        self.assertEqual(revision_id,
+                         [h for h in both_hits["hits"] if h["kind"] == "MATERIAL"][0]["revisionId"])
+
+        # READ 授权不等于管理权：授权列表 404、写授权被过滤器 403
+        viewer.request("GET", f"/knowledge-ingest/materials/{material_id}/grants", expected=404)
+        viewer.request("POST", f"/knowledge-ingest/materials/{material_id}/grants",
+                       {"subjectType": "USER", "subjectId": username, "permission": "READ"},
+                       expected=403)
+
+        # 撤掉资料授权：证据重新隐藏，仅剩结论命中
+        self.api.request(
+            "DELETE", f"/knowledge-ingest/materials/{material_id}/grants/{material_grant['id']}")
+        hidden = viewer.request("GET", "/knowledge-ingest/items/" + item_id)
+        self.assertFalse(hidden["revisions"][0]["evidenceVisible"])
+        self.assertEqual([], hidden["revisions"][0]["evidence"])
+        viewer.request("GET", "/knowledge-ingest/materials/" + material_id, expected=404)
+        only_item = self._kn_search(token, client=viewer)
+        self.assertEqual(1, only_item["total"])
+        self.assertEqual(["ITEM"], [h["kind"] for h in only_item["hits"]])
+
+        # 撤掉结论授权：条目不再可读
+        revoked = self.api.request(
+            "DELETE", f"/knowledge-ingest/item-revisions/{irev}/grants/{grant['id']}")
+        self.assertEqual("REVOKED", revoked["status"])
+        viewer.request("GET", "/knowledge-ingest/items/" + item_id, expected=404)
+        viewer.request("GET", "/knowledge-ingest/item-revisions/" + irev, expected=404)
+        self.assertEqual(0, self._kn_search(token, client=viewer)["total"])
+
+        # ROLE 主体按基础角色匹配（知识 ACL 使用 users.role，而非自定义角色码）
+        role_item_grant = self.api.request(
+            "POST", f"/knowledge-ingest/item-revisions/{irev}/grants",
+            {"subjectType": "ROLE", "subjectId": "VIEWER"})
+        role_material_grant = self.api.request(
+            "POST", f"/knowledge-ingest/materials/{material_id}/grants",
+            {"subjectType": "ROLE", "subjectId": "VIEWER", "permission": "READ"})
+        self.assertEqual("VIEWER", role_item_grant["subjectId"])
+        self.assertEqual("VIEWER", role_material_grant["subjectId"])
+        role_view = viewer.request("GET", "/knowledge-ingest/items/" + item_id)
+        self.assertTrue(role_view["revisions"][0]["evidenceVisible"])
+        self.assertEqual(2, self._kn_search(token, client=viewer)["total"])
+
+    def test_knowledge_access_guard(self):
+        token = "E2E-KN-GUARD-" + uuid.uuid4().hex[:8].upper()
+        content = f"# 守卫资料\n\n{token} 私有内容，仅供授权账号。\n"
+        receipt = self._kn_submit(token + "-private", token + " 私有资料", content)
+        self.assertEqual("REGISTERED", receipt["status"])
+        material_id = receipt["materialId"]
+        revision_id = receipt["revisionId"]
+        submission_id = receipt["submissionId"]
+
+        viewer, username = self._kn_user("VIEWER")
+        # 普通 VIEWER：读不到私有资料，写接口被过滤器拦，接收异常仅管理员
+        viewer.request("GET", "/knowledge-ingest/materials/" + material_id, expected=404)
+        viewer.request("GET", "/knowledge-ingest/material-revisions/" + revision_id,
+                       expected=404)
+        viewer.request("GET",
+                       f"/knowledge-ingest/material-revisions/{revision_id}/artifacts",
+                       expected=404)
+        viewer.request("GET",
+                       f"/knowledge-ingest/material-revisions/{revision_id}/outline", expected=404)
+        viewer.request("GET", f"/knowledge-ingest/materials/{material_id}/grants", expected=404)
+        viewer.request("GET", "/knowledge-ingest/submissions/" + submission_id, expected=404)
+        self.assertNotIn(submission_id, {s["id"] for s in
+                                         viewer.request("GET", "/knowledge-ingest/submissions")})
+        viewer.request("GET", "/knowledge-ingest/anomalies", expected=403)
+        viewer.request("POST", "/knowledge-ingest/anomalies/1/resolve", expected=403)
+        viewer.request("POST", "/knowledge-ingest/submissions",
+                       {"protocolVersion": "1", "submissionKey": token + "-denied",
+                        "title": "x", "format": "MD", "content": "x"}, expected=403)
+        viewer.upload("/knowledge-ingest/submissions/upload", "denied.md", b"x",
+                      fields={"protocolVersion": "1", "submissionKey": token + "-denied-up",
+                              "title": "x"}, expected=403)
+        viewer.request("POST", "/knowledge-ingest/items",
+                       {"title": "x", "conclusion": "x"}, expected=403)
+        viewer.request("POST", f"/knowledge-ingest/materials/{material_id}/grants",
+                       {"subjectType": "USER", "subjectId": username, "permission": "READ"},
+                       expected=403)
+        viewer.request("DELETE",
+                       f"/knowledge-ingest/materials/{material_id}/grants/1", expected=403)
+        self.assertEqual(0, self._kn_search(token, client=viewer)["total"])
+
+        # 显式 USER READ 授权后可见；授权入口仍只有管理权可访问
+        read_grant = self.api.request(
+            "POST", f"/knowledge-ingest/materials/{material_id}/grants",
+            {"subjectType": "USER", "subjectId": username, "permission": "READ"})
+        self.assertEqual(material_id, read_grant["materialId"])
+        self.assertEqual(username, read_grant["subjectId"])
+        self.assertEqual("READ", read_grant["permission"])
+        self.assertEqual("admin", read_grant["grantedBy"])
+        self.assertEqual(material_id,
+                         viewer.request("GET", "/knowledge-ingest/materials/" + material_id)
+                         ["material"]["id"])
+        viewer.request("GET", f"/knowledge-ingest/materials/{material_id}/grants", expected=404)
+        viewer.request("POST", f"/knowledge-ingest/materials/{material_id}/grants",
+                       {"subjectType": "USER", "subjectId": username, "permission": "READ"},
+                       expected=403)
+        self.api.request(
+            "DELETE", f"/knowledge-ingest/materials/{material_id}/grants/{read_grant['id']}")
+        viewer.request("GET", "/knowledge-ingest/materials/" + material_id, expected=404)
+
+        # ROLE 授权按基础角色匹配
+        role_grant = self.api.request(
+            "POST", f"/knowledge-ingest/materials/{material_id}/grants",
+            {"subjectType": "ROLE", "subjectId": "VIEWER", "permission": "READ"})
+        self.assertEqual("ROLE", role_grant["subjectType"])
+        self.assertEqual(material_id,
+                         viewer.request("GET", "/knowledge-ingest/materials/" + material_id)
+                         ["material"]["id"])
+        self.api.request(
+            "DELETE", f"/knowledge-ingest/materials/{material_id}/grants/{role_grant['id']}")
+
+        # 项目范围资料：无项目可见性检查器时 fail-closed；显式 USER 授权可越过项目检查
+        project_id = self._cap104_project()
+        project_token = token + "-PROJ"
+        project_receipt = self._kn_submit(
+            token + "-project", token + " 项目资料",
+            f"# 项目资料\n\n{project_token} 项目范围内容。\n",
+            access_mode="PROJECT", project_id=project_id)
+        self.assertEqual("REGISTERED", project_receipt["status"])
+        project_material = project_receipt["materialId"]
+        project_detail = self.api.request(
+            "GET", "/knowledge-ingest/materials/" + project_material)
+        self.assertEqual("PROJECT", project_detail["material"]["accessMode"])
+        self.assertEqual(project_id, project_detail["material"]["projectId"])
+        viewer.request("GET", "/knowledge-ingest/materials/" + project_material, expected=404)
+        self.assertEqual(0, self._kn_search(project_token, client=viewer)["total"])
+        project_grant = self.api.request(
+            "POST", f"/knowledge-ingest/materials/{project_material}/grants",
+            {"subjectType": "USER", "subjectId": username, "permission": "READ"})
+        self.assertEqual(project_material,
+                         viewer.request("GET", "/knowledge-ingest/materials/" + project_material)
+                         ["material"]["id"])
+        self.api.request(
+            "DELETE", f"/knowledge-ingest/materials/{project_material}/grants/"
+                      f"{project_grant['id']}")
+
+        # 自定义角色：contribute + manage-grant 即可提交并管理自有资料，但无审核/异常权限
+        owner, owner_name = self._kn_custom_user(
+            ["admin.knowledge.action.contribute", "admin.knowledge.action.manage-grant"])
+        owner_receipt = self._kn_submit(
+            token + "-owner", token + " 维护人资料", f"# 维护人\n\n{token} 自有资料。\n",
+            client=owner)
+        self.assertEqual("REGISTERED", owner_receipt["status"])
+        owner_material = owner_receipt["materialId"]
+        owner_revision = owner_receipt["revisionId"]
+        owner_detail = owner.request("GET", "/knowledge-ingest/materials/" + owner_material)
+        self.assertEqual(owner_name, owner_detail["material"]["maintainer"])
+        parse_run = owner.request(
+            "POST", f"/knowledge-ingest/material-revisions/{owner_revision}/parse-runs")
+        self.assertEqual(2, parse_run["artifact"]["attemptCount"])
+
+        self.assertEqual([], owner.request(
+            "GET", f"/knowledge-ingest/materials/{owner_material}/grants"))
+        share = owner.request("POST", f"/knowledge-ingest/materials/{owner_material}/grants",
+                              {"subjectType": "USER", "subjectId": username,
+                               "permission": "READ"})
+        self.assertEqual("READ", share["permission"])
+        self.assertEqual(owner_name, share["grantedBy"])
+        self.assertEqual(owner_material,
+                         viewer.request("GET", "/knowledge-ingest/materials/" + owner_material)
+                         ["material"]["id"])
+        owner.request("DELETE",
+                      f"/knowledge-ingest/materials/{owner_material}/grants/{share['id']}")
+        viewer.request("GET", "/knowledge-ingest/materials/" + owner_material, expected=404)
+
+        owner.request("GET", "/knowledge-ingest/anomalies", expected=403)
+        owner.request("POST", "/knowledge-ingest/anomalies/1/resolve", expected=403)
+        owner.request("GET", "/knowledge-ingest/materials/" + material_id, expected=404)
+        owner.request("POST", "/knowledge-ingest/items",
+                      {"title": "x", "conclusion": "x"}, expected=403)
+        second = self._kn_submit(
+            token + "-owner-2", token + " 维护人资料二", f"# 维护人二\n\n{token} 第二份。\n",
+            client=owner)
+        self.assertEqual("REGISTERED", second["status"])
+        owner_submissions = owner.request("GET", "/knowledge-ingest/submissions")
+        owner_ids = {s["id"] for s in owner_submissions}
+        self.assertIn(owner_receipt["submissionId"], owner_ids)
+        self.assertIn(second["submissionId"], owner_ids)
+        self.assertNotIn(submission_id, owner_ids)
+        self.assertTrue(all(s["submittedBy"] == owner_name for s in owner_submissions))
+
 
 class CopilotContract(unittest.TestCase):
     """Migrated from cap76_tools_contract.py; GET-only, requires admin."""
