@@ -129,11 +129,12 @@ type runner struct {
 	gcInitialDelay    time.Duration
 	gcInterval        time.Duration
 
-	workspaceMutations map[*protocol.WorkspaceMutation]struct{}
-	terminals          map[string]*terminalSlot
-	terminalJobs       int
-	terminalAllowlist  []string
-	terminalTimeout    time.Duration
+	workspaceMutations  map[*protocol.WorkspaceMutation]struct{}
+	terminals           map[string]*terminalSlot
+	terminalJobs        int
+	terminalCompletions int
+	terminalAllowlist   []string
+	terminalTimeout     time.Duration
 }
 
 func (r *runner) run(ctx context.Context) {
@@ -181,7 +182,7 @@ func (r *runner) connected(link *control.Link) {
 	}
 	protocolVersion := protocol.Version
 	if r.execShell != "" {
-		protocolVersion = protocol.TerminalExecVersion
+		protocolVersion = protocol.TerminalShellVersion
 	}
 	hello := frame{"type": "hello", "os": runtime.GOOS + " / " + runtime.GOARCH,
 		"capabilities": "claude", "version": r.version, "protocolVersion": protocolVersion, "activeSessions": active}
@@ -280,6 +281,12 @@ func (r *runner) dispatch(ctx context.Context, l *control.Link, command protocol
 		r.startWorkspaceQuery(ctx, l, command, s)
 	case "terminal_exec":
 		r.startTerminalExec(ctx, l, command, s)
+	case "terminal_complete":
+		r.startTerminalComplete(ctx, l, command, s)
+	case "terminal_cancel":
+		if slot := r.terminals[command.SessionID]; slot != nil && slot.cancelCommand != nil {
+			slot.cancelCommand(errTerminalCancelled)
+		}
 	default:
 		if ack, ok := unsupportedRequests[command.Type]; ok {
 			l.Send(frame{"type": ack, "requestId": command.RequestID, "ok": false, "error": unsupported})
@@ -304,7 +311,6 @@ func validLaunchEnv(env map[string]string) bool {
 
 var unsupportedRequests = map[string]string{
 	"file":                "file_ack",
-	"terminal_complete":   "terminal_complete_ack",
 	"terminal_ws_prepare": "terminal_ws_prepare_ack", "workspace_file_write": "workspace_file_write_ack",
 	"verify_push": "verify_ack", "verify_pack": "verify_ack", "verify_patch": "verify_ack",
 }

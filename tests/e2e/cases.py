@@ -362,7 +362,7 @@ class Regression(unittest.TestCase):
         return node_id
 
     def _cap104_start_runner(self, name, *, go_chat=False, project_paths=None, workspace_seed=None,
-                             shell_exec=False, exec_allowlist=("bash",)):
+                             shell_exec=False, exec_allowlist=("bash",), terminal_allowlist=None):
         node_id, token = self._cap104_issue_node(name)
         folder = self.workspace / ("runner-" + uuid.uuid4().hex[:8])
         folder.mkdir()
@@ -397,12 +397,14 @@ class Regression(unittest.TestCase):
                 environment["PATH"] = str(Path(bash).parent) + os.pathsep + environment.get("PATH", "")
             if workspace_seed is not None:
                 settings["gcInitialDelayMinutes"] = 0
+            if terminal_allowlist is not None:
+                settings["terminalAllowlist"] = terminal_allowlist
             config.write_text(json.dumps(settings), encoding="utf-8")
             return self._start_runner_process(node_id, folder, [
                 str(runner), "-config", str(config), "-server-url", server_url,
                 "-workspace-root", str(folder / "workspaces"),
                 "-claude-path", str(Path(claude).resolve()),
-            ], environment, min_protocol=16 if shell_exec else 2)
+            ], environment, min_protocol=17 if shell_exec else 2)
         jar_source = ROOT / "devmind-agent-runner" / "target" / "devmind-agent-runner.jar"
         self.assertTrue(jar_source.is_file(),
                         "runner jar missing; build with mvn -q install -DskipTests")
@@ -430,6 +432,8 @@ class Regression(unittest.TestCase):
         ]
         properties.extend(f"project.{key}={Path(path).as_posix()}"
                           for key, path in (project_paths or {}).items())
+        if terminal_allowlist is not None:
+            properties.append("terminalAllowlist=" + ",".join(terminal_allowlist))
         config.write_text("\n".join(properties) + "\n", encoding="utf-8")
         env = os.environ.copy()
         env["PATH"] = str(Path(bash).parent) + os.pathsep + env.get("PATH", "")
@@ -1424,7 +1428,10 @@ time.sleep(90)
             self.assertNotIn("DEVMIND_REPORT ", logs)
 
     def test_fixed_workspace_finalize(self):
+        from concurrent.futures import ThreadPoolExecutor
+
         name = "e2e-fixed-workspace-" + uuid.uuid4().hex[:8]
+        python = "python" if os.name == "nt" else "python3"
         origin = self.workspace / (name + ".git")
         source = self.workspace / name
 
@@ -1438,7 +1445,11 @@ time.sleep(90)
         (source / "message.txt").write_bytes(b"initial\n")
         (source / "src").mkdir()
         (source / "src" / "terminal.txt").write_bytes(b"terminal fixture\n")
-        git(source, "add", "message.txt", "src/terminal.txt")
+        terminal_ready = self.workspace / (name + "-terminal-ready")
+        (source / "src" / "wait_terminal.py").write_text(
+            "import time\nfrom pathlib import Path\n"
+            f"Path({str(terminal_ready)!r}).touch()\ntime.sleep(10)\n", encoding="utf-8")
+        git(source, "add", "message.txt", "src/terminal.txt", "src/wait_terminal.py")
         git(source, "commit", "-m", "initial fixture")
         git(source, "push", origin.as_uri(), "main")
 
@@ -1454,7 +1465,8 @@ time.sleep(90)
             self.assertLess(time.monotonic(), deadline, f"测试仓库未就绪 {project.get('cloneError')}")
             time.sleep(0.2)
 
-        node = self._cap104_start_runner(name, go_chat=bool(os.environ.get("E2E_GO_RUNNER")), shell_exec=True)
+        node = self._cap104_start_runner(name, go_chat=bool(os.environ.get("E2E_GO_RUNNER")), shell_exec=True,
+                                         terminal_allowlist=["pwd", "cat", "git", python])
         session = self.api.request("POST", "/sessions", {
             "projectId": project_id, "agentNodeId": node, "taskSpec": name})
         sid = session["id"]
@@ -1487,6 +1499,25 @@ time.sleep(90)
         self.assertEqual("src", self.api.request("POST", terminal_route, {"command": "cd src"})["cwd"])
         printed = self.api.request("POST", terminal_route, {"command": "cat terminal.txt", "cwd": ""})
         self.assertEqual("src", printed["cwd"])
+        self.assertEqual("terminal fixture", printed["stdout"].strip())
+        complete_route = session_path + "/terminal/complete"
+        completed = self.api.request("POST", complete_route, {"input": "cat ter", "cwd": ""})
+        self.assertEqual("ter", completed["word"])
+        self.assertEqual(["terminal.txt"], completed["candidates"])
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            running = pool.submit(self.api.request, "POST", terminal_route, {"command": f"{python} -B wait_terminal.py"})
+            deadline = time.monotonic() + 5
+            while not terminal_ready.is_file():
+                self.assertFalse(running.done(), "终端命令在启动前已结束")
+                self.assertLess(time.monotonic(), deadline, "终端命令未进入等待")
+                time.sleep(0.05)
+            self.assertEqual(["terminal.txt"], self.api.request("POST", complete_route,
+                             {"input": "cat ter"})["candidates"])
+            self.api.request("POST", session_path + "/terminal/cancel")
+            cancelled = running.result(timeout=5)
+            self.assertTrue(cancelled["cancelled"])
+            self.assertEqual(130, cancelled["exitCode"])
+        printed = self.api.request("POST", terminal_route, {"command": "cat terminal.txt"})
         self.assertEqual("terminal fixture", printed["stdout"].strip())
         missing = self.api.request("POST", terminal_route, {"command": "cat nonexistent.txt"})
         self.assertTrue(missing["ok"])

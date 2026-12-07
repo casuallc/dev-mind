@@ -15,21 +15,24 @@ import (
 
 const terminalIdle = 30 * time.Minute
 
+var errTerminalCancelled = errors.New("terminal command cancelled")
+
 type terminalSlot struct {
-	view    *workspace.View
-	ctx     context.Context
-	cancel  context.CancelFunc
-	active  chan struct{}
-	idle    *time.Timer
-	expires time.Time
-	shell   *terminal.Shell // accessed by the active job or after it exits
-	cwd     string
-	started bool
+	view          *workspace.View
+	ctx           context.Context
+	cancel        context.CancelFunc
+	cancelCommand context.CancelCauseFunc
+	active        chan struct{}
+	idle          *time.Timer
+	idleClosed    <-chan struct{}
+	expires       time.Time
+	shell         *terminal.Shell // accessed by the active job or after it exits
+	cwd           string
+	started       bool
+	lastCwd       *string // snapshot published under the runner lock
 }
 
-func (r *runner) startTerminalExec(ctx context.Context, link *control.Link, command protocol.Command, s *session) {
-	id := command.SessionID
-	ack := frame{"type": "terminal_exec_ack", "requestId": command.RequestID, "ok": false}
+func (r *runner) terminalView(id string, s *session) *workspace.View {
 	view := r.recentViews[id]
 	if s != nil {
 		view = s.view
@@ -37,17 +40,22 @@ func (r *runner) startTerminalExec(ctx context.Context, link *control.Link, comm
 			view = nil
 		}
 	}
+	for mutation := range r.workspaceMutations {
+		if view != nil && view.MatchesRepository(mutation.ProjectID, mutation.WorkspaceOwner, mutation.WorkspaceKey) {
+			return nil
+		}
+	}
+	return view
+}
+
+func (r *runner) startTerminalExec(ctx context.Context, link *control.Link, command protocol.Command, s *session) {
+	id := command.SessionID
+	ack := frame{"type": "terminal_exec_ack", "requestId": command.RequestID, "ok": false}
+	view := r.terminalView(id, s)
 	if r.execShell == "" || view == nil || command.RequestID == "" || r.terminalJobs >= r.maxConcurrent {
 		ack["error"] = "Terminal unavailable, invalid request or runner at capacity"
 		link.Send(ack)
 		return
-	}
-	for mutation := range r.workspaceMutations {
-		if view.MatchesRepository(mutation.ProjectID, mutation.WorkspaceOwner, mutation.WorkspaceKey) {
-			ack["error"] = "Session workspace is being finalized or released"
-			link.Send(ack)
-			return
-		}
 	}
 	slot := r.terminals[id]
 	if slot != nil && slot.active != nil {
@@ -62,9 +70,19 @@ func (r *runner) startTerminalExec(ctx context.Context, link *control.Link, comm
 	}
 	if slot == nil {
 		if len(r.terminals) >= 64 {
-			ack["error"] = "Runner terminal limit reached"
-			link.Send(ack)
-			return
+			var oldestID string
+			var oldest time.Time
+			for nextID, next := range r.terminals {
+				if next.active == nil && (oldestID == "" || next.expires.Before(oldest)) {
+					oldestID, oldest = nextID, next.expires
+				}
+			}
+			if oldestID == "" {
+				ack["error"] = "Runner terminal limit reached"
+				link.Send(ack)
+				return
+			}
+			previous = r.retireTerminal(oldestID)
 		}
 		slot = &terminalSlot{view: view}
 		slot.ctx, slot.cancel = context.WithCancel(ctx)
@@ -76,21 +94,37 @@ func (r *runner) startTerminalExec(ctx context.Context, link *control.Link, comm
 	if slot.idle != nil {
 		slot.idle.Stop()
 	}
+	idleClosed := slot.idleClosed
 	done := make(chan struct{})
 	slot.active = done
+	job, cancel := context.WithCancelCause(slot.ctx)
+	slot.cancelCommand = cancel
 	r.terminalJobs++
 	r.children.Add(1)
 	req := command.Payload.(*protocol.TerminalExec)
 	go func() {
 		defer r.children.Done()
+		defer cancel(nil)
 		if previous != nil {
 			<-previous
 		}
-		r.executeTerminal(slot, req, ack)
+		if idleClosed != nil {
+			<-idleClosed
+		}
+		r.executeTerminal(job, slot, req, ack)
 		r.mu.Lock()
 		defer r.mu.Unlock()
+		if errors.Is(context.Cause(job), errTerminalCancelled) && ack["ok"] != true {
+			delete(ack, "error")
+			ack["ok"], ack["cancelled"], ack["exitCode"], ack["cwd"] = true, true, 130, slot.cwd
+		}
 		close(done)
 		slot.active = nil
+		slot.cancelCommand = nil
+		if slot.started {
+			cwd := slot.cwd
+			slot.lastCwd = &cwd
+		}
 		r.terminalJobs--
 		if r.terminals[id] == slot {
 			slot.expires = time.Now().Add(terminalIdle)
@@ -98,7 +132,17 @@ func (r *runner) startTerminalExec(ctx context.Context, link *control.Link, comm
 				r.mu.Lock()
 				defer r.mu.Unlock()
 				if r.terminals[id] == slot && slot.active == nil && !time.Now().Before(slot.expires) {
-					r.retireTerminal(id)
+					if shell := slot.shell; shell != nil {
+						slot.shell = nil
+						closed := make(chan struct{})
+						slot.idleClosed = closed
+						r.children.Add(1)
+						go func() {
+							defer r.children.Done()
+							defer close(closed)
+							shell.Close()
+						}()
+					}
 				}
 			})
 		}
@@ -108,7 +152,59 @@ func (r *runner) startTerminalExec(ctx context.Context, link *control.Link, comm
 	}()
 }
 
-func (r *runner) executeTerminal(slot *terminalSlot, req *protocol.TerminalExec, ack frame) {
+// Completion snapshots the last validated cwd and never joins the command queue.
+func (r *runner) startTerminalComplete(ctx context.Context, link *control.Link, command protocol.Command, s *session) {
+	ack := frame{"type": "terminal_complete_ack", "requestId": command.RequestID, "ok": false}
+	view := r.terminalView(command.SessionID, s)
+	if r.execShell == "" || view == nil || command.RequestID == "" || r.terminalCompletions >= r.maxConcurrent {
+		ack["error"] = "Terminal completion unavailable, invalid request or runner at capacity"
+		link.Send(ack)
+		return
+	}
+	req := command.Payload.(*protocol.TerminalComplete)
+	cwd := req.Cwd
+	if slot := r.terminals[command.SessionID]; slot != nil && slot.view == view && slot.lastCwd != nil {
+		cwd = *slot.lastCwd
+	}
+	r.terminalCompletions++
+	r.children.Add(1)
+	go func() {
+		defer r.children.Done()
+		job, cancel := context.WithTimeout(ctx, 5*time.Second)
+		defer cancel()
+		root, err := view.OpenDirectory()
+		if err == nil {
+			var word string
+			var candidates []string
+			word, candidates, err = terminal.Complete(job, root, cwd, req.Input, r.terminalAllowlist)
+			_ = root.Close()
+			if err == nil {
+				budget := 48 << 10
+				for i, candidate := range candidates {
+					candidate = protocol.RedactToken(candidate, r.token)
+					budget -= len(candidate)
+					if budget < 0 {
+						candidates = candidates[:i]
+						break
+					}
+					candidates[i] = candidate
+				}
+				ack["ok"], ack["word"], ack["candidates"] = true, protocol.RedactToken(word, r.token), candidates
+			}
+		}
+		if err != nil {
+			ack["error"] = protocol.RedactToken(err.Error(), r.token)
+		}
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		r.terminalCompletions--
+		if r.link == link {
+			link.Send(ack)
+		}
+	}()
+}
+
+func (r *runner) executeTerminal(job context.Context, slot *terminalSlot, req *protocol.TerminalExec, ack frame) {
 	root, err := slot.view.OpenDirectory()
 	if err != nil {
 		ack["error"] = err.Error()
@@ -150,17 +246,21 @@ func (r *runner) executeTerminal(slot *terminalSlot, req *protocol.TerminalExec,
 	if timeout <= 0 {
 		timeout = 60 * time.Second
 	}
-	ctx, cancel := context.WithTimeout(slot.ctx, timeout)
+	ctx, cancel := context.WithTimeout(job, timeout)
 	defer cancel()
 	outcome, err := slot.shell.RunInWorkspace(ctx, root, initial, req.Command, r.terminalAllowlist)
 	timedOut := errors.Is(err, context.DeadlineExceeded)
-	if err != nil && !timedOut {
+	cancelled := errors.Is(err, context.Canceled) && errors.Is(context.Cause(job), errTerminalCancelled)
+	if err != nil && !timedOut && !cancelled {
 		ack["error"] = protocol.RedactToken(err.Error(), r.token)
 		return
 	}
 	if timedOut {
 		ack["timedOut"] = true
 		outcome.Cwd = initial
+	} else if cancelled {
+		ack["cancelled"] = true
+		outcome.ExitCode, outcome.Cwd = 130, initial
 	} else {
 		slot.cwd, slot.started = outcome.Cwd, true
 	}
@@ -186,6 +286,7 @@ func (r *runner) retireTerminal(id string) <-chan struct{} {
 	}
 	slot.cancel()
 	active := slot.active
+	idleClosed := slot.idleClosed
 	closed := make(chan struct{})
 	r.children.Add(1)
 	go func() {
@@ -193,6 +294,9 @@ func (r *runner) retireTerminal(id string) <-chan struct{} {
 		defer close(closed)
 		if active != nil {
 			<-active
+		}
+		if idleClosed != nil {
+			<-idleClosed
 		}
 		if slot.shell != nil {
 			slot.shell.Close()

@@ -7,9 +7,9 @@ import (
 )
 
 const (
-	Version             = 2
-	TerminalExecVersion = 16
-	MaxFrame            = 16 << 20
+	Version              = 2
+	TerminalShellVersion = 17
+	MaxFrame             = 16 << 20
 
 	CloseUnauthorized = 1008
 	CloseReplaced     = 4000
@@ -30,6 +30,11 @@ type Command struct {
 type TerminalExec struct {
 	Command string `json:"command"`
 	Cwd     string `json:"cwd"`
+}
+
+type TerminalComplete struct {
+	Input string `json:"input"`
+	Cwd   string `json:"cwd"`
 }
 
 type Launch struct {
@@ -191,6 +196,8 @@ func DecodeCommand(data []byte) (Command, error) {
 		command.Payload = new(WorkspaceQuery)
 	case "terminal_exec":
 		command.Payload = new(TerminalExec)
+	case "terminal_complete":
+		command.Payload = new(TerminalComplete)
 	case "exec":
 		command.Payload = new(Exec)
 	case "pkg":
