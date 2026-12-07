@@ -11,6 +11,21 @@
 
 <!-- 可选：在此人工起草下一版公告，打包时优先转正并清空；留空则按提交记录自动生成。 -->
 
+## [0.1.0-20261208+3da896a] - 2026-12-08
+
+- 提交：3da896a
+- 关联：CAP-119
+
+### 新增
+
+- **knowledge**：e2e 采集插件补充 SECRET 凭据与 expectToken 断言（3da896a）
+- **frontend**：CAP-119 M1 来源实例管理界面（bb8ce99）
+- **knowledge**：CAP-119 M1 E2E 专用采集插件（e2e profile）（e2577a6）
+- **knowledge**：CAP-119 M1 来源同步运行与游标连续推进（8d40cbf）
+- **knowledge**：CAP-119 M1 来源实例管理与凭据加密（5e75799）
+- **knowledge**：CAP-119 M1 采集插件 SPI 与插件目录（2395b65）
+- **runner**：实现 Go 出口隧道客户端与 runner 集成（213a96f）
+
 ## [0.1.0-20261207+dcbfd82] - 2026-12-07
 
 - 提交：dcbfd82
