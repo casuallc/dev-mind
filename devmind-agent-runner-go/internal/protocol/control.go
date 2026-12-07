@@ -7,9 +7,9 @@ import (
 )
 
 const (
-	Version         = 2
-	NodeFileVersion = 18
-	MaxFrame        = 16 << 20
+	Version          = 2
+	InputFileVersion = 20
+	MaxFrame         = 16 << 20
 
 	CloseUnauthorized = 1008
 	CloseReplaced     = 4000

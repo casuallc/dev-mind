@@ -404,7 +404,7 @@ class Regression(unittest.TestCase):
                 str(runner), "-config", str(config), "-server-url", server_url,
                 "-workspace-root", str(folder / "workspaces"),
                 "-claude-path", str(Path(claude).resolve()),
-            ], environment, min_protocol=18 if shell_exec else 2)
+            ], environment, min_protocol=20 if shell_exec else 2)
         jar_source = ROOT / "devmind-agent-runner" / "target" / "devmind-agent-runner.jar"
         self.assertTrue(jar_source.is_file(),
                         "runner jar missing; build with mvn -q install -DskipTests")
@@ -1511,21 +1511,23 @@ time.sleep(90)
 
         node = self._cap104_start_runner(name, go_chat=bool(os.environ.get("E2E_GO_RUNNER")), shell_exec=True,
                                          terminal_allowlist=["pwd", "cat", "git", python])
-        session = self.api.request("POST", "/sessions", {
-            "projectId": project_id, "agentNodeId": node, "taskSpec": name})
-        sid = session["id"]
-        session_path = f"/sessions/{sid}"
-        self.addCleanup(self.api.request, "DELETE", session_path)
-        deadline = time.monotonic() + 30
-        while True:
-            copies = list(self.workspace.glob(f"runner-*/workspaces/{project_id}/*/worktrees/sid-{sid}"))
-            events = self.api.request("GET", f"{session_path}/events?afterSeq=-1")
-            if len(copies) == 1 and any(ev["type"] == "assistant" for ev in events):
-                worktree = copies[0]
-                break
-            observed = [(ev["type"], (ev.get("content") or "")[:200]) for ev in events[-5:]]
-            self.assertLess(time.monotonic(), deadline, f"固定工作区会话未就绪，最后事件 {observed}")
-            time.sleep(0.2)
+        def open_session(task):
+            session = self.api.request("POST", "/sessions", {
+                "projectId": project_id, "agentNodeId": node, "taskSpec": task})
+            sid = session["id"]
+            route = f"/sessions/{sid}"
+            self.addCleanup(self.api.request, "DELETE", route)
+            deadline = time.monotonic() + 30
+            while True:
+                copies = list(self.workspace.glob(f"runner-*/workspaces/{project_id}/*/worktrees/sid-{sid}"))
+                events = self.api.request("GET", f"{route}/events?afterSeq=-1")
+                if len(copies) == 1 and any(ev["type"] == "assistant" for ev in events):
+                    return sid, route, copies[0]
+                observed = [(ev["type"], (ev.get("content") or "")[:200]) for ev in events[-5:]]
+                self.assertLess(time.monotonic(), deadline, f"固定工作区会话未就绪，最后事件 {observed}")
+                time.sleep(0.2)
+
+        sid, session_path, worktree = open_session(name)
 
         self.assertEqual("OPEN", self.api.request("GET", session_path)["workspaceState"])
         self.api.request("DELETE", session_path + "/workspace", expected=409)
@@ -1569,6 +1571,24 @@ time.sleep(90)
         self.assertEqual("", self.api.request("POST", terminal_route, {"command": "cd .."})["cwd"])
         self.api.request("POST", terminal_route, {"command": "cd .."}, expected=409)
         self.api.request("POST", terminal_route, {"command": "git push"}, expected=409)
+
+        attachment_name = "fixture.bin"
+        attachment_bytes = b"attachment fixture\x00\xff\n"
+        attachment = self.api.upload("/attachments", attachment_name, attachment_bytes)
+        attachment_id = attachment["attachmentId"]
+        self.addCleanup(self.api.request, "DELETE", "/attachments/" + attachment_id)
+        incoming = f".devmind/incoming/{attachment_id}-{attachment_name}"
+        self.api.request("POST", session_path + "/input", {
+            "text": name + " attachment", "files": [{"attachmentId": attachment_id, "name": attachment_name}]})
+        deadline = time.monotonic() + 15
+        while True:
+            events = self.api.request("GET", f"{session_path}/events?afterSeq=-1")
+            if any(ev["type"] == "assistant" and incoming in (ev.get("content") or "") for ev in events):
+                break
+            self.assertLess(time.monotonic(), deadline, "CLI 未收到落盘附件的相对路径")
+            time.sleep(0.2)
+        self.assertEqual(attachment_bytes, (worktree / incoming).read_bytes())
+        self.assertEqual(b"", git(worktree, "status", "--porcelain"))
 
         # Once the initial snapshot is cached, status changes only via runner push.
         # A live fallback would generate a new timestamp for every request.
@@ -1636,6 +1656,24 @@ time.sleep(90)
         self.api.request("GET", file_route, expected=409)
         self.api.request("POST", terminal_route, {"command": "pwd"}, expected=409)
         self.assertEqual(b"updated", git(origin, "show", f"{branch}:message.txt"))
+
+        cleanup_sid, cleanup_route, cleanup_tree = open_session(name + " delete-remote")
+        cleanup_branch = git(cleanup_tree, "branch", "--show-current").decode()
+        self.assertNotEqual(branch, cleanup_branch)
+        (cleanup_tree / "message.txt").write_bytes(b"merged with remote cleanup\n")
+        git(cleanup_tree, "add", "message.txt")
+        git(cleanup_tree, "commit", "-m", "publish fixture branch")
+        git(cleanup_tree, "push", origin.as_uri(), f"HEAD:refs/heads/{cleanup_branch}")
+        self.assertTrue(git(origin, "for-each-ref", "--format=%(refname)", f"refs/heads/{cleanup_branch}"))
+        self.api.request("POST", cleanup_route + "/finish")
+        self._cap109_wait_status(cleanup_sid, ("DONE",), timeout=30)
+        self.assertTrue(self.api.request("POST", cleanup_route + "/finalize", {
+            "discardChanges": False, "deleteRemoteBranch": True})["ok"])
+        self.assertEqual(b"merged with remote cleanup", git(origin, "show", "main:message.txt"))
+        self.assertEqual(b"", git(origin, "for-each-ref", "--format=%(refname)", f"refs/heads/{cleanup_branch}"))
+        self.assertEqual(b"updated", git(origin, "show", f"{branch}:message.txt"))
+        self.assertEqual("FINALIZED", self.api.request("GET", cleanup_route)["workspaceState"])
+        self.assertTrue(self.api.request("DELETE", cleanup_route + "/workspace")["ok"])
 
     def test_session_create_attachments_in_view(self):
         # CAP-68 FR-07 补充：创建附带附件要随 SessionView 回显（开场任务气泡的数据源），

@@ -45,7 +45,7 @@ go run ./cmd/package-runner -version v0.1.0
 
 使用 `worklogRoot` 或 `-worklog-root` 指定工作日志草稿根目录，缺省为服务账号的 `~/worklog`。每个用户使用自己的持久目录，已有草稿和 Git 元数据会保留。
 
-`execAllowlist` 默认为空。默认模式按程序名或绝对路径逐行执行字面参数。显式设置 `execShell`（例如 `bash` 或 Git Bash 的绝对路径）时，节点上报协议 v18，并使用与 Java runner 一致的整段脚本执行方式、逐行首项前缀匹配和内置命令豁免。此兼容模式由管理员授权整段脚本，适用于可信的项目构建和部署步骤。配置中的 `workDir` 是无仓库且无项目映射时的执行目录，缺省为 `workspaceRoot/work`。CAP-66 可通过 `scanToolPaths` 为 `sca`、`sast` 和 `secrets` 指定二进制或工具目录。
+`execAllowlist` 默认为空。默认模式按程序名或绝对路径逐行执行字面参数。显式设置 `execShell`（例如 `bash` 或 Git Bash 的绝对路径）时，节点上报协议 v20，并使用与 Java runner 一致的整段脚本执行方式、逐行首项前缀匹配和内置命令豁免。此兼容模式由管理员授权整段脚本，适用于可信的项目构建和部署步骤。配置中的 `workDir` 是无仓库且无项目映射时的执行目录，缺省为 `workspaceRoot/work`。CAP-66 可通过 `scanToolPaths` 为 `sca`、`sast` 和 `secrets` 指定二进制或工具目录。
 
 `labels` 配置节点标签数组。只在非空时随 hello 上报，服务端据此更新节点标签。
 
@@ -114,7 +114,7 @@ Go runner 直接接入 Windows Service Control Manager。安装后开机启动�
 - CAP-58/59 会话终端通过 `execShell` 启用。可按需设置 `terminalAllowlist` 和 `terminalTimeoutSec`，默认使用内置命令白名单和 60 秒超时，空白名单禁用命令执行。字面参数可用引号分组，支持管道和条件连接，`cd` 单独执行。按当前目录补全文件和目录，按白名单补全命令。主动取消后可从最后确认的目录继续操作。独立终端工作区仍受后续版本门控。
 - CAP-65 节点文件支持配置白名单内的目录列表、文本预览和保存、改名、删除及 HTTP 上传下载。改名保留同名目标，递归删除须显式确认，上传校验通过后才替换目标。
 - CAP-104 程序型用例包支持凭节点令牌下载、校验响应 SHA-256、树形解包、输入文件注入，并通过 `exec_log` 分片回传结果和附件。命令沿用节点执行模式的 `execAllowlist` 规则。执行前探测 Java、Node 或 Python 运行时。下发的 PATH 和 JAVA_HOME 可选择节点侧 `toolchainPaths`、PATH 或 JAVA_HOME 已授权的运行时，缺少运行时或版本不符时按 `[toolchain]` 语义阻断执行。
-- Go 节点默认上报 v2。显式配置 `execShell` 后上报 v18，覆盖普通 exec、决策实验室评测和微调、运行中产物回传、持久工作日志会话及固定工作区和实时视图。决策实验室所用 Python 解释器须在节点的 `execAllowlist` 中。节点代理可按 `git`、`claude`、`exec` 配置，代理更新从后续任务起生效。程序型用例包仍受 v24 门控。
+- Go 节点默认上报 v2。显式配置 `execShell` 后上报 v20，覆盖普通 exec、决策实验室评测和微调、运行中产物回传、持久工作日志会话及固定工作区和实时视图。决策实验室所用 Python 解释器须在节点的 `execAllowlist` 中。节点代理可按 `git`、`claude`、`exec` 配置，代理更新从后续任务起生效。程序型用例包仍受 v24 门控。
 - 平台终端、构建、文件浏览和自升级的完整流程仍由 Java runner 提供。
 
 ## 隔离回归
