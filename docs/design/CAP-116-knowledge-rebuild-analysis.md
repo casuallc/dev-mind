@@ -7,6 +7,9 @@
 > 进展：**M1 去向量瘦身已交付（2026-12-02）**——本文 §1「向量链路现状」清单中的代码均已
 > 删除或停写（embedding 整包、Lucene `vec_*` 与 RRF、维度血缘、EMBEDDING 端点、embedding-mock），
 > 检索收敛为单路 BM25，Lucene schema 已升 v4。清单保留作拆除范围的核对留痕。
+> **2026-12-07 状态**：`devmind-knowledge` 模块已整体删除（de3b8ea6），本文「保留现有资产」的
+> 实施前提不再成立；重建立项与正式需求改由 [CAP-119](../capabilities/CAP-119-knowledge-collection-analysis.md)
+> 承载，本文保留为取舍依据（去向量、文档优先、适用性优先、AI 自主阅读）。
 
 ---
 

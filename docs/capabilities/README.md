@@ -21,7 +21,7 @@
 | [CAP-01](CAP-01-auth.md) | 用户认证与权限 | 管理 | 已实现 | 登录鉴权与角色，所有操作的 actor 基础 |
 | [CAP-02](CAP-02-project-management.md) | 项目管理 | 管理 | 已实现 | 注册项目与服务器，其余能力的挂载点 |
 | [CAP-03](CAP-03-document-management.md) | 文档管理 | 管理 | 已实现 | 版本化文档库（DB），需求/方案/报告跟需求走 |
-| [CAP-04](CAP-04-knowledge-base.md) | 知识库管理 | 管理 | 已废弃（模块已删除重建，eb6b8f93） | 经验分层（global/projects/inbox）+ 捕获；消费统一为检索命中注入 |
+| [CAP-04](CAP-04-knowledge-base.md) | 知识库管理 | 管理 | 已废弃 → CAP-119（模块已删除 de3b8ea6） | 经验分层（global/projects/inbox）+ 捕获；消费统一为检索命中注入 |
 | [CAP-05](CAP-05-agent-session.md) | Agent 会话管理 | 底座 | 已实现（经 CAP-31/34/42/50/51/53/54 多轮演进） | 起/管/收 headless agent 会话，worktree 隔离，看板 |
 | [CAP-06](CAP-06-notification.md) | 通知中心 | 底座 | 已实现 | 事件分级路由，多通道推送，远程快捷动作 |
 | [CAP-07](CAP-07-server-adapter.md) | 服务器适配器 | 底座 | 已废弃 → CAP-36（模块已删除） | 原 SSH/HTTP 插件化服务器控制，远程执行统一切 runner exec 帧 |
@@ -61,9 +61,9 @@
 | [CAP-41](CAP-41-worklog-workspace.md) | 工作日志空间 | 组装层 | 已实现（存储随 CAP-89 回 DB；远程备份退役） | WORKLOG 特殊项目 + 按用户持久工作区，报告走真实会话写文件 |
 | [CAP-42](CAP-42-per-user-workspace.md) | 每用户固定工作区与手动收口 | 底座 | 已实现（粒度经 CAP-51 重构） | runner 工作区固定 {项目}/{用户}，页面手动收口合并+push+删 worktree |
 | [CAP-43](CAP-43-agent-node-proxy.md) | Agent 节点外网代理 | 底座 | 已实现 | 节点级 HTTP 代理按功能勾选 scope，随帧下发 runner 进程级注入 |
-| [CAP-44](CAP-44-knowledge-base-rag.md) | 知识库容器化与向量检索 | 管理 | 已实现（向量链路经 CAP-116 下线，检索收敛为单路 Lucene BM25；CAP-92 下线 FULL 注入） | 知识库一等容器（scope 分层），条目分块索引，检索 SPI |
-| [CAP-45](CAP-45-feishu-knowledge-import.md) | 飞书文档对接 | 管理 | 已实现（CAP-85 补增量同步） | wiki/docx 拉取转 markdown 导入知识库，变更检测+手动重同步 |
-| [CAP-46](CAP-46-kb-chat.md) | 知识库 AI 会话 | 会话 | 已实现（CAP-84 扩多库/引用快照；检索口径经 CAP-92 统一） | 通用问答绑定知识库，每轮检索包注入，无命中降级 |
+| [CAP-44](CAP-44-knowledge-base-rag.md) | 知识库容器化与向量检索 | 管理 | 已废弃 → CAP-119（模块已删除 de3b8ea6） | 知识库一等容器（scope 分层），条目分块索引，检索 SPI |
+| [CAP-45](CAP-45-feishu-knowledge-import.md) | 飞书文档对接 | 管理 | 已废弃 → CAP-119（模块已删除 de3b8ea6） | wiki/docx 拉取转 markdown 导入知识库，变更检测+手动重同步 |
+| [CAP-46](CAP-46-kb-chat.md) | 知识库 AI 会话 | 会话 | 已废弃 → CAP-119（模块已删除 de3b8ea6） | 通用问答绑定知识库，每轮检索包注入，无命中降级 |
 | [CAP-47](CAP-47-requirement-push-to-jira.md) | 自建需求手动推送到 Jira | 底座 | 已实现 | LOCAL 需求手动推送建 Jira issue，createmeta 动态渲染必填字段 |
 | [CAP-48](CAP-48-model-endpoint-management.md) | 模型接入管理 | 底座 | 已实现（EMBEDDING 侧经 CAP-116 下线，CHAT/DECISION 端点仍有效） | 模型端点一等资源（密文凭据+连接测试+平台默认） |
 | [CAP-49](CAP-49-chat-model-executor.md) | 问答模型执行体 | 底座 | 已实现 | 问答 MODEL 执行体：服务端直连 CHAT 端点流式 SSE，零节点依赖 |
@@ -101,17 +101,17 @@
 | [CAP-81](CAP-81-computer-use.md) | 远程桌面（节点 GUI 观测与控制） | Agent 域 | 定稿未实施 | runner 补 GUI 原语（截屏/键鼠），三里程碑：观看/交互/审计运维 |
 | [CAP-82](CAP-82-llm-computer-use.md) | LLM Computer-Use 循环 | Agent 域 | 定稿未实施 | 视觉模型循环操作 GUI：computer_use_tasks/steps、dryRun、人工接管 |
 | [CAP-83](CAP-83-binary-session-outputs.md) | 会话产出二进制文件回传 | Agent 域 | 已实现 | 二进制产出走裸字节 POST 进附件管理，session_outputs 加 attachment_id |
-| [CAP-84](CAP-84-knowledge-management-v2.md) | 知识管理 v2 | 管理/底座 | 已实现（M1~M4；CAP-92 下线全量注入） | 万级文档摄入（devmind-task 异步）+ Lucene 混合检索 + SOLUTION 方案输出 |
-| [CAP-85](CAP-85-knowledge-governance-sync.md) | 知识治理与增量同步 | 管理/底座 | 已实现 | Git/飞书增量同步 + 自动分类摘要 + 复核提醒 + 近重复报告 + 评测 |
-| [CAP-86](CAP-86-knowledge-workspace.md) | 知识库管理台（菜单组化信息架构） | 管理/前端体验 | 已实现（v3；CAP-92 移除注入方式/注入预览） | 后台「知识库」菜单组：库总览/文档导入/召回验证/治理报告 |
+| [CAP-84](CAP-84-knowledge-management-v2.md) | 知识管理 v2 | 管理/底座 | 已废弃 → CAP-119（模块已删除 de3b8ea6） | 万级文档摄入（devmind-task 异步）+ Lucene 混合检索 + SOLUTION 方案输出 |
+| [CAP-85](CAP-85-knowledge-governance-sync.md) | 知识治理与增量同步 | 管理/底座 | 已废弃 → CAP-119（模块已删除 de3b8ea6） | Git/飞书增量同步 + 自动分类摘要 + 复核提醒 + 近重复报告 + 评测 |
+| [CAP-86](CAP-86-knowledge-workspace.md) | 知识库管理台（菜单组化信息架构） | 管理/前端体验 | 已废弃 → CAP-119（模块已删除 de3b8ea6） | 后台「知识库」菜单组：库总览/文档导入/召回验证/治理报告 |
 | [CAP-87](CAP-87-changelog.md) | 控制台更新日志 | 管理/前端体验 | 已实现 | CHANGELOG.md 随包分发，控制台只读解析渲染 |
 | [CAP-88](CAP-88-worklog-plan-loop.md) | 工作日志计划闭环 | 组装层 | 已实现（M1+M2+M3；FR-11 提醒开放后置；日计划口径 2026-10-26 被 CAP-90 修订并入条目） | 日/周计划项一等数据 + 条目关联 + 数据驱动复盘，M3 AI 建议计划 |
 | [CAP-89](CAP-89-worklog-storage-back-to-db.md) | 工作日志存储回 DB | 组装层 | 已实现（取代 CAP-74） | 去 git 仓化与远程推送：事实源回 DB，团队仓退役，幂等迁移 |
 | [CAP-90](CAP-90-worklog-plan-entry-merge.md) | 工作日志计划-条目合并与周报投影 | 组装层 | 已实现（2026-10-26；WEEK 联动保留为实现修订） | 日计划并入条目（status=DONE 即事实），周计划唯一计划实体，周报下周计划单向投影 |
 | [CAP-91](CAP-91-worklog-goals-okr.md) | 工作目标与 OKR 对齐 | 组装层 | 已实现（M1+M2+M3，2026-10-26） | 年度目标 + 季度 OKR 一等数据，周计划挂 KR 对齐，季度复盘数据驱动投影 |
 | [CAP-93](CAP-93-worklog-okr-suggest.md) | 工作日志 OKR AI 生成 | 组装层 | 已实现 | 会话链路生成年度/季度 OKR 草稿（worklog_okr_drafts），人工勾选编辑后采纳批量建目标 |
-| [CAP-94](CAP-94-knowledge-project-decoupling.md) | 知识库去项目化 | 管理/底座 | 已实现（2026-10-27；权限边界后续由 CAP-95 演进） | 废除 scope/project 归属，库完全独立；检索/注入/工具/沉淀一律显式绑定 kbIds |
-| CAP-95 | 可信知识问答与完整解决方案 | 管理/底座/会话 | **文档文件不在仓库中**（全分支历史均无），其声称的交付内容在代码中无痕迹；规划范围（版本适用性、授权）已由 CAP-116 吸收 | 索引条目仅为留痕，勿再引用 |
+| [CAP-94](CAP-94-knowledge-project-decoupling.md) | 知识库去项目化 | 管理/底座 | 已废弃 → CAP-119（模块已删除 de3b8ea6） | 废除 scope/project 归属，库完全独立；检索/注入/工具/沉淀一律显式绑定 kbIds |
+| CAP-95 | 可信知识问答与完整解决方案 | 管理/底座/会话 | **文档文件不在仓库中**（全分支历史均无），其声称的交付内容在代码中无痕迹；规划范围（版本适用性、授权）已由 CAP-119 吸收 | 索引条目仅为留痕，勿再引用 |
 | [CAP-96](CAP-96-assistant-task-runtime.md) | 目标驱动的持续助手任务内核 | 底座/会话 | 定稿未实施 | 持久目标、动态推进、作业唤醒与重启对账，首个场景为受控构建失败修复 |
 | [CAP-97](CAP-97-assistant-controlled-execution.md) | 助手任务授权、可靠动作与证据验收 | 底座/治理 | 定稿未实施 | 有限可撤销授权、工具适配与受理幂等、证据绑定和目标验收；CAP-96 首批前置 |
 | [CAP-98](CAP-98-standing-missions-upstream-watch.md) | 长期委托与主动跟踪 | 组装层/流程层 | 定稿未实施 | 周期委托、观察台账和安静提醒，上游只读跟踪试点，漏洞闭环消费 CAP-66 |
@@ -132,12 +132,13 @@
 | [CAP-113](CAP-113-repo-commit-file-diff.md) | 代码库提交文件 Diff 与原文查看 | 管理 | 已实现（2026-11-23） | 提交详情点击变更文件看逐行 diff（着色+行号+增删统计）与提交时完整原文（落地 CAP-111 O1） |
 | [CAP-114](CAP-114-workspace-scheduled-cleanup.md) | 会话工作区定时清理 | 会话 | 已实现（2026-11-23） | 平台级定时清理超龄终态会话工作区（复用 workspace_release 丢弃式释放链路），策略在设置页「工作区清理」tab 可视化配置 + 立即执行 + 结果通知 |
 | [CAP-115](CAP-115-worktree-terminal.md) | Worktree 终端 | 会话 | 设计定稿（2026-11-23） | 基于 bash 直接操作 git worktree 的轻量改动入口：terminal_workspaces 独立登记载体 + terminal_ws_prepare 物化帧（协议 v26）+ 写锁/占用预检，bash 终端通道（写 Profile/危险命令二次确认/文件最小读写）+ worktree 列表页与终端面板，收口复用抽取的 finalize 内核（文本短码确认）+ 定期提醒与清理纳入 |
+| [CAP-119](CAP-119-knowledge-collection-analysis.md) | 知识收集与分析底座 | 底座 | 定稿未实施 | 多渠道收集、版本化原件、业务领域与知识内容双维分类、资料级分析链及证据审核发布 |
 
 ## 持续助手实施主线（规划，均未实施）
 
 - 首批联合交付：**CAP-97 M1 → CAP-96 M1/M2 + CAP-97 M2 → 双方 M3**，跑通“交代一次 → 诊断构建失败 → 授权内修复 → 指定提交验证 → 带证据收口”；仅建表/调高工具循环次数不算完成。
 - 第二批：**CAP-98 M1/M2**，跑通“委托一次 → 周期检查上游 → 评估与去重提醒 → 记录处理结论”，保持不自动推代码。
-- 后续领域扩展：REQ-5 由 CAP-95 提供知识方案检索/验收并接入 CAP-96；REQ-10 由 CAP-66 提供漏洞发现、CAP-98 串联后续任务。REQ-8 多人支持问答仍需独立领域规划。
+- 后续领域扩展：REQ-5 由 CAP-119 提供知识检索/验收并接入 CAP-96；REQ-10 由 CAP-66 提供漏洞发现、CAP-98 串联后续任务。REQ-8 多人支持问答仍需独立领域规划。
 - CAP-76 短对话/固定计划原语义保持；CAP-79 的经验提案/领域 WI 重规划、CAP-80 的调度分别复用。[整体边界与需求映射](CAP-96-assistant-task-runtime.md#附录整体规划与已有能力边界)见 CAP-96 附录。
 
 ## 文档模板说明
