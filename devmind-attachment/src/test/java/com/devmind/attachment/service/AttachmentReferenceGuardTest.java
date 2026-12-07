@@ -232,6 +232,33 @@ class AttachmentReferenceGuardTest {
     }
 
     @Test
+    void managedOrphanCompensationOnlyByOwningDomainAndNeverPastGuards() {
+        // 无引用登记的孤儿：只有同托管域可补偿删除，通用删除仍拒绝。
+        String orphan = managed();
+        conflict(() -> store.deleteManaged(orphan, "other-domain"));
+        conflict(() -> store.delete(orphan));
+        assertTrue(repo.store.containsKey(orphan));
+        store.deleteManaged(orphan, "knowledge");
+        assertFalse(repo.store.containsKey(orphan));
+
+        // 有守卫声明引用时仍须守卫授权。
+        String guarded = managed();
+        MutableGuard owner = guard("knowledge", guarded);
+        owner.delete = false;
+        conflict(() -> store.deleteManaged(guarded, "knowledge"));
+        assertTrue(repo.store.containsKey(guarded));
+        owner.delete = true;
+        store.deleteManaged(guarded, "knowledge");
+        assertFalse(repo.store.containsKey(guarded));
+
+        // 守卫不可用无法证明无人引用 → 拒绝。
+        String broken = managed();
+        guard("knowledge", broken).failInspection = true;
+        conflict(() -> store.deleteManaged(broken, "knowledge"));
+        assertTrue(repo.store.containsKey(broken));
+    }
+
+    @Test
     void ordinaryAssetsKeepExistingSystemAndResolverBehavior() {
         String id = ordinary();
         assertTrue(resolver.resolve(id).isPresent());

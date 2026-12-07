@@ -39,6 +39,15 @@ public class AttachmentReferencePolicy {
         return permits(attachment, guard -> guard.canChangeScope(attachment.getId()));
     }
 
+    /**
+     * CAP-119 补偿删除前置：是否有守卫实际声明引用。无可判定性（守卫缺席或抛错）无从
+     * 证明“无人引用”，一律按已引用处理（fail-closed）。
+     */
+    public boolean isClaimed(AttachmentEntity attachment) {
+        State state = inspect(attachment);
+        return state.unavailable() || !state.claimants().isEmpty();
+    }
+
     private boolean permits(AttachmentEntity attachment, Predicate<AttachmentReferenceGuard> check) {
         State state = inspect(attachment);
         if (!state.valid()) {
@@ -71,14 +80,15 @@ public class AttachmentReferencePolicy {
                 }
             }
             return new State(attachment.getManagedBy() != null || !claimants.isEmpty(),
-                    ownerPresent, claimants);
+                    ownerPresent, claimants, false);
         } catch (RuntimeException e) {
             // 连是否托管都无法判定时，不能回落普通可见性或通用解析路径。
             log.warn("附件引用守卫不可用，拒绝操作: id={} errorType={}",
                     attachment.getId(), e.getClass().getSimpleName());
-            return new State(true, false, List.of());
+            return new State(true, false, List.of(), true);
         }
     }
 
-    private record State(boolean managed, boolean valid, List<AttachmentReferenceGuard> claimants) {}
+    private record State(boolean managed, boolean valid, List<AttachmentReferenceGuard> claimants,
+                         boolean unavailable) {}
 }

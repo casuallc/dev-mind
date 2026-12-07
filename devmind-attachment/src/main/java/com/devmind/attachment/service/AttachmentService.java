@@ -107,6 +107,27 @@ public class AttachmentService {
     }
 
     /**
+     * CAP-119 托管域补偿删除：登记回滚后清理本域已落盘、但无引用登记的原件。
+     * 标记必须等于调用方托管域；有守卫实际声明引用时仍须守卫授权；守卫不可用拒绝删除。
+     */
+    void deleteManagedForSystem(String attachmentId, String managedBy) {
+        if (managedBy == null || managedBy.isBlank()) {
+            throw new DevMindException(ErrorCode.BAD_REQUEST, "托管域标识不能为空");
+        }
+        AttachmentEntity ent = repo.findById(attachmentId).orElse(null);
+        if (ent == null) {
+            return;
+        }
+        if (!managedBy.equals(ent.getManagedBy())) {
+            throw new DevMindException(ErrorCode.CONFLICT, "附件不属于该托管域，不能补偿删除");
+        }
+        if (referencePolicy.isClaimed(ent) && !referencePolicy.canDelete(ent)) {
+            throw new DevMindException(ErrorCode.CONFLICT, "附件已被引用或引用守卫不可用，不能删除");
+        }
+        removeEntity(ent);
+    }
+
+    /**
      * 上传核心：大小闸 → 落盘（tmp + 原子 move + sha256）→ 元数据登记。upload 与
      * CAP-83 系统写路径共用。拷贝全程计数，声明 size 之外的超额字节同样触发上限
      * （防调用方谎报 size 绕过大小闸），超限即废 tmp。
@@ -305,6 +326,11 @@ public class AttachmentService {
         if (!referencePolicy.canDelete(ent)) {
             throw new DevMindException(ErrorCode.CONFLICT, "附件受托管引用保护，不能删除");
         }
+        removeEntity(ent);
+    }
+
+    /** 已通过引用守卫校验后的行 + 盘文件删除。 */
+    private void removeEntity(AttachmentEntity ent) {
         repo.delete(ent);
         Path path = rootDir().resolve(ent.getStoragePath()).normalize();
         try {

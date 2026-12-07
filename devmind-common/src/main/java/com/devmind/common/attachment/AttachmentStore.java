@@ -43,8 +43,18 @@ public interface AttachmentStore {
     }
 
     /**
+     * CAP-119：托管域内补偿删除（元数据 + 磁盘文件）。仅当附件的托管标记等于
+     * managedBy 时才允许，且必须继续遵守实际引用守卫的删除授权；守卫不可用时拒绝。
+     * 用于登记事务回滚后清理本域已落盘、但无任何引用登记的原件；不存在静默忽略。
+     * 不支持托管的旧实现显式失败。
+     */
+    default void deleteManaged(String attachmentId, String managedBy) {
+        throw new UnsupportedOperationException("附件存储未实现托管删除");
+    }
+
+    /**
      * 系统内部删除（元数据 + 磁盘文件），bypass 用户校验——仅限系统编排路径调用
-     * （如 CAP-83 产出附件同名覆盖删旧）；不存在静默忽略。
+     * （如 CAP-83 产出附件同名覆盖删旧）；不存在静默忽略。托管附件仍受引用守卫约束。
      */
     void delete(String attachmentId);
 }

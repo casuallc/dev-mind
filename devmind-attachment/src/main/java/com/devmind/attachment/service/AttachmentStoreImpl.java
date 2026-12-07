@@ -34,6 +34,11 @@ public class AttachmentStoreImpl implements AttachmentStore {
     }
 
     @Override
+    public void deleteManaged(String attachmentId, String managedBy) {
+        service.deleteManagedForSystem(attachmentId, managedBy);
+    }
+
+    @Override
     public void delete(String attachmentId) {
         service.deleteForSystem(attachmentId);
     }
