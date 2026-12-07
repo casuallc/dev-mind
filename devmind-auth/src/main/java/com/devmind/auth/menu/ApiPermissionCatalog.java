@@ -104,6 +104,26 @@ public final class ApiPermissionCatalog {
             rule("DELETE", "/api/bot/admin/bindings/*", "admin.bot.action.unbind"),
             rule("POST", "/api/copilot/admin/actions/*/cancel", "admin.copilot.action.cancel-confirmation"),
 
+            // ---------- 知识收集与分析（CAP-119） ----------
+            // 关系提案（POST /item-revisions/{id}/relations）刻意不登记：正文层已校验资料读权限，保持全员可提；
+            // 确认/拒绝由审核发布权限收紧（沿用旧知识模块口径）
+            rule("POST", "/api/knowledge-ingest/submissions", "admin.knowledge.action.contribute"),
+            rule("POST", "/api/knowledge-ingest/submissions/upload", "admin.knowledge.action.contribute"),
+            rule("POST", "/api/knowledge-ingest/material-revisions/*/parse-runs",
+                    "admin.knowledge.action.contribute"),
+            rule("POST", "/api/knowledge-ingest/materials/*/grants", "admin.knowledge.action.manage-grant"),
+            rule("DELETE", "/api/knowledge-ingest/materials/*/grants/*", "admin.knowledge.action.manage-grant"),
+            rule("POST", "/api/knowledge-ingest/anomalies/*/resolve", "admin.knowledge.action.manage-source"),
+            rule("POST", "/api/knowledge-ingest/items", "admin.knowledge.action.review"),
+            rule("PUT", "/api/knowledge-ingest/item-revisions/*/draft", "admin.knowledge.action.review"),
+            rule("POST", "/api/knowledge-ingest/item-revisions/*/submit", "admin.knowledge.action.review"),
+            rule("POST", "/api/knowledge-ingest/item-revisions/*/review", "admin.knowledge.action.review"),
+            rule("POST", "/api/knowledge-ingest/item-revisions/*/drafts", "admin.knowledge.action.review"),
+            rule("POST", "/api/knowledge-ingest/relations/*/review", "admin.knowledge.action.review"),
+            rule("POST", "/api/knowledge-ingest/item-revisions/*/grants", "admin.knowledge.action.manage-grant"),
+            rule("DELETE", "/api/knowledge-ingest/item-revisions/*/grants/*",
+                    "admin.knowledge.action.manage-grant"),
+
             // ---------- 智能决策 ----------
             rule("POST", "/api/classify/instances", "admin.laya-instances.action.manage-instance"),
             rule("PUT", "/api/classify/instances/*", "admin.laya-instances.action.manage-instance"),
