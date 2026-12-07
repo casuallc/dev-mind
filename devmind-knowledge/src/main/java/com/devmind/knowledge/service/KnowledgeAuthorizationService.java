@@ -142,7 +142,7 @@ public class KnowledgeAuthorizationService {
         };
     }
 
-    private String roleCode() {
+    public String roleCode() {
         try {
             return identityService.currentUser().map(UserEntity::getRole).orElse(null);
         } catch (RuntimeException e) {

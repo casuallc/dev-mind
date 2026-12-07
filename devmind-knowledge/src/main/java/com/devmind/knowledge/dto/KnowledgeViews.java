@@ -94,4 +94,52 @@ public final class KnowledgeViews {
 
     public record ParseRunView(ReceiptView receipt, ArtifactView artifact) {
     }
+
+    // ---------------- 知识条目（FR-05） ----------------
+
+    public record ItemView(String id, String title, String status, String sensitivity,
+                           int latestRevisionNo, String currentPublishedRevisionId,
+                           String primaryBusinessDomain, String primaryContentType,
+                           boolean needsVerification, boolean evidenceStale,
+                           String createdBy, Instant createdAt, Instant updatedAt) {
+    }
+
+    public record ItemDetailView(ItemView item, List<ItemRevisionView> revisions) {
+    }
+
+    public record ItemEvidenceView(Long id, String materialRevisionId, String artifactId,
+                                   String locatorType, String locator, String quote,
+                                   String createdBy, Instant createdAt) {
+    }
+
+    public record ApplicabilityView(Long id, String dimension, String operator, String value,
+                                    String startValue, String endValue, String unit, Long evidenceId,
+                                    boolean confirmed, String confirmedBy, Instant confirmedAt) {
+    }
+
+    /** evidenceVisible=false 表示仅结论授权可见，证据与原文位置按来源资料实时鉴权。 */
+    public record ItemRevisionView(String id, String itemId, int revisionNo, String title,
+                                   String conclusion, String applicabilitySummary, String status,
+                                   String sensitivity, boolean needsVerification,
+                                   String effectiveScopeSnapshot, boolean evidenceStale,
+                                   boolean evidenceVisible, List<ItemEvidenceView> evidence,
+                                   List<ApplicabilityView> applicability,
+                                   List<ClassificationSelection> businessDomains,
+                                   List<ClassificationSelection> contentTypes,
+                                   String primaryBusinessDomain, String primaryContentType,
+                                   String createdBy, Instant createdAt, Instant submittedAt,
+                                   String reviewedBy, Instant reviewedAt, String reviewComment,
+                                   Instant publishedAt, String upstreamAnalysisRunId) {
+    }
+
+    public record ItemGrantView(Long id, String itemRevisionId, String subjectType, String subjectId,
+                                String status, String grantedBy, Instant createdAt,
+                                String revokedBy, Instant revokedAt, String revokeReason) {
+    }
+
+    public record RelationView(Long id, String sourceItemRevisionId, String targetItemRevisionId,
+                               String relationType, String status, Long sourceEvidenceId,
+                               Long targetEvidenceId, String proposedBy, Instant createdAt,
+                               String confirmedBy, Instant confirmedAt, String comment) {
+    }
 }

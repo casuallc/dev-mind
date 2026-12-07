@@ -11,10 +11,15 @@ import com.devmind.knowledge.dto.KnowledgeViews.ArtifactView;
 import com.devmind.knowledge.dto.KnowledgeViews.ClassificationView;
 import com.devmind.knowledge.dto.KnowledgeViews.ClassificationsView;
 import com.devmind.knowledge.dto.KnowledgeViews.GrantView;
+import com.devmind.knowledge.dto.KnowledgeViews.ItemDetailView;
+import com.devmind.knowledge.dto.KnowledgeViews.ItemGrantView;
+import com.devmind.knowledge.dto.KnowledgeViews.ItemRevisionView;
+import com.devmind.knowledge.dto.KnowledgeViews.ItemView;
 import com.devmind.knowledge.dto.KnowledgeViews.MaterialDetailView;
 import com.devmind.knowledge.dto.KnowledgeViews.MaterialView;
 import com.devmind.knowledge.dto.KnowledgeViews.OutlineView;
 import com.devmind.knowledge.dto.KnowledgeViews.ParseRunView;
+import com.devmind.knowledge.dto.KnowledgeViews.RelationView;
 import com.devmind.knowledge.dto.KnowledgeViews.ReceiptView;
 import com.devmind.knowledge.dto.KnowledgeViews.RevisionView;
 import com.devmind.knowledge.dto.KnowledgeViews.SearchHitView;
@@ -26,6 +31,9 @@ import com.devmind.knowledge.model.KnowledgeArtifactEntity;
 import com.devmind.knowledge.model.KnowledgeBusinessDomainEntity;
 import com.devmind.knowledge.model.KnowledgeContentTypeEntity;
 import com.devmind.knowledge.model.KnowledgeIngestAnomalyEntity;
+import com.devmind.knowledge.model.KnowledgeItemEntity;
+import com.devmind.knowledge.model.KnowledgeItemRevisionEntity;
+import com.devmind.knowledge.model.KnowledgeItemStatus;
 import com.devmind.knowledge.model.KnowledgeMaterialEntity;
 import com.devmind.knowledge.model.KnowledgeMaterialGrantEntity;
 import com.devmind.knowledge.model.KnowledgeMaterialRevisionEntity;
@@ -33,9 +41,13 @@ import com.devmind.knowledge.model.KnowledgeSubmissionEntity;
 import com.devmind.knowledge.repo.KnowledgeBusinessDomainRepository;
 import com.devmind.knowledge.repo.KnowledgeContentTypeRepository;
 import com.devmind.knowledge.repo.KnowledgeIngestAnomalyRepository;
+import com.devmind.knowledge.repo.KnowledgeItemGrantRepository;
+import com.devmind.knowledge.repo.KnowledgeItemRepository;
+import com.devmind.knowledge.repo.KnowledgeItemRevisionRepository;
 import com.devmind.knowledge.repo.KnowledgeMaterialGrantRepository;
 import com.devmind.knowledge.repo.KnowledgeMaterialRepository;
 import com.devmind.knowledge.repo.KnowledgeMaterialRevisionRepository;
+import com.devmind.knowledge.repo.KnowledgeRelationRepository;
 import com.devmind.knowledge.repo.KnowledgeSubmissionRepository;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -82,6 +94,12 @@ public class KnowledgeAccessGateway {
     private final KnowledgeAuthorizationService authorization;
     private final KnowledgeAuditService audit;
     private final KnowledgeViewAssembler views;
+    private final KnowledgeItemRepository itemRepo;
+    private final KnowledgeItemRevisionRepository itemRevisionRepo;
+    private final KnowledgeItemGrantRepository itemGrantRepo;
+    private final KnowledgeRelationRepository relationRepo;
+    private final KnowledgeItemAuthorizationService itemAuthorization;
+    private final KnowledgeItemViewAssembler itemViews;
     private final ObjectProvider<ManagedAttachmentContentResolver> managedResolver;
     private final KnowledgeProperties props;
     private final ObjectMapper mapper;
@@ -97,6 +115,12 @@ public class KnowledgeAccessGateway {
                                   KnowledgeAuthorizationService authorization,
                                   KnowledgeAuditService audit,
                                   KnowledgeViewAssembler views,
+                                  KnowledgeItemRepository itemRepo,
+                                  KnowledgeItemRevisionRepository itemRevisionRepo,
+                                  KnowledgeItemGrantRepository itemGrantRepo,
+                                  KnowledgeRelationRepository relationRepo,
+                                  KnowledgeItemAuthorizationService itemAuthorization,
+                                  KnowledgeItemViewAssembler itemViews,
                                   ObjectProvider<ManagedAttachmentContentResolver> managedResolver,
                                   KnowledgeProperties props,
                                   ObjectMapper mapper) {
@@ -111,6 +135,12 @@ public class KnowledgeAccessGateway {
         this.authorization = authorization;
         this.audit = audit;
         this.views = views;
+        this.itemRepo = itemRepo;
+        this.itemRevisionRepo = itemRevisionRepo;
+        this.itemGrantRepo = itemGrantRepo;
+        this.relationRepo = relationRepo;
+        this.itemAuthorization = itemAuthorization;
+        this.itemViews = itemViews;
         this.managedResolver = managedResolver;
         this.props = props;
         this.mapper = mapper;
@@ -153,6 +183,132 @@ public class KnowledgeAccessGateway {
 
     public RevisionView revision(String revisionId) {
         return views.revision(requireReadableRevision(revisionId));
+    }
+
+    // ---------------- 知识条目（FR-05） ----------------
+
+    public List<ItemView> items(String status, String domain, String contentType, Integer size) {
+        String statusFilter = status == null || status.isBlank()
+                ? null : status.trim().toUpperCase(Locale.ROOT);
+        String domainFilter = domain == null || domain.isBlank()
+                ? null : domain.trim().toUpperCase(Locale.ROOT);
+        String typeFilter = contentType == null || contentType.isBlank()
+                ? null : contentType.trim().toUpperCase(Locale.ROOT);
+        int limit = limit(size);
+        List<KnowledgeItemEntity> list = statusFilter == null
+                ? itemRepo.findAllByOrderByUpdatedAtDesc()
+                : itemRepo.findByStatusOrderByUpdatedAtDesc(statusFilter);
+        List<ItemView> out = new ArrayList<>();
+        for (KnowledgeItemEntity item : list) {
+            if (domainFilter != null && !domainFilter.equals(item.getPrimaryDomainCode())) {
+                continue;
+            }
+            if (typeFilter != null && !typeFilter.equals(item.getPrimaryContentTypeCode())) {
+                continue;
+            }
+            KnowledgeItemRevisionEntity representative = readableRepresentative(item);
+            if (representative == null) {
+                continue;
+            }
+            out.add(itemViews.item(item, representative));
+            if (out.size() >= limit) {
+                break;
+            }
+        }
+        audit.record(authorization.actor(), "knowledge-item", "-", "LIST", true, statusFilter);
+        return out;
+    }
+
+    public ItemDetailView item(String itemId) {
+        KnowledgeItemEntity item = itemRepo.findById(itemId).orElse(null);
+        if (item == null) {
+            deny("knowledge-item", itemId, "VIEW");
+            throw new DevMindException(ErrorCode.NOT_FOUND, "知识条目不存在或无权访问");
+        }
+        KnowledgeItemRevisionEntity representative = null;
+        List<ItemRevisionView> readable = new ArrayList<>();
+        for (KnowledgeItemRevisionEntity revision :
+                itemRevisionRepo.findByItemIdOrderByRevisionNoDesc(itemId)) {
+            if (!itemAuthorization.canRead(revision)) {
+                continue;
+            }
+            if (representative == null) {
+                representative = revision;
+            }
+            readable.add(itemViews.revision(revision, itemAuthorization.canReadEvidence(revision)));
+        }
+        if (representative == null) {
+            deny("knowledge-item", itemId, "VIEW");
+            throw new DevMindException(ErrorCode.NOT_FOUND, "知识条目不存在或无权访问");
+        }
+        audit.record(authorization.actor(), "knowledge-item", itemId, "VIEW", true, null);
+        return new ItemDetailView(itemViews.item(item, representative), readable);
+    }
+
+    public List<ItemRevisionView> itemRevisions(String itemId) {
+        if (!itemRepo.existsById(itemId)) {
+            deny("knowledge-item", itemId, "LIST_REVISION");
+            throw new DevMindException(ErrorCode.NOT_FOUND, "知识条目不存在或无权访问");
+        }
+        List<ItemRevisionView> out = new ArrayList<>();
+        for (KnowledgeItemRevisionEntity revision :
+                itemRevisionRepo.findByItemIdOrderByRevisionNoDesc(itemId)) {
+            if (!itemAuthorization.canRead(revision)) {
+                continue;
+            }
+            out.add(itemViews.revision(revision, itemAuthorization.canReadEvidence(revision)));
+        }
+        if (out.isEmpty()) {
+            deny("knowledge-item", itemId, "LIST_REVISION");
+            throw new DevMindException(ErrorCode.NOT_FOUND, "知识条目不存在或无权访问");
+        }
+        audit.record(authorization.actor(), "knowledge-item", itemId, "LIST_REVISION", true, null);
+        return out;
+    }
+
+    public ItemRevisionView itemRevision(String revisionId) {
+        KnowledgeItemRevisionEntity revision = itemRevisionRepo.findById(revisionId).orElse(null);
+        if (revision == null || !itemAuthorization.canRead(revision)) {
+            deny("item-revision", revisionId, "VIEW");
+            throw new DevMindException(ErrorCode.NOT_FOUND, "知识修订不存在或无权访问");
+        }
+        audit.record(authorization.actor(), "item-revision", revisionId, "VIEW", true, null);
+        return itemViews.revision(revision, itemAuthorization.canReadEvidence(revision));
+    }
+
+    public List<RelationView> itemRelations(String itemId) {
+        List<KnowledgeItemRevisionEntity> ownRevisions =
+                itemRevisionRepo.findByItemIdOrderByRevisionNoDesc(itemId);
+        if (ownRevisions.isEmpty()) {
+            deny("knowledge-item", itemId, "LIST_RELATION");
+            throw new DevMindException(ErrorCode.NOT_FOUND, "知识条目不存在或无权访问");
+        }
+        List<String> ids = ownRevisions.stream().map(KnowledgeItemRevisionEntity::getId).toList();
+        List<RelationView> out = new ArrayList<>();
+        for (var relation : relationRepo
+                .findBySourceItemRevisionIdInOrTargetItemRevisionIdInOrderByIdAsc(ids, ids)) {
+            KnowledgeItemRevisionEntity source =
+                    itemRevisionRepo.findById(relation.getSourceItemRevisionId()).orElse(null);
+            KnowledgeItemRevisionEntity target =
+                    itemRevisionRepo.findById(relation.getTargetItemRevisionId()).orElse(null);
+            if (source == null || target == null
+                    || !itemAuthorization.canRead(source) || !itemAuthorization.canRead(target)) {
+                continue;
+            }
+            out.add(itemViews.relation(relation));
+        }
+        audit.record(authorization.actor(), "knowledge-item", itemId, "LIST_RELATION", true, null);
+        return out;
+    }
+
+    public List<ItemGrantView> itemGrants(String revisionId) {
+        KnowledgeItemRevisionEntity revision = itemRevisionRepo.findById(revisionId).orElse(null);
+        if (revision == null || !itemAuthorization.canReview(revision)) {
+            deny("item-revision", revisionId, "LIST_GRANT");
+            throw new DevMindException(ErrorCode.NOT_FOUND, "知识修订不存在或无权访问");
+        }
+        return itemGrantRepo.findByItemRevisionIdOrderByCreatedAtAsc(revisionId).stream()
+                .map(itemViews::grant).toList();
     }
 
     public List<ArtifactView> artifactList(String revisionId) {
@@ -255,6 +411,36 @@ public class KnowledgeAccessGateway {
                     revision.getTitle(), m.getSourceRecordId(), snippet(matched, needle),
                     revision.getSourceLocation(), revision.getParseStatus(),
                     revisionView.businessDomains(), revisionView.contentTypes()));
+        }
+        if (hits.size() >= limit) {
+            limited = true;
+        } else {
+            for (KnowledgeItemEntity item : itemRepo.findAllByOrderByUpdatedAtDesc()) {
+                if (!KnowledgeItemStatus.PUBLISHED.equals(item.getStatus())
+                        || item.getCurrentPublishedRevisionId() == null) {
+                    continue;
+                }
+                KnowledgeItemRevisionEntity revision = itemRevisionRepo
+                        .findById(item.getCurrentPublishedRevisionId()).orElse(null);
+                if (revision == null
+                        || !KnowledgeItemStatus.PUBLISHED.equals(revision.getStatus())
+                        || !itemAuthorization.canRead(revision)) {
+                    continue;
+                }
+                String matched = firstContaining(needle, revision.getTitle(), revision.getConclusion(),
+                        revision.getApplicabilitySummary());
+                if (matched == null) {
+                    continue;
+                }
+                if (hits.size() >= limit) {
+                    limited = true;
+                    break;
+                }
+                ItemRevisionView revisionView = itemViews.revision(revision, false);
+                hits.add(new SearchHitView("ITEM", null, null, item.getId(), revision.getId(),
+                        revision.getTitle(), null, snippet(matched, needle), null, null,
+                        revisionView.businessDomains(), revisionView.contentTypes()));
+            }
         }
         audit.record(authorization.actor(), "knowledge", "-", "SEARCH", true, kw);
         return new SearchResultView(kw, hits, hits.size(), limited);
@@ -419,6 +605,17 @@ public class KnowledgeAccessGateway {
 
     // ---------------- 内部：ACL 与装配 ----------------
 
+    /** 当前用户可读的最新条目修订；用于列表与条目摘要，避免泄露不可读草稿。 */
+    private KnowledgeItemRevisionEntity readableRepresentative(KnowledgeItemEntity item) {
+        for (KnowledgeItemRevisionEntity revision :
+                itemRevisionRepo.findByItemIdOrderByRevisionNoDesc(item.getId())) {
+            if (itemAuthorization.canRead(revision)) {
+                return revision;
+            }
+        }
+        return null;
+    }
+
     private KnowledgeMaterialEntity requireReadableMaterial(String materialId) {
         KnowledgeMaterialEntity material = materials.findById(materialId).orElse(null);
         if (material == null || !authorization.canReadMaterial(material)) {
@@ -487,6 +684,15 @@ public class KnowledgeAccessGateway {
 
     private static boolean contains(String text, String needle) {
         return text != null && text.toLowerCase(Locale.ROOT).contains(needle);
+    }
+
+    private static String firstContaining(String needle, String... candidates) {
+        for (String candidate : candidates) {
+            if (contains(candidate, needle)) {
+                return candidate;
+            }
+        }
+        return null;
     }
 
     private static String snippet(String text, String needle) {
