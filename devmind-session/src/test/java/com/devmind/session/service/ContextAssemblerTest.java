@@ -105,6 +105,27 @@ class ContextAssemblerTest {
         org.junit.jupiter.api.Assertions.assertFalse(r.pkg().claudeMd().contains("## 当前任务"));
     }
 
+    /**
+     * forcePackage 回归网（2026-12-08 REQ-122/WI-86 事故）：空产出（无节/无 settings）时，
+     * forcePackage=true 也出占位包（仅托管头、无任务节）——launch 帧必须有 contextManifest，
+     * runner 才会物化覆盖共享工作树残留的 CLAUDE.local.md；forcePackage=false 维持空产出 = null。
+     */
+    @Test
+    void 空产出强制出占位包() {
+        ContextAssembler a = assembler(provider(ContextContribution.empty()));
+        // 默认重载（预览/chat 口径）：空产出 = null
+        assertNull(a.assemble(REQ, null, null, null, "任务", false));
+        // 会话装配路径：占位包
+        ContextAssembler.AssembledContext r = a.assemble(REQ, null, null, null, "任务", true);
+        String md = r.pkg().claudeMd();
+        org.junit.jupiter.api.Assertions.assertFalse(md.isBlank());
+        org.junit.jupiter.api.Assertions.assertFalse(md.contains("## 当前任务"),
+                "占位包不重复任务节（stdin 已下发）");
+        assertTrue(md.contains("Dev-Mind 上下文装配管线"));
+        assertNull(r.pkg().settingsLocalJson());
+        assertEquals(0, r.manifest().entries());
+    }
+
     private static ContextAssembler assembler(ContextProvider... providers) {
         ObjectProvider<ContextProvider> op = (ObjectProvider<ContextProvider>) Proxy.newProxyInstance(
                 ContextAssemblerTest.class.getClassLoader(),

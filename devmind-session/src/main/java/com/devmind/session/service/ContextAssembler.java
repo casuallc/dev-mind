@@ -30,8 +30,15 @@ import java.util.Map;
  * 产出，取第一个非空。</p>
  *
  * <p>空产出（无场景背景/无内容节/无 skills/无 docs/无附件 **且无 settings**）= null：不带上下文
- * 启动。CAP-52 起例外：**只有权限白名单**时必须出包（瘦上下文的执行会话靠它拿到
- * settings.local.json）。</p>
+ * 启动。两个例外：
+ * <ul>
+ *   <li>CAP-52：**只有权限白名单**时必须出包（瘦上下文的执行会话靠它拿到 settings.local.json）。</li>
+ *   <li>会话装配路径（{@code forcePackage=true}）空产出也要出**占位包**（仅托管头、无任务节）——
+ *   否则 launch 帧没有 contextManifest，runner 跳过物化，共享需求工作树里前序会话物化的
+ *   CLAUDE.local.md（如 [flow:plan] 规划 prompt）会残留并被本会话的 headless claude 当项目指令执行
+ *   （2026-12-08 REQ-122/WI-86 事故：开发会话照残留规划 prompt 重产三份规划）。占位包不重复任务说明
+ *   （taskSpec 已走 stdin），存在只为覆盖残留文件。</li>
+ * </ul>
  */
 @Service
 public class ContextAssembler {
@@ -56,10 +63,23 @@ public class ContextAssembler {
 
     /**
      * 装配。provider 抛出的 DevMindException（如场景绑定的资产已删除，严格 404）向上传播
-     * 让创建方 fail-visible；其它异常由调用方决定降级策略。
+     * 让创建方 fail-visible；其它异常由调用方决定降级策略。预览/chat 等非 launch 物化路径用本重载。
      */
     public AssembledContext assemble(ContextAssemblyRequest req, String scenarioCode, String scenarioName,
                                      String extraContextMd, String renderedTaskSpec) {
+        return assemble(req, scenarioCode, scenarioName, extraContextMd, renderedTaskSpec, false);
+    }
+
+    /**
+     * 装配。
+     *
+     * @param forcePackage true = 空产出也出占位包（仅托管头、不重复任务节），仅会话装配路径
+     *                     （create/resume/rebuild）使用——保证 launch 帧恒有 contextManifest，
+     *                     runner 物化覆盖共享工作树残留的 CLAUDE.local.md；false = 沿用
+     *                     「空产出 = null」语义
+     */
+    public AssembledContext assemble(ContextAssemblyRequest req, String scenarioCode, String scenarioName,
+                                     String extraContextMd, String renderedTaskSpec, boolean forcePackage) {
         List<ContextContribution> contribs = providers.orderedStream()
                 .map(p -> p.contribute(req))
                 .toList();
@@ -88,7 +108,7 @@ public class ContextAssembler {
         // headless claude 会在权限提示上卡死。白名单是沙箱策略，不是「上下文注入」。
         boolean contentless = !hasScenarioBg && sections.isEmpty() && skills.isEmpty()
                 && docs.isEmpty() && inputs.isEmpty();
-        if (contentless && settings == null) {
+        if (contentless && settings == null && !forcePackage) {
             return null;
         }
 

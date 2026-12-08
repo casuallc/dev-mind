@@ -61,9 +61,16 @@ class SessionContextServiceTest {
     }
 
     @Test
-    void 无命中装配为null() {
+    void 会话路径空产出也出占位包() {
+        // 2026-12-08 REQ-122/WI-86 事故回归：空产出（无命中/无白名单）也出占位包，
+        // 保证 launch 帧恒有 manifest、runner 物化覆盖共享工作树残留的 CLAUDE.local.md；
+        // 占位包仅托管头，不重复任务节
         SessionContextService svc = newSvc(repoWith(null), null, null, stub(ContextContribution.empty()));
-        assertNull(svc.prepare("s1", null, null, "任务", null, null, null));
+        SessionContextService.Prepared p = svc.prepare("s1", null, null, "任务", null, null, null);
+        assertTrue(p.manifest().totalBytes() > 0);
+        Optional<ContextPackage> pkg = svc.find("s1");
+        assertTrue(pkg.isPresent());
+        assertFalse(pkg.get().claudeMd().contains("## 当前任务"));
         assertTrue(svc.find("unknown").isEmpty());
     }
 
@@ -134,9 +141,9 @@ class SessionContextServiceTest {
     }
 
     @Test
-    void 开发会话重建按瘦口径装配且不带包() {
-        // 重建（TTL 过期后 runner 重拉）必须与创建时同口径：projectAuto=false、知识/附件全空，
-        // 且没有权限白名单时不为空包出包（瘦上下文本来就没有内容节）
+    void 开发会话重建按瘦口径装配且出占位包() {
+        // 重建（TTL 过期后 runner 重拉）必须与创建时同口径：projectAuto=false、知识/附件全空；
+        // 空产出仍出占位包（仅托管头），保证物化覆盖共享工作树残留的 CLAUDE.local.md
         List<com.devmind.common.agent.exec.ContextAssemblyRequest> seen = new ArrayList<>();
         ContextProvider capture = req -> {
             seen.add(req);
@@ -147,7 +154,9 @@ class SessionContextServiceTest {
         ent.setTaskSpec("[flow:dev]\n开发任务");
         SessionContextService svc = newSvc(repoWith(ent), null, null, capture);
 
-        assertTrue(svc.find("s4").isEmpty());
+        Optional<ContextPackage> pkg = svc.find("s4");
+        assertTrue(pkg.isPresent(), "空产出也出占位包（覆盖残留注入块）");
+        assertFalse(pkg.get().claudeMd().contains("## 当前任务"), "占位包不重复任务节");
         assertEquals(1, seen.size());
         assertFalse(seen.get(0).projectAuto());
         assertTrue(seen.get(0).scenarioKnowledgeBaseIds().isEmpty(), "执行会话不检索场景知识库");

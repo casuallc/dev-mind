@@ -139,7 +139,7 @@ public class SessionContextService implements ContextPackageProvider, ChatContex
                 scenario != null ? scenario.getCode() : null,
                 scenario != null ? scenario.getName() : null,
                 scenario != null ? scenario.getExtraContextMd() : null,
-                renderedTaskSpec);
+                renderedTaskSpec, true);
         return a != null ? new Prepared(a.manifest(), a.snapshotJson()) : null;
     }
 
@@ -173,7 +173,7 @@ public class SessionContextService implements ContextPackageProvider, ChatContex
                 List.of(), rendered,
                 contextProjectId != null, false);
         ContextAssembler.AssembledContext a = assembleAndCache(chatId, req, s.getCode(), s.getName(),
-                s.getExtraContextMd(), rendered);
+                s.getExtraContextMd(), rendered, false);
         return a != null
                 ? new PreparedContext(a.manifest(), a.snapshotJson(), rendered)
                 : new PreparedContext(null, null, rendered);
@@ -267,12 +267,19 @@ public class SessionContextService implements ContextPackageProvider, ChatContex
         return out;
     }
 
-    /** 装配 + 缓存（供 prepare/find 共用）；空产出返回 null 不缓存。 */
+    /**
+     * 装配 + 缓存（供 prepare/find 共用）；空产出返回 null 不缓存。
+     *
+     * <p>会话路径恒传 {@code forcePackage=true}：空产出也出占位包，保证 launch 帧带
+     * contextManifest、runner 物化覆盖共享工作树残留的 CLAUDE.local.md（否则残留的规划注入块
+     * 会被本会话执行，2026-12-08 REQ-122/WI-86 事故）。chat 路径传 false 沿用「空产出 = null」。</p>
+     */
     private ContextAssembler.AssembledContext assembleAndCache(String id, ContextAssemblyRequest req,
                                                                String scenarioCode, String scenarioName,
-                                                               String extraContextMd, String renderedTaskSpec) {
+                                                               String extraContextMd, String renderedTaskSpec,
+                                                               boolean forcePackage) {
         ContextAssembler.AssembledContext a = assembler.assemble(req, scenarioCode, scenarioName,
-                extraContextMd, renderedTaskSpec);
+                extraContextMd, renderedTaskSpec, forcePackage);
         if (a != null) {
             cache.put(id, new Cached(a.pkg(), System.currentTimeMillis()));
         }
