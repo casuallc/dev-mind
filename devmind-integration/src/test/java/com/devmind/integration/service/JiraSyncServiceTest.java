@@ -14,6 +14,8 @@ import com.devmind.integration.model.JiraSyncConfigEntity;
 import com.devmind.integration.repo.ExternalLinkRepository;
 import com.devmind.integration.repo.IntegrationRepository;
 import com.devmind.integration.repo.JiraSyncConfigRepository;
+import com.devmind.integration.repo.UserPlatformAccountRepository;
+import com.devmind.integration.model.UserPlatformAccountEntity;
 import com.devmind.project.RequirementService;
 import com.devmind.project.dto.JiraManagedFields;
 import com.devmind.project.dto.RequirementView;
@@ -58,6 +60,8 @@ class JiraSyncServiceTest {
     private FakeIntegrationService integrationService;
     private FakeEventPublisher eventPublisher;
     private Map<String, ExternalLinkEntity> linkStore;
+    /** CAP-19 FR-10：integrationId|username → userId 的绑定表（user_platform_accounts fake） */
+    private Map<String, String> accountBindings;
     private JiraSyncService service;
 
     // ---------------- fakes ----------------
@@ -120,7 +124,8 @@ class JiraSyncServiceTest {
         }
 
         @Override
-        public synchronized RequirementView createFromJira(String projectId, JiraManagedFields f) {
+        public synchronized RequirementView createFromJira(String projectId, JiraManagedFields f,
+                                                           String ownerId) {
             String id = "req-" + (++seq);
             RequirementEntity e = new RequirementEntity();
             e.setId(id);
@@ -128,14 +133,23 @@ class JiraSyncServiceTest {
             e.setStatus(RequirementEntity.STATUS_DRAFT);
             e.setSource(RequirementEntity.SOURCE_JIRA);
             applyJira(e, f);
+            if (ownerId != null && !ownerId.isBlank()) {
+                e.setOwnerId(ownerId);
+            }
             store.put(id, e);
             return toView(e);
         }
 
         @Override
-        public RequirementView syncFromJira(String projectId, String requirementId, JiraManagedFields f) {
+        public RequirementView syncFromJira(String projectId, String requirementId, JiraManagedFields f,
+                                            String ownerId) {
             RequirementEntity e = requireEntity(projectId, requirementId);
             applyJira(e, f);
+            // 与真实通道一致：ownerId 仅回填空缺，已有人工指派不覆盖
+            if (ownerId != null && !ownerId.isBlank()
+                    && (e.getOwnerId() == null || e.getOwnerId().isBlank())) {
+                e.setOwnerId(ownerId);
+            }
             return toView(e);
         }
 
@@ -222,6 +236,7 @@ class JiraSyncServiceTest {
         integrationService = new FakeIntegrationService(integration);
         eventPublisher = new FakeEventPublisher();
         linkStore = new HashMap<>();
+        accountBindings = new HashMap<>();
 
         Map<Long, JiraSyncConfigEntity> cfgStore = new HashMap<>(Map.of(1L, cfg));
         JiraSyncConfigRepository configRepo = proxy(JiraSyncConfigRepository.class, (p, m, args) ->
@@ -264,16 +279,35 @@ class JiraSyncServiceTest {
             @Override public JiraSyncService getObject() { return holder[0]; }
             @Override public Iterator<JiraSyncService> iterator() { return List.of(holder[0]).iterator(); }
         };
+        UserPlatformAccountRepository accountRepo = proxy(UserPlatformAccountRepository.class, (p, m, args) ->
+                switch (m.getName()) {
+                    case "findByIntegrationIdAndUsername" -> {
+                        String uid = accountBindings.get(args[0] + "|" + args[1]);
+                        if (uid == null) {
+                            yield Optional.empty();
+                        }
+                        UserPlatformAccountEntity a = new UserPlatformAccountEntity();
+                        a.setUserId(uid);
+                        yield Optional.of(a);
+                    }
+                    default -> throw new UnsupportedOperationException(m.getName());
+                });
         holder[0] = new JiraSyncService(configRepo, integrationRepo, linkRepo, integrationService,
                 null, requirementService, null, null, eventPublisher, List.of(connector),
-                new JiraWriteGuard(), self);
+                new JiraWriteGuard(), self, accountRepo);
         service = holder[0];
     }
 
     private IntegrationConnector.JiraIssue issue(String key, String summary, Instant updated) {
+        return issue(key, summary, updated, "lisi");
+    }
+
+    private IntegrationConnector.JiraIssue issue(String key, String summary, Instant updated,
+                                                 String assigneeName) {
         return new IntegrationConnector.JiraIssue(key, summary, "描述 " + key, "Bug", "High",
                 List.of("ai"), "Open", updated, updated, "张三",
-                "李四", LocalDate.parse("2026-09-30"), List.of("1.0", "1.1"), 7200L, 3600L);
+                "李四", LocalDate.parse("2026-09-30"), List.of("1.0", "1.1"), 7200L, 3600L,
+                assigneeName);
     }
 
     private IssuePage page(int startAt, int total, IntegrationConnector.JiraIssue... issues) {
@@ -302,7 +336,7 @@ class JiraSyncServiceTest {
 
     private String typeOf(String issueType) {
         return JiraSyncService.requirementType(new IntegrationConnector.JiraIssue("K-1", "s", null, issueType,
-                null, List.of(), null, T1, T1, null, null, null, List.of(), null, null));
+                null, List.of(), null, T1, T1, null, null, null, List.of(), null, null, null));
     }
 
     @Test
@@ -381,6 +415,46 @@ class JiraSyncServiceTest {
     }
 
     @Test
+    void 导入时经办人绑定平台账号则落负责人() {
+        accountBindings.put("7|lisi", "u-lisi");
+        connector.pages.add(page(0, 1, issue("PROJ-1", "登录页报错", T1)));
+
+        service.doSync(1L);
+
+        assertEquals("u-lisi", requirementService.store.get("req-1").getOwnerId());
+    }
+
+    @Test
+    void 经办人未绑定平台账号则负责人留空() {
+        connector.pages.add(page(0, 1, issue("PROJ-1", "登录页报错", T1)));
+
+        service.doSync(1L);
+
+        assertNull(requirementService.store.get("req-1").getOwnerId());
+    }
+
+    @Test
+    void 同步刷新仅在负责人为空时回填且不覆盖人工指派() {
+        // 首轮未绑定：ownerId 留空
+        connector.pages.add(page(0, 1, issue("PROJ-1", "登录页报错", T1)));
+        service.doSync(1L);
+        RequirementEntity stored = requirementService.store.get("req-1");
+        assertNull(stored.getOwnerId());
+
+        // 绑定账号后第二轮：空 ownerId 被回填
+        accountBindings.put("7|lisi", "u-lisi");
+        connector.pages.add(page(0, 1, issue("PROJ-1", "登录页报错", T2)));
+        service.doSync(1L);
+        assertEquals("u-lisi", stored.getOwnerId());
+
+        // 人工改派后：同步绝不覆盖
+        stored.setOwnerId("human-owner");
+        connector.pages.add(page(0, 1, issue("PROJ-1", "登录页报错", T2)));
+        service.doSync(1L);
+        assertEquals("human-owner", stored.getOwnerId());
+    }
+
+    @Test
     void 进入流程的需求托管字段仍刷新本地字段不动() {
         connector.pages.add(page(0, 1, issue("PROJ-1", "旧标题", T1)));
         service.doSync(1L);
@@ -390,7 +464,7 @@ class JiraSyncServiceTest {
 
         IntegrationConnector.JiraIssue changed = new IntegrationConnector.JiraIssue("PROJ-1", "新标题",
                 "新描述", "Bug", "Highest", List.of(), "In Progress", T1, T2, "张三",
-                "王五", null, List.of(), null, null);
+                "王五", null, List.of(), null, null, "wangwu");
         connector.pages.add(page(0, 1, changed));
         JiraSyncRunView result = service.doSync(1L);
 

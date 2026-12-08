@@ -91,7 +91,8 @@ public final class JiraIssueMapper {
                 parseDate(text(f, "duedate")),
                 versionNames(f),
                 seconds(f, "timeoriginalestimate"),
-                seconds(f, "timespent"));
+                seconds(f, "timespent"),
+                accountName(f, "assignee"));
     }
 
     /**
@@ -289,6 +290,19 @@ public final class JiraIssueMapper {
     private static String userName(JsonNode fields, String object) {
         String displayName = nestedText(fields, object, "displayName");
         return displayName != null ? displayName : nestedText(fields, object, "name");
+    }
+
+    /**
+     * 用户对象取登录名（CAP-19 FR-10 负责人映射键）：name（Server）→ key（Server）→ accountId（Cloud）；
+     * 与 user_platform_accounts.username（BASIC 登录名）同口径；未指派返回 null
+     */
+    private static String accountName(JsonNode fields, String object) {
+        String name = nestedText(fields, object, "name");
+        if (name != null) {
+            return name;
+        }
+        String key = nestedText(fields, object, "key");
+        return key != null ? key : nestedText(fields, object, "accountId");
     }
 
     /** fixVersions 是对象数组 [{"name":"1.0",...}]，取 name 拼接；缺失返回空表 */

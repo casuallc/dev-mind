@@ -45,7 +45,8 @@ import java.util.regex.Matcher;
  * rollup 不覆盖这两个人工终态。
  * 来源（source）：LOCAL 自建 / JIRA 同步。JIRA 来源的托管字段（title/description/type/priority/
  * assignee/reporter/labels/fixVersions/dueDate/externalKey）本地只读——公共 update 静默忽略，
- * 仅同步通道 createFromJira/syncFromJira 可写；本地字段 status/ownerId/docId 同步绝不动。
+ * 仅同步通道 createFromJira/syncFromJira 可写；本地字段 status/docId 同步绝不动，
+ * ownerId 仅在为空时由同步回填（Jira 经办人映射到平台账号，CAP-19 FR-10），已有人工指派绝不覆盖。
  */
 @Service
 public class RequirementService {
@@ -220,27 +221,38 @@ public class RequirementService {
     }
 
     /** Jira 同步专用创建：source=JIRA，托管字段全部落列（标题/描述为 Jira 原文，无前缀无尾注）；
-     *  创建/更新时间取 issue 自身的 created/updated（缺省回退当前时刻）。 */
-    public synchronized RequirementView createFromJira(String projectId, JiraManagedFields f) {
+     *  创建/更新时间取 issue 自身的 created/updated（缺省回退当前时刻）。
+     *  ownerId 为 Jira 经办人映射到的平台用户（CAP-19 FR-10，映射不到传 null 保持空）。 */
+    public synchronized RequirementView createFromJira(String projectId, JiraManagedFields f, String ownerId) {
         requireProject(projectId);
         RequirementEntity e = newRequirement(projectId);
         e.setSource(RequirementEntity.SOURCE_JIRA);
         applyJiraFields(e, f);
+        if (ownerId != null && !ownerId.isBlank()) {
+            e.setOwnerId(ownerId);
+        }
         if (f.issueCreated() != null) e.setCreatedAt(f.issueCreated());
         e.setUpdatedAt(f.issueUpdated() != null ? f.issueUpdated() : e.getCreatedAt());
         requirementRepo.save(e);
-        log.info("需求已由 Jira 导入: projectId={} code={} key={}", projectId, code(e.getSeq()), f.externalKey());
+        log.info("需求已由 Jira 导入: projectId={} code={} key={} owner={}", projectId, code(e.getSeq()),
+                f.externalKey(), ownerId);
         return toView(e, null, null);
     }
 
     /**
      * Jira 同步专用更新：无条件刷新托管字段（本地只读不会冲突），
-     * 更新时间取 issue 自身的 updated；本地字段 status/ownerId/docId 绝不动。
+     * 更新时间取 issue 自身的 updated；本地字段 status/docId 不动，
+     * ownerId 仅在当前为空且本次映射到平台用户时回填（已有人工指派绝不覆盖，CAP-19 FR-10）。
      */
-    public RequirementView syncFromJira(String projectId, String requirementId, JiraManagedFields f) {
+    public RequirementView syncFromJira(String projectId, String requirementId, JiraManagedFields f,
+                                        String ownerId) {
         RequirementEntity e = requireEntity(projectId, requirementId);
         e.setSource(RequirementEntity.SOURCE_JIRA);
         applyJiraFields(e, f);
+        if (ownerId != null && !ownerId.isBlank()
+                && (e.getOwnerId() == null || e.getOwnerId().isBlank())) {
+            e.setOwnerId(ownerId);
+        }
         e.setUpdatedAt(f.issueUpdated() != null ? f.issueUpdated() : Instant.now());
         return toView(requirementRepo.save(e), null, null);
     }

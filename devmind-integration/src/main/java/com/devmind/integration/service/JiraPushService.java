@@ -736,7 +736,7 @@ public class JiraPushService {
         link.setCreatedAt(Instant.now());
         linkRepo.save(link);
         // 关联即托管：source=JIRA + externalKey + 托管字段立即以 Jira 值刷新（一步完成）
-        requirementService.syncFromJira(projectId, requirement.getId(), JiraSyncService.managedFields(issue));
+        requirementService.syncFromJira(projectId, requirement.getId(), JiraSyncService.managedFields(issue), null);
     }
 
     /** issueKey 归一化与形态校验（trim + 大写）；非法格式 400 并给出示例 */
@@ -787,7 +787,7 @@ public class JiraPushService {
         }
         link.setStatus(issue.status());
         linkRepo.save(link);
-        requirementService.syncFromJira(projectId, requirementId, JiraSyncService.managedFields(issue));
+        requirementService.syncFromJira(projectId, requirementId, JiraSyncService.managedFields(issue), null);
         integrationService.recordCall(integration.getId(), ACTION_REFRESH,
                 ExternalLinkEntity.INTERNAL_REQUIREMENT, requirementId, true, null);
         log.info("Jira issue {} 手动刷新完成: requirement={} status={}",

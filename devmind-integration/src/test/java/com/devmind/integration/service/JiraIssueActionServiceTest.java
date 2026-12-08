@@ -126,7 +126,7 @@ class JiraIssueActionServiceTest {
 
         @Override
         public com.devmind.project.dto.RequirementView syncFromJira(String projectId, String requirementId,
-                                                                    JiraManagedFields f) {
+                                                                    JiraManagedFields f, String ownerId) {
             RequirementEntity e = requireEntity(projectId, requirementId);
             e.setTitle(f.title());
             return null;
@@ -259,7 +259,7 @@ class JiraIssueActionServiceTest {
         stored.setStatus(RequirementEntity.STATUS_IN_PROGRESS); // 本地流程中
         connector.refreshPage = new IssuePage(0, 1, 1, List.of(
                 new JiraIssue("PROJ-1", "Jira 新标题", "描述", "Bug", "High", List.of(), "Done",
-                        T1, T1, "张三", "李四", null, List.of(), 7200L, 5400L)));
+                        T1, T1, "张三", "李四", null, List.of(), 7200L, 5400L, null)));
 
         JiraTransitionResultView result = service.transit("p1", "req-jira", "21");
 
@@ -278,7 +278,7 @@ class JiraIssueActionServiceTest {
     void 登记工时成功并刷新() {
         connector.refreshPage = new IssuePage(0, 1, 1, List.of(
                 new JiraIssue("PROJ-1", "标题", "描述", "Bug", "High", List.of(), "In Progress",
-                        T1, T1, "张三", "李四", null, List.of(), 7200L, 9000L)));
+                        T1, T1, "张三", "李四", null, List.of(), 7200L, 9000L, null)));
 
         var result = service.logWork("p1", "req-jira", 5400L, "AI 会话执行");
 
@@ -316,7 +316,7 @@ class JiraIssueActionServiceTest {
         // 默认 transitions：[11 开始处理→In Progress] 不命中，[21 完成→Done] toStatus 命中
         connector.refreshPage = new IssuePage(0, 1, 1, List.of(
                 new JiraIssue("PROJ-1", "标题", "描述", "Bug", "High", List.of(), "Done",
-                        T1, T1, "张三", "李四", null, List.of(), 7200L, 3600L)));
+                        T1, T1, "张三", "李四", null, List.of(), 7200L, 3600L, null)));
 
         var result = service.resolveOnAcceptance("p1", "req-jira", 3600L, "验收通过");
 

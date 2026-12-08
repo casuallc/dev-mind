@@ -138,12 +138,14 @@ public interface IntegrationConnector {
     record IssuePage(int startAt, int maxResults, int total, List<JiraIssue> issues) {}
 
     /** 通用 issue 视图（命名对齐 Jira 字段；后续其他 issue 平台复用时映射到同一结构）；
-     *  originalEstimateSec/timeSpentSec 为 time tracking 秒数（CAP-27，实例未启用工时跟踪时为 null） */
+     *  originalEstimateSec/timeSpentSec 为 time tracking 秒数（CAP-27，实例未启用工时跟踪时为 null）；
+     *  assignee 为展示名（displayName 优先），assigneeName 为登录名（name→key→accountId，
+     *  用于 user_platform_accounts.username 映射需求负责人，CAP-19 FR-10） */
     record JiraIssue(String key, String summary, String description, String issueType,
                      String priority, List<String> labels, String status,
                      Instant created, Instant updated, String reporter,
                      String assignee, LocalDate dueDate, List<String> fixVersions,
-                     Long originalEstimateSec, Long timeSpentSec) {}
+                     Long originalEstimateSec, Long timeSpentSec, String assigneeName) {}
 
     /** issue 工作流转换（CAP-19 FR-08）：id=转换 id（执行时回传），name=转换名，toStatus=目标状态名 */
     record IssueTransition(String id, String name, String toStatus) {}

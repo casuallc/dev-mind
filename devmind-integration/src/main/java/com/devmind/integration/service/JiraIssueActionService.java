@@ -292,7 +292,7 @@ public class JiraIssueActionService {
             JiraIssue issue = page.issues().get(0);
             ref.link().setStatus(issue.status());
             linkRepo.save(ref.link());
-            requirementService.syncFromJira(projectId, requirementId, JiraSyncService.managedFields(issue));
+            requirementService.syncFromJira(projectId, requirementId, JiraSyncService.managedFields(issue), null);
             return issue.status();
         } catch (Exception e) {
             // 刷新失败不回滚转换——远端已生效，下一轮同步会补齐

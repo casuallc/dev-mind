@@ -54,7 +54,7 @@ JiraSyncService ──→ Requirement（DRAFT，标题 [PROJ-123] summary）
     + external_links 登记（external_url = `<base>/browse/<KEY>`，status = issue 状态）；
   - 已导入 → 托管字段（标题/描述/类型/优先级/经办人/报告人/标签/修复版本/截止日期）
     无条件刷新（本地只读无冲突），updatedAt 同步为 issue updated；
-    本地字段 status/ownerId/docId 绝不动。
+    本地字段 status/docId 绝不动，ownerId 仅在为空时按 FR-10 映射回填。
 - **FR-06 可观测**：每轮 `recordCall("jira_sync")` 落审计；有新增/刷新或失败时发领域事件
   `integration.jira.synced`（→ 通知中心"集成"事件，emit 去重窗口防轮询刷屏）；
   配置视图回显 lastSyncAt / lastImported / lastUpdatedCount / lastError。
@@ -81,6 +81,13 @@ JiraSyncService ──→ Requirement（DRAFT，标题 [PROJ-123] summary）
   字节流），inline + `Cache-Control: private, max-age=300`。`<img>` 直拼 `?access_token=`
   鉴权（复用 CAP-32 JwtAuthFilter GET 回退），无需 blob 中转。图片不落平台存储、
   不随同步搬运，查看时 Jira 须可达；wiki 其他语法（h2./{code} 等）仍按纯文本展示。
+- **FR-10 经办人 → 需求负责人映射**（2026-12-08 新增）：issue 经办人登录名
+  （`assignee.name`→`key`→`accountId`，与 CAP-47 可指派用户的 `name` 同口径）经
+  `user_platform_accounts`（integration + username 精确匹配）映射到平台用户，
+  导入时写入需求 `ownerId`；同步刷新时**仅在 ownerId 为空时回填**，已有人工指派
+  绝不覆盖（status/docId 仍为同步绝不动的本地字段）。映射不到（未绑定账号/
+  未指派）保持空——异步自动起会话的归属由 CAP-42 FR-06 回退链的项目级兜底接管。
+  解决「Jira 同步需求 ownerId=null + createdBy=local → 规划完自动起开发会话 409」。
 
 ## 3. 关键设计
 
@@ -90,8 +97,9 @@ JiraSyncService ──→ Requirement（DRAFT，标题 [PROJ-123] summary）
 - **新表而非复用 integration_bindings**：后者 `repo_id` 非空且 bind() 校验是 GitLab 在用的
   路径；Jira 同步配置与仓库正交，独立成表互不干扰。
 - **更新边界 = 托管字段**：Jira 托管字段本地只读、同步无条件刷新（含需求时间取 issue
-  自身 created/updated，列表排序与 Jira 一致）；status/ownerId/docId 为本地字段，
-  同步绝不动，人工接管状态机。FR-08 回写同样守此边界：平台执行 Jira 转换只改远端 +
+  自身 created/updated，列表排序与 Jira 一致）；status/docId 为本地字段，
+  同步绝不动，人工接管状态机；ownerId 例外地走「仅空回填」（FR-10，不覆盖人工指派）。
+  FR-08 回写同样守此边界：平台执行 Jira 转换只改远端 +
   刷新托管字段/remoteStatus，**不回写本地需求 status**（两边状态机独立，本地由
   FlowActions 人工流转）。
 - **全量重拉而非增量水印**（2026-09 口径调整）：过滤条件就是配置里看得见的

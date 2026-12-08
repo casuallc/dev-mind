@@ -209,7 +209,8 @@ class JiraPushServiceTest {
         }
 
         @Override
-        public RequirementView syncFromJira(String projectId, String requirementId, JiraManagedFields f) {
+        public RequirementView syncFromJira(String projectId, String requirementId, JiraManagedFields f,
+                                            String ownerId) {
             RequirementEntity e = requireEntity(projectId, requirementId);
             syncedFields.add(f);
             e.setSource(RequirementEntity.SOURCE_JIRA);
@@ -296,7 +297,7 @@ class JiraPushServiceTest {
         connector.priorities = List.of(new PriorityRef("2", "High"));
         connector.readback = new JiraIssue("PROJ-123", "支持导出对账单", "描述", "需求", "High",
                 List.of("ai"), "待处理", T1, T1, "张三", "李四",
-                LocalDate.parse("2026-10-31"), List.of(), null, null);
+                LocalDate.parse("2026-10-31"), List.of(), null, null, null);
 
         integrationService = new FakeIntegrationService(integration);
         eventPublisher = new FakeEventPublisher();
@@ -783,7 +784,7 @@ class JiraPushServiceTest {
         link("p1", "req-local", "PROJ-123");
         requirementService.store.get("req-local").setSource(RequirementEntity.SOURCE_JIRA);
         connector.readback = new JiraIssue("PROJ-123", "Jira 新标题", "新描述", "任务", "Medium",
-                List.of(), "In Progress", T1, T1, "张三", "王五", null, List.of("1.0"), 3600L, 1800L);
+                List.of(), "In Progress", T1, T1, "张三", "王五", null, List.of("1.0"), 3600L, 1800L, null);
 
         JiraPushResultView result = service.refresh("p1", "req-local");
 

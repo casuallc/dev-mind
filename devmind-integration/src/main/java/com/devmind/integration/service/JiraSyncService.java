@@ -21,6 +21,7 @@ import com.devmind.integration.model.JiraSyncConfigEntity;
 import com.devmind.integration.repo.ExternalLinkRepository;
 import com.devmind.integration.repo.IntegrationRepository;
 import com.devmind.integration.repo.JiraSyncConfigRepository;
+import com.devmind.integration.repo.UserPlatformAccountRepository;
 import com.devmind.project.ProjectService;
 import com.devmind.project.RequirementService;
 import com.devmind.project.dto.JiraManagedFields;
@@ -45,7 +46,9 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * 不加其他过滤，重复由幂等兜住。
  * 需求的创建/更新时间取 Jira issue 自身的 created/updated；
  * Jira 托管字段（标题/描述/类型/优先级/经办人/报告人/标签/修复版本/截止日期）始终随同步刷新
- * （本地只读，无覆盖冲突）；本地字段 status/ownerId/docId 同步绝不动。
+ * （本地只读，无覆盖冲突）；本地字段 status/docId 同步绝不动；
+ * ownerId 仅在为空时回填——经办人登录名经 user_platform_accounts 映射到平台用户（CAP-19 FR-10），
+ * 已有人工指派绝不覆盖。
  */
 @Service
 public class JiraSyncService {
@@ -75,6 +78,8 @@ public class JiraSyncService {
     private final JiraWriteGuard writeGuard;
     /** 自注入代理：upsertIssue 的独立事务边界需要走代理（直接 this 调用会绕过 @Transactional） */
     private final ObjectProvider<JiraSyncService> self;
+    /** CAP-19 FR-10：经办人登录名 → 平台用户映射（user_platform_accounts.username） */
+    private final UserPlatformAccountRepository accountRepo;
 
     /** 全局防重入闸（单实例部署）：tick 与手动同步共用 */
     private final AtomicBoolean running = new AtomicBoolean(false);
@@ -90,7 +95,8 @@ public class JiraSyncService {
                            DomainEventPublisher eventPublisher,
                            List<IntegrationConnector> connectorList,
                            JiraWriteGuard writeGuard,
-                           ObjectProvider<JiraSyncService> self) {
+                           ObjectProvider<JiraSyncService> self,
+                           UserPlatformAccountRepository accountRepo) {
         this.configRepo = configRepo;
         this.integrationRepo = integrationRepo;
         this.linkRepo = linkRepo;
@@ -103,6 +109,7 @@ public class JiraSyncService {
         this.connectorList = connectorList;
         this.writeGuard = writeGuard;
         this.self = self;
+        this.accountRepo = accountRepo;
     }
 
     // ---------------- 配置 CRUD ----------------
@@ -312,7 +319,8 @@ public class JiraSyncService {
         ExternalLinkEntity link = existing.get();
         link.setStatus(issue.status());
         linkRepo.save(link);
-        // Jira 托管字段始终随同步刷新（本地只读无冲突）；本地字段 status/ownerId/docId 不动
+        // Jira 托管字段始终随同步刷新（本地只读无冲突）；本地字段 status/docId 不动，
+        // ownerId 仅在为空时按经办人映射回填（CAP-19 FR-10）
         if (ExternalLinkEntity.INTERNAL_REQUIREMENT.equals(link.getInternalType())) {
             // REQ-27 自愈：link 指向的需求可能已被删除（删除时清理漏网/历史脏数据）——
             // 「残留 link 命中幂等 → syncFromJira 抛 NOT_FOUND → 永远 SKIPPED」是已实锤的死角。
@@ -331,7 +339,9 @@ public class JiraSyncService {
                 return UpsertOutcome.SKIPPED;
             }
             try {
-                requirementService.syncFromJira(cfg.getProjectId(), link.getInternalId(), managedFields(issue));
+                JiraManagedFields f = managedFields(issue);
+                requirementService.syncFromJira(cfg.getProjectId(), link.getInternalId(), f,
+                        resolveAssigneeOwner(integration, f));
                 return UpsertOutcome.UPDATED;
             } catch (DevMindException e) {
                 log.info("Jira issue {} 对应需求不可用（{}），跳过刷新", issue.key(), e.getMessage());
@@ -342,7 +352,9 @@ public class JiraSyncService {
 
     /** 无 link 路径：建需求 + 登记 link（REQ-27 自愈重导入与首次导入共用） */
     private UpsertOutcome importNew(JiraSyncConfigEntity cfg, IntegrationEntity integration, JiraIssue issue) {
-        RequirementView req = requirementService.createFromJira(cfg.getProjectId(), managedFields(issue));
+        JiraManagedFields f = managedFields(issue);
+        RequirementView req = requirementService.createFromJira(cfg.getProjectId(), f,
+                resolveAssigneeOwner(integration, f));
         ExternalLinkEntity link = new ExternalLinkEntity();
         link.setProjectId(cfg.getProjectId());
         link.setIntegrationId(integration.getId());
@@ -365,7 +377,20 @@ public class JiraSyncService {
                 issue.priority(), issue.assignee(), issue.reporter(),
                 issue.labels(), issue.fixVersions(), issue.dueDate(), issue.key(),
                 issue.originalEstimateSec(), issue.timeSpentSec(),
-                issue.created(), issue.updated());
+                issue.created(), issue.updated(), issue.assigneeName());
+    }
+
+    /**
+     * CAP-19 FR-10：经办人登录名 → 平台用户（user_platform_accounts 按 integration+username 精确匹配）；
+     * 未指派/未绑定返回 null（需求 ownerId 保持空，由会话归属链的项目级兜底接管）
+     */
+    private String resolveAssigneeOwner(IntegrationEntity integration, JiraManagedFields f) {
+        if (f.assigneeAccount() == null || f.assigneeAccount().isBlank()) {
+            return null;
+        }
+        return accountRepo.findByIntegrationIdAndUsername(integration.getId(), f.assigneeAccount())
+                .map(account -> account.getUserId())
+                .orElse(null);
     }
 
     enum UpsertOutcome { IMPORTED, UPDATED, SKIPPED }
