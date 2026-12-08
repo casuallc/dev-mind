@@ -543,6 +543,20 @@ public class ProjectService {
         return toRecord(requireEntity(projectId));
     }
 
+    /**
+     * 会话归属解析的项目级兜底（CAP-42 FR-06 回退链末段）：项目 ownerId → createdBy；
+     * 项目不存在或两者皆空返回 null（不抛——兜底链语义是「取不到就继续落空」）。
+     */
+    public String fallbackOwner(String projectId) {
+        if (projectId == null || projectId.isBlank()) {
+            return null;
+        }
+        return projectRepo.findById(projectId)
+                .map(e -> e.getOwnerId() != null && !e.getOwnerId().isBlank()
+                        ? e.getOwnerId() : e.getCreatedBy())
+                .orElse(null);
+    }
+
     /** 缺省项目（种子 default 或第一个 ACTIVE）；无项目时返回 null（fake 模式）。 */
     public Project defaultProject() {
         return projectRepo.findById("default")

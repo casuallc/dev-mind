@@ -71,8 +71,10 @@ CAP-25/31 的 runner 工作区是「每会话独立目录」：克隆缓存 `<wo
     CAP-51 keyed 需求级收口同样生效但只删远端——本地分支被保留的工作树检出，本就不删。
     可选字段不门控：老 runner 忽略字段 = 维持 push 分支供 diff 的现状。
 - **FR-06 归属人解析（编排链路）**：无登录态的自动派发（CAP-15/17）工作区归属按
-  **WI.ownerId → 需求.ownerId → WI.createdBy → 需求.createdBy** 回退链解析真实用户名，
-  解析不到 409 fail-visible（不落 "local" 兜底，防多 WI 并发全撞 `<proj>/local/work`）。
+  **WI.ownerId → 需求.ownerId → WI.createdBy → 需求.createdBy → 项目.ownerId → 项目.createdBy**
+  回退链解析真实用户名，解析不到 409 fail-visible（不落 "local" 兜底，防多 WI 并发
+  全撞 `<proj>/local/work`）。项目级兜底（2026-12-08 增补）覆盖 Jira 同步需求这类
+  ownerId=null 且 createdBy=local 的场景（此时还有 CAP-19 FR-10 的经办人映射在前置回填）。
 - **FR-07 用户名字符约束**：`UserAdminService.create` 加 username 白名单
   `[a-zA-Z0-9._-]+` 校验，并排除保留名 `{main, sessions, builds, _chat, work}`
   （与 GC 扫描桶撞名风险）；存量非法用户名在会话 create/resume 前置 409 清晰报错。

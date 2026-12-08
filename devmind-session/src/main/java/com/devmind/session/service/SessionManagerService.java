@@ -2086,14 +2086,15 @@ public class SessionManagerService {
     /**
      * CAP-42 FR-06：repo 会话固定工作区归属用户名。
      * 有登录态 = 当前操作者；无登录态（CAP-15/17 编排派发等异步链路，actor 回退 local）按
-     * WI.ownerId → 需求.ownerId → WI.createdBy → 需求.createdBy 回退链解析真实用户名，
+     * WI.ownerId → 需求.ownerId → WI.createdBy → 需求.createdBy → 项目.ownerId → 项目.createdBy
+     * 回退链解析真实用户名（项目级兜底覆盖 Jira 同步需求这类 ownerId/createdBy 均落空的场景），
      * 解析不到 409 fail-visible（不落 local——多 WI 并发会全撞 &lt;proj&gt;/local/work）。
      */
     private String resolveWorkspaceOwner(WorkItemEntity workItem, RequirementEntity requirement) {
         String owner = resolveSessionActor(workItem, requirement);
         if (com.devmind.auth.IdentityService.LOCAL_USER.equals(owner)) {
             throw new DevMindException(ErrorCode.CONFLICT,
-                    "无法确定工作区归属用户（无登录态且工作单元/需求均未指定负责人），"
+                    "无法确定工作区归属用户（无登录态且工作单元/需求/项目均无归属人），"
                             + "请先为工作单元/需求指定负责人再派发会话");
         }
         return owner;
@@ -2102,8 +2103,9 @@ public class SessionManagerService {
     /**
      * 会话归属用户（createdBy / CAP-24 提交身份 / repo spec 归属共用）：有登录态 = 当前操作者；
      * 异步链路（actor 回退 local）按 WI.ownerId → 需求.ownerId → WI.createdBy → 需求.createdBy
-     * 回退。与 {@link #resolveWorkspaceOwner} 同一条链，但<b>不抛错</b>——非 repo 会话没有
-     * 工作区归属语义，解析不到就保持 local（repo 会话会在 resolveWorkspaceOwner 处 409）。
+     * → 项目归属（ownerId → createdBy）回退。与 {@link #resolveWorkspaceOwner} 同一条链，
+     * 但<b>不抛错</b>——非 repo 会话没有工作区归属语义，解析不到就保持 local
+     * （repo 会话会在 resolveWorkspaceOwner 处 409）。
      * package-private 供单测直接驱动。
      */
     String resolveSessionActor(WorkItemEntity workItem, RequirementEntity requirement) {
@@ -2115,13 +2117,29 @@ public class SessionManagerService {
                 workItem != null ? workItem.getOwnerId() : null,
                 requirement != null ? requirement.getOwnerId() : null,
                 workItem != null ? workItem.getCreatedBy() : null,
-                requirement != null ? requirement.getCreatedBy() : null}) {
+                requirement != null ? requirement.getCreatedBy() : null,
+                projectOwnerFallback(workItem, requirement)}) {
             if (candidate != null && !candidate.isBlank()
                     && !com.devmind.auth.IdentityService.LOCAL_USER.equals(candidate)) {
                 return candidate;
             }
         }
         return actor;
+    }
+
+    /** 回退链末段：项目归属（ownerId → createdBy）；无项目 id / 项目缺失 / 查询异常均返回 null */
+    private String projectOwnerFallback(WorkItemEntity workItem, RequirementEntity requirement) {
+        String projectId = requirement != null ? requirement.getProjectId()
+                : (workItem != null ? workItem.getProjectId() : null);
+        if (projectId == null || projectId.isBlank()) {
+            return null;
+        }
+        try {
+            return projectService.fallbackOwner(projectId);
+        } catch (Exception e) {
+            log.debug("项目归属兜底查询失败(回退链继续落空): projectId={} err={}", projectId, e.getMessage());
+            return null;
+        }
     }
 
     /** CAP-42 FR-07：归属用户名白名单 + 保留名校验（存量非法用户名在此 fail-visible）；

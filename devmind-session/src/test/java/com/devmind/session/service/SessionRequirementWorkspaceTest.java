@@ -107,6 +107,9 @@ class SessionRequirementWorkspaceTest {
 
     /** 只覆盖工作区路径用得到的依赖，其余传 null（构造全链路成本过高）。 */
     static class FakeProjectService extends ProjectService {
+        /** 归属回退链末段（项目 ownerId → createdBy）的可控返回值；null = 项目级也落空 */
+        String fallbackOwner;
+
         FakeProjectService() {
             super(null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null);
         }
@@ -115,6 +118,11 @@ class SessionRequirementWorkspaceTest {
         public Project requireProject(String projectId) {
             return new Project(projectId, "app", ".", "main", List.of(), null,
                     ProjectEntity.KIND_NORMAL, null);
+        }
+
+        @Override
+        public String fallbackOwner(String projectId) {
+            return fallbackOwner;
         }
     }
 
@@ -278,6 +286,7 @@ class SessionRequirementWorkspaceTest {
 
     private final FakeRequirementService requirementService = new FakeRequirementService();
     private final FakeIdentity identity = new FakeIdentity();
+    private FakeProjectService projectService = new FakeProjectService();
     private final Map<String, SessionEntity> store = new HashMap<>();
     private SessionManagerService service;
     private List<SessionRepoEntity> repoRows = List.of();
@@ -305,7 +314,7 @@ class SessionRequirementWorkspaceTest {
             case "deleteBySessionId" -> null;
             default -> throw new UnsupportedOperationException(m.getName());
         });
-        service = new SessionManagerService(identity, new FakeProjectService(), null, requirementService,
+        service = new SessionManagerService(identity, projectService, null, requirementService,
                 new WorktreeManager(new WorktreeProperties(), null), null, null,
                 e -> { }, new DomainEventPublisher(ev -> { }),
                 repo, eventRepo, null, repoRowRepo, null, saver, props, JsonMapper.builder().build(),
@@ -412,6 +421,33 @@ class SessionRequirementWorkspaceTest {
 
         assertEquals(IdentityService.LOCAL_USER, service.resolveSessionActor(null, requirement(null, null)));
         assertEquals(IdentityService.LOCAL_USER, service.resolveSessionActor(null, null));
+    }
+
+    /** 回退链末段：WI/需求字段全空（如 Jira 同步需求 ownerId=null、createdBy=local）时回退项目归属。 */
+    @Test
+    void 需求归属落空时回退项目归属() {
+        build(new FakeConnector());
+        identity.actor = IdentityService.LOCAL_USER;
+        projectService.fallbackOwner = "proj-owner";
+
+        assertEquals("proj-owner", service.resolveSessionActor(null, requirement(null, null)));
+        // 需求自身字段仍优先于项目归属
+        assertEquals("req-owner", service.resolveSessionActor(null, requirement("u1", "req-owner")));
+    }
+
+    /** 项目归属解析异常（项目缺失等）不炸，回退链继续落空保持 local。 */
+    @Test
+    void 项目归属查询异常时保持local() {
+        identity.actor = IdentityService.LOCAL_USER;
+        projectService = new FakeProjectService() {
+            @Override
+            public String fallbackOwner(String projectId) {
+                throw new RuntimeException("db down");
+            }
+        };
+        build(new FakeConnector());
+
+        assertEquals(IdentityService.LOCAL_USER, service.resolveSessionActor(null, requirement(null, null)));
     }
 
     // ---------------- ② 需求级互斥预检 ----------------
