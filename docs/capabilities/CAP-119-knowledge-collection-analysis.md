@@ -1,6 +1,6 @@
 # CAP-119 知识收集与分析底座
 
-> 能力 ID CAP-119 ｜ 分类 底座 ｜ 状态 **部分交付（M0 已交付：FR-01～06，2026-12-07）** ｜ 日期 2026-12-07
+> 能力 ID CAP-119 ｜ 分类 底座 ｜ 状态 **部分交付（M0 FR-01～06、M1 FR-07/08 已交付，2026-12-07；FR-09 顺延 M1.1）** ｜ 日期 2026-12-07
 >
 > 决策记录。
 > - **知识线重建**：CAP-04/44/45/46/84/85/86/92/94 的知识库实现已于 2026-12-07 随 `devmind-knowledge` 整体删除（de3b8ea6），本能力是重建立项并取代上述知识能力；旧 `kb_*` 表、附件与源文件只读留档，数据迁移与接口兼容另行立项。
@@ -10,6 +10,7 @@
 > - **本轮修订关闭评审 P0**：明确模块/前端归属与依赖、重排 M0 垂直切片、补资料级 ACL 与附件守卫、补适用性/多值分类/接收 inbox 数据模型、补全 API 与异步任务边界。
 > - **实施前置**：M0 不依赖首个业务来源、AI 链和模板；M1 起的前置与开放项见 §10。
 > - **M0 交付（2026-12-07）**：新模块 `devmind-knowledge` + 前端 `features/knowledge`（后台 `/admin/knowledge`，菜单组 `admin.knowledge`）落地 FR-01～06：统一接收网关 `/api/knowledge-ingest`（JSON/文件、幂等回执、修订链与异常）、CAP-32 附件托管与 `AttachmentReferenceGuard`、MD/TXT/PDF/DOCX/PPTX/XLSX 静态解析与章节定位、双维分类与主分类确认、证据绑定与适用性、草稿→提交→审核发布→归档、资料/结论授权、检索与章节阅读。关键验收登记为隔离回归用例 `knowledge-ingest-revisions`、`knowledge-analysis-chain`、`knowledge-evidence-access`、`knowledge-access-guard`（`python tests/e2e/run.py --suite regression --isolated`）。M1/M2 范围不变。
+> - **M1 交付（2026-12-07）**：FR-07/08 落地——采集插件 SPI（`KnowledgeCollectionPlugin`：config-schema/连接测试/范围预览/拉取采集，实例钉住插件 ID+版本，启动校验）、来源实例管理（启停/分类映射/维护人/默认访问范围，配置或映射变化时显式 KEEP/RESET 游标策略，manual 内置来源保护）、凭据加密（`SecretCipher` 独立 domain `knowledge-source`，密文落库视图脱敏）、同步运行（devmind-task `knowledge.sync` 承载，`knowledge_source_run` 台账逐项结果，幂等键 `sync:<recordId>:<源修订|内容摘要>` 重放不重复，游标仅推进到最后连续确认条目，PARTIAL/FAILED 可重试）。O1 首个业务来源本轮暂不选定，FR-09 业务系统增量同步顺延 M1.1；E2E 由 `@Profile("e2e")` 配置驱动采集插件（`e2e-collect`，含 SECRET 凭据与失败模拟开关）验证全链路，登记用例 `knowledge-source-runs`。
 
 ## 1. 目的
 
@@ -183,6 +184,7 @@ frontend/knowledge ──> REST /api/knowledge-ingest/**
 | `knowledge_access_audit` | `id` PK；主体、资源类型/ID、动作、允许/拒绝、原因、时间；由访问网关统一写 |
 
 - 普通唯一索引不使用部分唯一约束，避免 H2/PG/MySQL 与 `ddl-auto=update` 语义差异。
+- **存量环境升级 M1 须手工补列**：`knowledge_source_instance.trigger_mode` 为 M1 新增的 `NOT NULL` 列，PG 上 `ddl-auto=update` 对非空表加无默认值 NOT NULL 列会失败（contains null values），随后启动查询炸 `column ... does not exist`（2026-12-08 194 实例实踩）。升级前手工执行：`ALTER TABLE knowledge_source_instance ADD COLUMN IF NOT EXISTS trigger_mode varchar(16); UPDATE knowledge_source_instance SET trigger_mode='MANUAL' WHERE trigger_mode IS NULL; ALTER TABLE knowledge_source_instance ALTER COLUMN trigger_mode SET NOT NULL;`
 - 可查询维度（分类、产品、版本、适用性、状态）落列/关联表；仅快照类字段（配置、授权范围、来源字段）用 JSON。
 - 引用历史资料时使用固定修订及其原文定位，知识发布不改变原资料归属。托管附件记录或引用关系须能被生命周期检查识别。
 

@@ -68,7 +68,7 @@ agent-runner 节点（瘦 jar 无 Spring，可 Windows 服务托管）
 
 ### 3.4 知识
 
-**CAP-119 M0 已交付（2026-12-07）**：旧知识库（CAP-04/44/45/46/84/85/86/92 的多库容器、Tika 摄入、Lucene BM25 检索、飞书导入、分诊与绑定问答）已于 de3b8ea6 随旧 `devmind-knowledge` 删除，`kb_*` 表与源文件只读留档。重建的 `devmind-knowledge` 落地 FR-01～06（见 [CAP-119](../capabilities/CAP-119-knowledge-collection-analysis.md)）：
+**CAP-119 M0（FR-01～06）/ M1（FR-07/08）已交付（2026-12-07）**：旧知识库（CAP-04/44/45/46/84/85/86/92 的多库容器、Tika 摄入、Lucene BM25 检索、飞书导入、分诊与绑定问答）已于 de3b8ea6 随旧 `devmind-knowledge` 删除，`kb_*` 表与源文件只读留档。重建的 `devmind-knowledge` 落地 FR-01～06（见 [CAP-119](../capabilities/CAP-119-knowledge-collection-analysis.md)）：
 
 - **统一接收**：`/api/knowledge-ingest`（JSON/文件），协议版本、幂等键与内容摘要判重；稳定原记录 ID 下的源修订重放/追加/异内容异常，无源修订号时 A→B→A 保留新修订；接收回执在资料、修订、解析产物落库后返回。
 - **托管原件**：文件原件复用 CAP-32 `AttachmentStore`，经 `AttachmentReferenceGuard` 收敛列表/元数据/`/raw`/删除/清理路径；知识网关鉴权后读取原件，未授权一律 404。
@@ -77,7 +77,9 @@ agent-runner 节点（瘦 jar 无 Spring，可 Windows 服务托管）
 - **审核发布与授权**：草稿→提交→审核（发布/退回）→归档；发布须有证据、已确认主分类，版本敏感类型须确认适用版本；新变更走新草稿，历史修订不可改；资料授权（USER/ROLE READ）与结论授权（USER/ROLE）分离，结论授权只放大结论可见性，证据与原件继续按来源实时鉴权。
 - **检索与阅读**：关键字检索可读资料与已发布结论，命中带原文位置；后台入口 `/admin/knowledge`（菜单组 `admin.knowledge`），权限经 CAP-103 ACTION 收紧。
 
-M1 采集插件/业务增量来源、M2 分析链按 CAP-119 规划推进；问答与场景的知识注入尚未恢复。
+**M1 已交付 FR-07/08（2026-12-07，FR-09 业务增量来源顺延 M1.1）**：采集插件 SPI（`CollectionContracts`：configSchema/testConnection/preview/collect，SECRET 字段声明）+ 来源实例管理（同插件 sourceKey 唯一、manual 内置来源禁删/禁停、SECRET 凭据经 `SecretCipher`（域 `knowledge-source`）加密落库、视图恒脱敏）+ 同步运行（`knowledge.sync` 任务经 devmind-task 提交，run 状态机 RUNNING/SUCCESS/PARTIAL/FAILED、条目 RECEIVED/REPLAY/FAILED，幂等键 `sync:{record}:{revision|摘要}`，游标只推进连续确认位置、PARTIAL 可重试续跑）；E2E 专用 `e2e-collect` 插件（e2e profile，配置驱动条目 + 失败模拟 + expectToken 断言解密凭据到达插件）+ `knowledge-source-runs` 回归用例；前端来源实例管理（schema 驱动配置表单、连接测试/预览、运行记录与重试）。
+
+M1.1 首个业务增量来源、M2 分析链按 CAP-119 规划推进；问答与场景的知识注入尚未恢复。
 
 ### 3.5 工作日志
 
