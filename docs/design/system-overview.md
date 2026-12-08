@@ -68,7 +68,7 @@ agent-runner 节点（瘦 jar 无 Spring，可 Windows 服务托管）
 
 ### 3.4 知识
 
-**CAP-119 M0（FR-01～06）/ M1（FR-07/08）已交付（2026-12-07）**：旧知识库（CAP-04/44/45/46/84/85/86/92 的多库容器、Tika 摄入、Lucene BM25 检索、飞书导入、分诊与绑定问答）已于 de3b8ea6 随旧 `devmind-knowledge` 删除，`kb_*` 表与源文件只读留档。重建的 `devmind-knowledge` 落地 FR-01～06（见 [CAP-119](../capabilities/CAP-119-knowledge-collection-analysis.md)）：
+**CAP-119 M0（FR-01～06）/ M1（FR-07/08）/ M2 FR-10 已交付（2026-12-09）**：旧知识库（CAP-04/44/45/46/84/85/86/92 的多库容器、Tika 摄入、Lucene BM25 检索、飞书导入、分诊与绑定问答）已于 de3b8ea6 随旧 `devmind-knowledge` 删除，`kb_*` 表与源文件只读留档。重建的 `devmind-knowledge` 落地 FR-01～06（见 [CAP-119](../capabilities/CAP-119-knowledge-collection-analysis.md)）：
 
 - **统一接收**：`/api/knowledge-ingest`（JSON/文件），协议版本、幂等键与内容摘要判重；稳定原记录 ID 下的源修订重放/追加/异内容异常，无源修订号时 A→B→A 保留新修订；接收回执在资料、修订、解析产物落库后返回。
 - **托管原件**：文件原件复用 CAP-32 `AttachmentStore`，经 `AttachmentReferenceGuard` 收敛列表/元数据/`/raw`/删除/清理路径；知识网关鉴权后读取原件，未授权一律 404。
@@ -79,7 +79,9 @@ agent-runner 节点（瘦 jar 无 Spring，可 Windows 服务托管）
 
 **M1 已交付 FR-07/08（2026-12-07，FR-09 业务增量来源顺延 M1.1）**：采集插件 SPI（`CollectionContracts`：configSchema/testConnection/preview/collect，SECRET 字段声明）+ 来源实例管理（同插件 sourceKey 唯一、manual 内置来源禁删/禁停、SECRET 凭据经 `SecretCipher`（域 `knowledge-source`）加密落库、视图恒脱敏）+ 同步运行（`knowledge.sync` 任务经 devmind-task 提交，run 状态机 RUNNING/SUCCESS/PARTIAL/FAILED、条目 RECEIVED/REPLAY/FAILED，幂等键 `sync:{record}:{revision|摘要}`，游标只推进连续确认位置、PARTIAL 可重试续跑）；E2E 专用 `e2e-collect` 插件（e2e profile，配置驱动条目 + 失败模拟 + expectToken 断言解密凭据到达插件）+ `knowledge-source-runs` 回归用例；前端来源实例管理（schema 驱动配置表单、连接测试/预览、运行记录与重试）。
 
-M1.1 首个业务增量来源、M2 分析链按 CAP-119 规划推进；问答与场景的知识注入尚未恢复。
+**M2 FR-10 已交付（2026-12-09）**：分析插件 SPI（`KnowledgeAnalysisPlugin`：类型、配置定义、输入/产出、插件依赖，注册表启动期重复与非法类型快速失败）+ 内置 `structure-basic`/`ai-summary` 插件；`knowledge_analysis_template(_version)` 线性模板版本化（步骤顺序、插件版本钉住、必填/超时/重试、AI 路由与端点，唯一 `(template_key, version)`）；草稿创建校验插件注册/配置键/输入类型/依赖，发布再校验结构与 AI 步骤可解析到可用对话端点（M2 仅 MODEL，端点缺失不降级），重复发布幂等，启动禁止已发布模板引用缺失插件版本；前端分析任务页提供模板/版本编辑、发布与插件目录；E2E `knowledge-analysis-templates`。
+
+M1.1 首个业务增量来源、M2 其余分析链（FR-11～15）按 CAP-119 规划推进；问答与场景的知识注入尚未恢复。
 
 ### 3.5 工作日志
 

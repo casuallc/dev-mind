@@ -1,6 +1,6 @@
 # CAP-119 知识收集与分析底座
 
-> 能力 ID CAP-119 ｜ 分类 底座 ｜ 状态 **部分交付（M0 FR-01～06、M1 FR-07/08 已交付，2026-12-07；FR-09 顺延 M1.1）** ｜ 日期 2026-12-07
+> 能力 ID CAP-119 ｜ 分类 底座 ｜ 状态 **部分交付（M0 FR-01～06、M1 FR-07/08、M2 FR-10 已交付，2026-12-09；FR-09 顺延 M1.1）** ｜ 日期 2026-12-07
 >
 > 决策记录。
 > - **知识线重建**：CAP-04/44/45/46/84/85/86/92/94 的知识库实现已于 2026-12-07 随 `devmind-knowledge` 整体删除（de3b8ea6），本能力是重建立项并取代上述知识能力；旧 `kb_*` 表、附件与源文件只读留档，数据迁移与接口兼容另行立项。
@@ -11,6 +11,7 @@
 > - **实施前置**：M0 不依赖首个业务来源、AI 链和模板；M1 起的前置与开放项见 §10。
 > - **M0 交付（2026-12-07）**：新模块 `devmind-knowledge` + 前端 `features/knowledge`（后台 `/admin/knowledge`，菜单组 `admin.knowledge`）落地 FR-01～06：统一接收网关 `/api/knowledge-ingest`（JSON/文件、幂等回执、修订链与异常）、CAP-32 附件托管与 `AttachmentReferenceGuard`、MD/TXT/PDF/DOCX/PPTX/XLSX 静态解析与章节定位、双维分类与主分类确认、证据绑定与适用性、草稿→提交→审核发布→归档、资料/结论授权、检索与章节阅读。关键验收登记为隔离回归用例 `knowledge-ingest-revisions`、`knowledge-analysis-chain`、`knowledge-evidence-access`、`knowledge-access-guard`（`python tests/e2e/run.py --suite regression --isolated`）。M1/M2 范围不变。
 > - **M1 交付（2026-12-07）**：FR-07/08 落地——采集插件 SPI（`KnowledgeCollectionPlugin`：config-schema/连接测试/范围预览/拉取采集，实例钉住插件 ID+版本，启动校验）、来源实例管理（启停/分类映射/维护人/默认访问范围，配置或映射变化时显式 KEEP/RESET 游标策略，manual 内置来源保护）、凭据加密（`SecretCipher` 独立 domain `knowledge-source`，密文落库视图脱敏）、同步运行（devmind-task `knowledge.sync` 承载，`knowledge_source_run` 台账逐项结果，幂等键 `sync:<recordId>:<源修订|内容摘要>` 重放不重复，游标仅推进到最后连续确认条目，PARTIAL/FAILED 可重试）。O1 首个业务来源本轮暂不选定，FR-09 业务系统增量同步顺延 M1.1；E2E 由 `@Profile("e2e")` 配置驱动采集插件（`e2e-collect`，含 SECRET 凭据与失败模拟开关）验证全链路，登记用例 `knowledge-source-runs`。
+> - **M2 FR-10 交付（2026-12-09）**：分析插件 SPI（`KnowledgeAnalysisPlugin`：类型/配置定义/输入产出/插件依赖）与注册表（启动期重复与非法类型快速失败），内置 `structure-basic`（规则结构整理）与 `ai-summary`（AI 摘要/分类建议/候选知识）插件；分析模板与版本表 `knowledge_analysis_template(_version)`（版本唯一 `(template_key, version)`），按已注册插件配置有序线性步骤（必填/超时/重试/AI 路由与端点）；草稿创建即校验插件注册、配置键、输入类型与插件依赖，发布时再校验结构并校验 AI 步骤可解析到可用对话端点（M2 仅 MODEL，Runner 留 M3；端点缺失/停用不静默降级）；已发布版本重复发布幂等，启动校验禁止升级后缺失被发布模板引用的插件版本。REST `/api/knowledge-ingest/analysis-plugins`、`/analysis-templates`、`/analysis-template-versions/{id}/publish`，写接口挂 `admin.knowledge.action.manage-analysis`；前端分析任务页提供模板列表、步骤编辑（插件/配置 JSON/超时重试/AI 端点）、版本发布与插件目录。登记用例 `knowledge-analysis-templates`。
 
 ## 1. 目的
 
@@ -247,7 +248,7 @@ frontend/knowledge ──> REST /api/knowledge-ingest/**
 | M3 | 同一 AI 插件分别以模型与 Runner 执行，产物进入同一审核界面；Runner 离线时步骤失败且不静默切回模型。模板试跑/发布/停用/回退可用，被引用版本不可删除。修改资料授权后，未变的输入指纹也失效并重算；批量任务输出成功/失败/跳过清单，部分失败不包装成全量成功。 |
 | M4 | 对话草稿能回溯原消息；链接内容更新生成新修订，自动采集失败可定位并重试；按版本检索可读取对应完整章节；授权用户能查看原件，未授权用户无法通过索引、引用、附件列表或 `/raw` 访问。来源撤权后访问收敛与复核生效。 |
 
-计划把关键验收登记为 `knowledge-ingest-revisions`、`knowledge-analysis-chain`、`knowledge-evidence-access`、`knowledge-access-guard` 隔离回归用例。实现时在 `tests/e2e/catalog.json` 登记，由 `python tests/e2e/run.py --suite regression --isolated` 执行。共享实例仅执行 smoke，测试数据、日志与报告落 `tmp/`。遵循 [E2E 测试规范](../core/e2e-testing-standard.md) 和 [测试套件说明](../../tests/README.md)。
+计划把关键验收登记为 `knowledge-ingest-revisions`、`knowledge-analysis-chain`、`knowledge-analysis-templates`、`knowledge-evidence-access`、`knowledge-access-guard`、`knowledge-source-runs` 隔离回归用例。实现时在 `tests/e2e/catalog.json` 登记，由 `python tests/e2e/run.py --suite regression --isolated` 执行。共享实例仅执行 smoke，测试数据、日志与报告落 `tmp/`。遵循 [E2E 测试规范](../core/e2e-testing-standard.md) 和 [测试套件说明](../../tests/README.md)。
 
 ## 10. 风险与开放问题
 
