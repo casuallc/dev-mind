@@ -3232,6 +3232,166 @@ exit 1
         self.assertNotIn(submission_id, owner_ids)
         self.assertTrue(all(s["submittedBy"] == owner_name for s in owner_submissions))
 
+    # ---------------- CAP-119 M1 来源实例与同步运行 ----------------
+
+    def _kn_wait_run(self, source_id, run_id, timeout=90):
+        deadline = time.monotonic() + timeout
+        while True:
+            run = self.api.request(
+                "GET", f"/knowledge-ingest/sources/{source_id}/runs/{run_id}")
+            if run["status"] != "RUNNING":
+                return run
+            self.assertLess(time.monotonic(), deadline,
+                            f"同步运行 {run_id} 未在 {timeout}s 内结束")
+            time.sleep(1)
+
+    def _kn_update_source(self, source_id, source_key, name, config, status=None):
+        # PUT 是全量更新：mapping/maintainer 缺省会清空，重放时请求指纹就对不上了
+        body = {"pluginId": "e2e-collect", "pluginVersion": "1", "sourceKey": source_key,
+                "name": name, "maintainer": "admin", "cursorPolicy": "KEEP",
+                "mapping": {"businessDomains": ["TECH"], "contentTypes": ["GUIDE"]},
+                "config": config}
+        if status is not None:
+            body["status"] = status
+        return self.api.request("PUT", f"/knowledge-ingest/sources/{source_id}", body)
+
+    def test_knowledge_source_runs(self):
+        token = "E2E-KN-SRC-" + uuid.uuid4().hex[:8].upper()
+        source_key = "E2E-" + uuid.uuid4().hex[:10]
+        name = token + " 来源"
+        items = [
+            {"recordId": f"{token}-r1", "revision": "1",
+             "title": f"{token} 文档一", "content": f"# 文档一\n\n{token} 内容一。\n"},
+            {"recordId": f"{token}-r2", "revision": "1",
+             "title": f"{token} 文档二", "content": f"# 文档二\n\n{token} 内容二。\n"},
+            {"recordId": f"{token}-r3", "revision": "1",
+             "title": f"{token} 文档三", "content": f"# 文档三\n\n{token} 内容三。\n"},
+        ]
+        r4 = {"recordId": f"{token}-r4", "revision": "1",
+              "title": f"{token} 文档四", "content": f"# 文档四\n\n{token} 内容四。\n"}
+
+        plugins = self.api.request("GET", "/knowledge-ingest/plugins")
+        e2e_plugin = next(p for p in plugins if p["pluginId"] == "e2e-collect")
+        self.assertTrue(e2e_plugin["supportsCollect"])
+        self.assertIn("token", {f["key"] for f in e2e_plugin["configSchema"]})
+
+        secret = "tok-" + uuid.uuid4().hex[:12]
+        created = self.api.request("POST", "/knowledge-ingest/sources", {
+            "pluginId": "e2e-collect", "pluginVersion": "1", "sourceKey": source_key,
+            "name": name, "maintainer": "admin",
+            "mapping": {"businessDomains": ["TECH"], "contentTypes": ["GUIDE"]},
+            "config": {"itemsJson": json.dumps(items, ensure_ascii=False),
+                       "token": secret, "expectToken": secret}})
+        source_id = created["id"]
+        # 凭据加密落库、视图脱敏（token 掩码；expectToken 是普通字段，明文出现属预期）
+        self.assertTrue(created["hasSecrets"])
+        config_view = json.loads(created["configJson"])
+        self.assertEqual("******", config_view.get("token"))
+        # 同插件同 sourceKey → 409
+        self.api.request("POST", "/knowledge-ingest/sources", {
+            "pluginId": "e2e-collect", "pluginVersion": "1", "sourceKey": source_key,
+            "name": "dup", "config": {"itemsJson": "[]"}}, expected=409)
+
+        # 连接测试（expectToken 断言解密凭据到达插件）+ 预览
+        test = self.api.request("POST", f"/knowledge-ingest/sources/{source_id}/test")
+        self.assertTrue(test["ok"], test.get("message"))
+        preview = self.api.request(
+            "POST", f"/knowledge-ingest/sources/{source_id}/preview?limit=2")
+        self.assertEqual(2, len(preview["items"]))
+        self.assertEqual(f"{token}-r1", preview["items"][0]["sourceRecordId"])
+
+        # 首次同步：3 条全接收，游标推进到 2；来源级分类映射按 SUGGESTED 套用
+        run1 = self._kn_wait_run(
+            source_id,
+            self.api.request("POST", f"/knowledge-ingest/sources/{source_id}/runs")["id"])
+        self.assertEqual("SUCCESS", run1["status"])
+        self.assertEqual(3, run1["totalCount"])
+        self.assertEqual(3, run1["receivedCount"])
+        self.assertEqual(0, run1["failedCount"])
+        self.assertEqual("2", run1["cursorAfter"])
+        revision_id = run1["items"][0]["revisionId"]
+        revision = self.api.request(
+            "GET", "/knowledge-ingest/material-revisions/" + revision_id)
+        domains = {d["code"]: d["valueSource"] for d in revision["businessDomains"]}
+        self.assertEqual("SUGGESTED", domains.get("TECH"))
+
+        # 再次同步：游标在 2，插件只回增量 → 空跑 SUCCESS，不产生重复修订
+        run2 = self._kn_wait_run(
+            source_id,
+            self.api.request("POST", f"/knowledge-ingest/sources/{source_id}/runs")["id"])
+        self.assertEqual("SUCCESS", run2["status"])
+        self.assertEqual(0, run2["totalCount"])
+        self.assertEqual(0, run2["receivedCount"])
+        self.assertEqual(0, run2["replayCount"])
+        self.assertEqual("2", run2["cursorAfter"])
+
+        # 追加 r4 且标题置空 → 条目接收 400：PARTIAL，游标停在连续确认位置 2
+        # 更新须回传 token（SECRET 键缺省=清除，传掩码=保留；这里直接重传原值）
+        config_r4_bad = {"itemsJson": json.dumps(items + [r4], ensure_ascii=False),
+                         "token": secret, "expectToken": secret,
+                         "failRecordId": r4["recordId"]}
+        self._kn_update_source(source_id, source_key, name, config_r4_bad)
+        run3 = self._kn_wait_run(
+            source_id,
+            self.api.request("POST", f"/knowledge-ingest/sources/{source_id}/runs")["id"])
+        self.assertEqual("PARTIAL", run3["status"])
+        self.assertEqual(1, run3["failedCount"])
+        self.assertEqual("2", run3["cursorAfter"])
+        self.assertEqual("FAILED", run3["items"][0]["status"])
+
+        # 修复配置后重试：从游标 2 继续，r4 接收成功，游标推进 3
+        config_r4_ok = {"itemsJson": json.dumps(items + [r4], ensure_ascii=False),
+                        "token": secret, "expectToken": secret}
+        self._kn_update_source(source_id, source_key, name, config_r4_ok)
+        run4 = self._kn_wait_run(
+            source_id,
+            self.api.request(
+                "POST",
+                f"/knowledge-ingest/sources/{source_id}/runs/{run3['id']}/retry")["id"])
+        self.assertEqual("SUCCESS", run4["status"])
+        self.assertEqual("RETRY", run4["triggerMode"])
+        self.assertEqual("2", run4["cursorBefore"])
+        self.assertEqual("3", run4["cursorAfter"])
+        self.assertEqual(1, run4["receivedCount"])
+        instance = self.api.request("GET", f"/knowledge-ingest/sources/{source_id}")
+        self.assertEqual("3", instance["syncCursor"])
+
+        # 整体拉取失败 → FAILED，游标不动
+        self._kn_update_source(source_id, source_key, name,
+                               {**config_r4_ok, "failCollect": "true"})
+        run5 = self._kn_wait_run(
+            source_id,
+            self.api.request("POST", f"/knowledge-ingest/sources/{source_id}/runs")["id"])
+        self.assertEqual("FAILED", run5["status"])
+        self.assertEqual("3", run5["cursorAfter"])
+        self._kn_update_source(source_id, source_key, name, config_r4_ok)
+
+        # 游标显式调整：reason 必填；回拨到 0 后同步重放 r2~r4
+        self.api.request("PUT", f"/knowledge-ingest/sources/{source_id}/cursor",
+                         {"cursor": "0"}, expected=400)
+        rewound = self.api.request("PUT", f"/knowledge-ingest/sources/{source_id}/cursor",
+                                   {"cursor": "0", "reason": "E2E 回拨验证"})
+        self.assertEqual("0", rewound["syncCursor"])
+        run6 = self._kn_wait_run(
+            source_id,
+            self.api.request("POST", f"/knowledge-ingest/sources/{source_id}/runs")["id"])
+        self.assertEqual("SUCCESS", run6["status"])
+        self.assertEqual(3, run6["replayCount"])
+        self.assertEqual("3", run6["cursorAfter"])
+
+        # 删除保护：已有资料 → 409；manual 内置来源删除/停用 → 409
+        self.api.request("DELETE", f"/knowledge-ingest/sources/{source_id}", expected=409)
+        self.api.request("DELETE", "/knowledge-ingest/sources/manual", expected=409)
+        self.api.request("PUT", "/knowledge-ingest/sources/manual",
+                         {"pluginId": "manual", "pluginVersion": "1",
+                          "sourceKey": "MANUAL", "name": "手工提交",
+                          "status": "DISABLED", "cursorPolicy": "KEEP"},
+                         expected=409)
+
+        # 停用后触发同步 → 409
+        self._kn_update_source(source_id, source_key, name, None, status="DISABLED")
+        self.api.request("POST", f"/knowledge-ingest/sources/{source_id}/runs", expected=409)
+
 
 class CopilotContract(unittest.TestCase):
     """Migrated from cap76_tools_contract.py; GET-only, requires admin."""
