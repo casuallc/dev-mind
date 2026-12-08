@@ -618,3 +618,115 @@ export const RUN_ITEM_STATUS_COLOR: Record<string, string> = {
   REPLAY: 'blue',
   FAILED: 'red',
 }
+
+// ---------------- M2 分析插件 / 分析模板（FR-10） ----------------
+
+export interface AnalysisPluginView {
+  pluginId: string
+  version: string
+  type: string // STRUCTURED / AI
+  latest: boolean
+  description: string
+  configSchema: ConfigFieldView[]
+  requiredInputs: string[]
+  producedOutputs: string[]
+  requiredPlugins: string[]
+  outputSchema: string
+}
+
+export interface AnalysisStepView {
+  stepKey: string
+  name: string
+  order: number
+  pluginId: string
+  pluginVersion: string
+  pluginType: string // STRUCTURED / AI / MISSING
+  config: Record<string, string>
+  required: boolean
+  timeoutSeconds: number
+  maxAttempts: number
+  aiRoute: string | null // MODEL（M2 唯一）
+  modelEndpointId: number | null
+}
+
+export interface AnalysisTemplateView {
+  id: string
+  templateKey: string
+  name: string
+  description: string | null
+  createdBy: string | null
+  createdAt: string
+  updatedAt: string
+  latestVersion: number
+  publishedVersion: number | null
+}
+
+export interface AnalysisTemplateVersionView {
+  id: string
+  templateId: string
+  templateKey: string
+  version: number
+  status: string // DRAFT / PUBLISHED
+  businessDomains: string[]
+  contentTypes: string[]
+  steps: AnalysisStepView[]
+  note: string | null
+  createdBy: string | null
+  createdAt: string
+  publishedBy: string | null
+  publishedAt: string | null
+}
+
+export interface AnalysisTemplateDetail {
+  template: AnalysisTemplateView
+  versions: AnalysisTemplateVersionView[]
+}
+
+export interface AnalysisStepRequest {
+  stepKey: string
+  name?: string
+  pluginId: string
+  pluginVersion?: string
+  config?: Record<string, string>
+  required?: boolean
+  timeoutSeconds?: number
+  maxAttempts?: number
+  aiRoute?: string | null
+  modelEndpointId?: number | null
+}
+
+export interface AnalysisTemplateCreateRequest {
+  templateKey: string
+  name: string
+  description?: string
+  businessDomains: string[]
+  contentTypes: string[]
+  steps: AnalysisStepRequest[]
+}
+
+export interface AnalysisTemplateVersionRequest {
+  businessDomains: string[]
+  contentTypes: string[]
+  steps: AnalysisStepRequest[]
+  note?: string
+}
+
+export const ANALYSIS_PLUGIN_TYPE_LABEL: Record<string, string> = {
+  STRUCTURED: '结构化',
+  AI: 'AI',
+  MISSING: '插件缺失',
+}
+export const ANALYSIS_PLUGIN_TYPE_COLOR: Record<string, string> = {
+  STRUCTURED: 'blue',
+  AI: 'purple',
+  MISSING: 'red',
+}
+
+export const ANALYSIS_VERSION_STATUS_LABEL: Record<string, string> = {
+  DRAFT: '草稿',
+  PUBLISHED: '已发布',
+}
+export const ANALYSIS_VERSION_STATUS_COLOR: Record<string, string> = {
+  DRAFT: 'default',
+  PUBLISHED: 'green',
+}

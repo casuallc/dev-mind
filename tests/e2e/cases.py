@@ -2939,6 +2939,133 @@ exit 1
             "DELETE", f"/knowledge-ingest/item-revisions/{irev2}/grants/{grant['id']}")
         self.assertEqual("REVOKED", again["status"])
 
+    def test_knowledge_analysis_templates(self):
+        """CAP-119 FR-10：分析插件目录、模板版本化、草稿/发布双阶段校验。"""
+        token = "E2E-KN-TPL-" + uuid.uuid4().hex[:8].upper()
+        key = token.lower()
+        plugins = self.api.request("GET", "/knowledge-ingest/analysis-plugins")
+        by_ref = {(p["pluginId"], p["version"]): p for p in plugins}
+        self.assertIn(("structure-basic", "1"), by_ref)
+        self.assertIn(("ai-summary", "1"), by_ref)
+        structured_plugin = by_ref[("structure-basic", "1")]
+        ai_plugin = by_ref[("ai-summary", "1")]
+        self.assertEqual("STRUCTURED", structured_plugin["type"])
+        self.assertEqual("AI", ai_plugin["type"])
+        self.assertTrue(structured_plugin["latest"])
+        self.assertTrue(ai_plugin["latest"])
+        self.assertIn("prompt", {f["key"] for f in ai_plugin["configSchema"]})
+
+        structure_step = {"stepKey": "structure", "name": "结构整理",
+                          "pluginId": "structure-basic", "pluginVersion": "1",
+                          "config": {"maxSections": "50"}}
+        created = self.api.request("POST", "/knowledge-ingest/analysis-templates", {
+            "templateKey": key, "name": token + " 分析模板", "description": "E2E 模板",
+            "businessDomains": ["TECH"], "contentTypes": ["GUIDE"],
+            "steps": [structure_step]})
+        template_id = created["template"]["id"]
+        self.assertEqual(key, created["template"]["templateKey"])
+        self.assertEqual(1, created["template"]["latestVersion"])
+        self.assertIsNone(created["template"]["publishedVersion"])
+        v1 = created["versions"][0]
+        v1_id = v1["id"]
+        self.assertEqual(1, v1["version"])
+        self.assertEqual("DRAFT", v1["status"])
+        self.assertEqual(1, len(v1["steps"]))
+        self.assertEqual(1, v1["steps"][0]["order"])
+        self.assertEqual("STRUCTURED", v1["steps"][0]["pluginType"])
+        self.assertEqual(300, v1["steps"][0]["timeoutSeconds"])
+        self.assertEqual(1, v1["steps"][0]["maxAttempts"])
+        self.assertEqual("50", v1["steps"][0]["config"]["maxSections"])
+        self.assertEqual(["TECH"], v1["businessDomains"])
+        self.assertEqual(["GUIDE"], v1["contentTypes"])
+
+        # 模板标识冲突/非法、未注册插件、未声明配置、未知分类 → 创建即拒
+        self.api.request("POST", "/knowledge-ingest/analysis-templates", {
+            "templateKey": key, "name": token + " 重复", "steps": [structure_step]},
+            expected=409)
+        self.api.request("POST", "/knowledge-ingest/analysis-templates", {
+            "templateKey": "Bad_Key", "name": token + " 非法", "steps": [structure_step]},
+            expected=400)
+        self.api.request("POST", "/knowledge-ingest/analysis-templates", {
+            "templateKey": key + "-nope", "name": token + " 未注册",
+            "steps": [{**structure_step, "pluginId": "no-such-plugin"}]}, expected=400)
+        self.api.request("POST", "/knowledge-ingest/analysis-templates", {
+            "templateKey": key + "-cfg", "name": token + " 坏配置",
+            "steps": [{**structure_step, "config": {"nope": "x"}}]}, expected=400)
+        self.api.request("POST", "/knowledge-ingest/analysis-templates", {
+            "templateKey": key + "-cls", "name": token + " 坏分类",
+            "businessDomains": ["NOPE"], "steps": [structure_step]}, expected=400)
+        self.api.request("POST", "/knowledge-ingest/analysis-templates", {
+            "templateKey": key + "-runner", "name": token + " RUNNER",
+            "steps": [{"stepKey": "ai", "pluginId": "ai-summary", "pluginVersion": "1",
+                       "aiRoute": "RUNNER"}]}, expected=400)
+
+        # AI 步骤结构校验通过即可起草；执行端能力只在发布时校验
+        ai_step = {"stepKey": "ai", "name": "AI 摘要", "pluginId": "ai-summary",
+                   "pluginVersion": "1", "config": {"prompt": "请输出摘要", "maxTokens": "800"},
+                   "timeoutSeconds": 120, "maxAttempts": 2, "aiRoute": "MODEL"}
+        v2 = self.api.request("POST",
+                              f"/knowledge-ingest/analysis-templates/{template_id}/versions", {
+                                  "businessDomains": ["TECH"], "contentTypes": ["GUIDE"],
+                                  "steps": [structure_step, ai_step], "note": "加入 AI 摘要"})
+        self.assertEqual(2, v2["version"])
+        self.assertEqual("DRAFT", v2["status"])
+        self.assertEqual(2, len(v2["steps"]))
+        self.assertEqual("AI", v2["steps"][1]["pluginType"])
+        self.assertEqual("MODEL", v2["steps"][1]["aiRoute"])
+        self.assertEqual(2, v2["steps"][1]["maxAttempts"])
+        self.assertEqual("加入 AI 摘要", v2["note"])
+
+        # 未配置默认对话端点 → 发布失败，版本保持 DRAFT
+        self.api.request(
+            "POST", f"/knowledge-ingest/analysis-template-versions/{v2['id']}/publish",
+            {"note": "首次发布"}, expected=400)
+        detail = self.api.request("GET", "/knowledge-ingest/analysis-templates/" + template_id)
+        self.assertIsNone(detail["template"]["publishedVersion"])
+
+        # 结构化模板不受模型端点影响，可单独发布
+        published_v1 = self.api.request(
+            "POST", f"/knowledge-ingest/analysis-template-versions/{v1_id}/publish",
+            {"note": "基础版"})
+        self.assertEqual("PUBLISHED", published_v1["status"])
+        self.assertEqual("admin", published_v1["publishedBy"])
+        self.assertIsNotNone(published_v1["publishedAt"])
+
+        # 配置默认对话端点后 AI 版本可发布；重复发布幂等
+        endpoint = self.api.request("POST", "/model-endpoints", {
+            "kind": "CHAT", "name": token + " 对话端点",
+            "provider": "openai-compatible", "baseUrl": "http://127.0.0.1:9",
+            "model": "e2e-chat", "timeoutSeconds": 5})
+        endpoint_id = endpoint["id"]
+        self.addCleanup(lambda: self.api.request(
+            "DELETE", f"/model-endpoints/{endpoint_id}", expected=200))
+        self.api.request("PUT", f"/model-endpoints/{endpoint_id}/default")
+        published_v2 = self.api.request(
+            "POST", f"/knowledge-ingest/analysis-template-versions/{v2['id']}/publish",
+            {"note": "首次发布"})
+        self.assertEqual("PUBLISHED", published_v2["status"])
+        self.assertEqual("首次发布", published_v2["note"])
+        again = self.api.request(
+            "POST", f"/knowledge-ingest/analysis-template-versions/{v2['id']}/publish")
+        self.assertEqual("admin", again["publishedBy"])
+        self.assertEqual(published_v2["publishedAt"], again["publishedAt"])
+
+        detail = self.api.request("GET", "/knowledge-ingest/analysis-templates/" + template_id)
+        self.assertEqual(2, detail["template"]["publishedVersion"])
+        self.assertEqual([2, 1], [v["version"] for v in detail["versions"]])
+        self.assertEqual(["PUBLISHED", "PUBLISHED"],
+                         [v["status"] for v in detail["versions"]])
+
+        # 追加版本取 max+1；已发布模板引用未注册插件版本不可见（启动校验在单测覆盖）
+        v3 = self.api.request("POST",
+                              f"/knowledge-ingest/analysis-templates/{template_id}/versions", {
+                                  "steps": [structure_step], "note": "回归基础版"})
+        self.assertEqual(3, v3["version"])
+        self.assertEqual("DRAFT", v3["status"])
+        versions = self.api.request(
+            "GET", f"/knowledge-ingest/analysis-templates/{template_id}/versions")
+        self.assertEqual([3, 2, 1], [v["version"] for v in versions])
+
     def test_knowledge_evidence_access(self):
         token = "E2E-KN-ACCESS-" + uuid.uuid4().hex[:8].upper()
         text = (f"# 配置章节 {token}\n\n执行 {token} 命令完成配置，然后重启服务。\n"

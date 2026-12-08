@@ -1,0 +1,37 @@
+package com.devmind.knowledge.dto;
+
+import java.util.List;
+import java.util.Map;
+
+/** CAP-119 FR-10 分析模板请求 DTO（Jackson 3：布尔一律包装类型，缺省由服务层补默认值）。 */
+public final class KnowledgeAnalysisCommands {
+
+    private KnowledgeAnalysisCommands() {
+    }
+
+    /** 创建模板：模板身份 + 首个草稿版本（version=1）。 */
+    public record TemplateCreateRequest(String templateKey, String name, String description,
+                                        List<String> businessDomains, List<String> contentTypes,
+                                        List<AnalysisStepRequest> steps) {
+    }
+
+    /** 追加新版本（版本号由服务端递增）；模板身份/名称不改。 */
+    public record TemplateVersionRequest(List<String> businessDomains, List<String> contentTypes,
+                                         List<AnalysisStepRequest> steps, String note) {
+    }
+
+    /**
+     * 模板步骤：pluginId/pluginVersion 必须指向已注册插件；order 由数组顺序决定。
+     * required 缺省 true；timeoutSeconds 缺省 300（10~3600）；maxAttempts 缺省 1（1~5）；
+     * aiRoute 缺省 MODEL（M2 仅支持 MODEL）。
+     */
+    public record AnalysisStepRequest(String stepKey, String name, String pluginId, String pluginVersion,
+                                      Map<String, String> config, Boolean required,
+                                      Integer timeoutSeconds, Integer maxAttempts,
+                                      String aiRoute, Long modelEndpointId) {
+    }
+
+    /** 发布版本：note 可选（同一版本重复发布时忽略）。 */
+    public record PublishRequest(String note) {
+    }
+}

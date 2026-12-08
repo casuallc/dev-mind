@@ -15,7 +15,7 @@ import ItemsView, { type ItemsViewHandle } from '../components/ItemsView'
 import SearchView from '../components/SearchView'
 import GrantsView, { type GrantsViewHandle } from '../components/GrantsView'
 import SourcesView from '../components/SourcesView'
-import AnalysisView from '../components/AnalysisView'
+import AnalysisView, { type AnalysisViewHandle } from '../components/AnalysisView'
 
 const TABS = [
   { key: 'sources', label: '来源实例' },
@@ -50,14 +50,17 @@ export default function KnowledgePage() {
   const { canAction } = usePermissions()
   const canContribute = canAction('admin.knowledge.action.contribute')
   const canReview = canAction('admin.knowledge.action.review')
+  const canManageAnalysis = canAction('admin.knowledge.action.manage-analysis')
 
   const materialsRef = useRef<MaterialsViewHandle>(null)
   const itemsRef = useRef<ItemsViewHandle>(null)
   const grantsRef = useRef<GrantsViewHandle>(null)
+  const analysisRef = useRef<AnalysisViewHandle>(null)
   const [submitOpen, setSubmitOpen] = useState(false)
 
   const reload = () => {
     if (view === 'materials') materialsRef.current?.reload()
+    else if (view === 'analysis') analysisRef.current?.reload()
     else if (view === 'review') itemsRef.current?.reload()
     else if (view === 'grants') grantsRef.current?.reload()
   }
@@ -72,6 +75,19 @@ export default function KnowledgePage() {
         {canContribute && (
           <Button type="primary" icon={<UploadOutlined />} onClick={() => setSubmitOpen(true)}>
             提交资料
+          </Button>
+        )}
+      </Space>
+    )
+  } else if (view === 'analysis') {
+    extra = (
+      <Space>
+        <Button icon={<ReloadOutlined />} onClick={reload}>
+          刷新
+        </Button>
+        {canManageAnalysis && (
+          <Button type="primary" icon={<PlusOutlined />} onClick={() => analysisRef.current?.create()}>
+            新建模板
           </Button>
         )}
       </Space>
@@ -121,7 +137,7 @@ export default function KnowledgePage() {
     >
       {view === 'sources' && <SourcesView />}
       {view === 'materials' && <MaterialsView ref={materialsRef} />}
-      {view === 'analysis' && <AnalysisView />}
+      {view === 'analysis' && <AnalysisView ref={analysisRef} />}
       {view === 'review' && <ItemsView ref={itemsRef} />}
       {view === 'search' && <SearchView />}
       {view === 'grants' && <GrantsView ref={grantsRef} />}

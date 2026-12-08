@@ -1,19 +1,938 @@
-// CAP-119 M2 分析任务（占位）：分析模板 + 分析任务（分类、摘要、结论候选、证据定位）。
-// M0 只做静态解析、双维分类与草稿→审核→发布的主链路。
-import { Empty, Typography } from 'antd'
-import { pagePaneScrollStyle } from '../../../shared/utils/pageLayout'
+// CAP-119 M2 FR-10 分析链管理：已注册分析插件目录 + 线性模板的创建、版本化与发布。
+// 版本草稿创建时校验插件注册/依赖/输入类型；发布时额外校验 AI 步骤可解析到对话模型端点。
+import { PlusOutlined } from '@ant-design/icons'
+import {
+  Button,
+  Card,
+  Col,
+  Drawer,
+  Empty,
+  Form,
+  Input,
+  InputNumber,
+  message,
+  Row,
+  Select,
+  Space,
+  Switch,
+  Table,
+  Tag,
+  Typography,
+} from 'antd'
+import type { TableColumnsType } from 'antd'
+import { forwardRef, useCallback, useEffect, useImperativeHandle, useMemo, useState } from 'react'
+import FitTable from '../../../shared/components/FitTable'
+import { fmtTime } from '../../../shared/utils/format'
+import { DRAWER_DEFAULT } from '../../../shared/utils/overlay'
+import { LIST_PAGINATION } from '../../../shared/utils/table'
+import {
+  createAnalysisTemplate,
+  createAnalysisTemplateVersion,
+  getAnalysisTemplate,
+  getClassifications,
+  listAnalysisPlugins,
+  listAnalysisTemplates,
+  publishAnalysisTemplateVersion,
+} from '../api'
+import type {
+  AnalysisPluginView,
+  AnalysisStepRequest,
+  AnalysisStepView,
+  AnalysisTemplateDetail,
+  AnalysisTemplateVersionView,
+  AnalysisTemplateView,
+  Classifications,
+  ConfigFieldView,
+} from '../types'
+import {
+  ANALYSIS_PLUGIN_TYPE_COLOR,
+  ANALYSIS_PLUGIN_TYPE_LABEL,
+  ANALYSIS_VERSION_STATUS_COLOR,
+  ANALYSIS_VERSION_STATUS_LABEL,
+} from '../types'
 
-export default function AnalysisView() {
+export interface AnalysisViewHandle {
+  reload: () => void
+  create: () => void
+}
+
+interface EditorState {
+  open: boolean
+  template: AnalysisTemplateView | null
+  base: AnalysisTemplateVersionView | null
+}
+
+interface EditorStep {
+  stepKey?: string
+  name?: string
+  pluginRef?: string
+  configJson?: string
+  required?: boolean
+  timeoutSeconds?: number
+  maxAttempts?: number
+  aiRoute?: string | null
+  modelEndpointId?: number | null
+}
+
+interface PluginOption {
+  value: string
+  label: string
+  plugin: AnalysisPluginView
+}
+
+const pluginRef = (p: Pick<AnalysisPluginView, 'pluginId' | 'version'>) => `${p.pluginId}@${p.version}`
+
+const AnalysisView = forwardRef<AnalysisViewHandle>(function AnalysisView(_props, ref) {
+  const [rows, setRows] = useState<AnalysisTemplateView[]>([])
+  const [plugins, setPlugins] = useState<AnalysisPluginView[]>([])
+  const [classifications, setClassifications] = useState<Classifications | null>(null)
+  const [loading, setLoading] = useState(false)
+  const [editor, setEditor] = useState<EditorState>({ open: false, template: null, base: null })
+  const [detailId, setDetailId] = useState<string | null>(null)
+  const [pluginCatalogOpen, setPluginCatalogOpen] = useState(false)
+
+  const load = useCallback(async () => {
+    setLoading(true)
+    try {
+      const [templates, pluginList, cls] = await Promise.all([
+        listAnalysisTemplates(),
+        listAnalysisPlugins(),
+        getClassifications(),
+      ])
+      setRows(templates)
+      setPlugins(pluginList)
+      setClassifications(cls)
+    } catch (e) {
+      message.error(`加载分析模板失败：${(e as Error).message}`)
+    } finally {
+      setLoading(false)
+    }
+  }, [])
+
+  useEffect(() => {
+    void load()
+  }, [load])
+
+  const openCreate = useCallback(() => {
+    setEditor({ open: true, template: null, base: null })
+  }, [])
+
+  useImperativeHandle(ref, () => ({ reload: () => void load(), create: openCreate }), [load, openCreate])
+
+  const openNewVersion = async (template: AnalysisTemplateView) => {
+    try {
+      const detail = await getAnalysisTemplate(template.id)
+      setDetailId(null)
+      setEditor({ open: true, template, base: detail.versions[0] ?? null })
+    } catch (e) {
+      message.error(`读取模板版本失败：${(e as Error).message}`)
+    }
+  }
+
+  const columns = useMemo<TableColumnsType<AnalysisTemplateView>>(
+    () => [
+      {
+        title: '名称 / 标识',
+        dataIndex: 'name',
+        render: (_: unknown, r) => (
+          <Space direction="vertical" size={0}>
+            <Typography.Text strong>{r.name}</Typography.Text>
+            <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+              {r.templateKey}
+            </Typography.Text>
+          </Space>
+        ),
+      },
+      {
+        title: '版本',
+        key: 'versions',
+        width: 220,
+        render: (_: unknown, r) => (
+          <Space size={4} wrap>
+            <Tag>最新 v{r.latestVersion}</Tag>
+            {r.publishedVersion != null ? (
+              <Tag color="green">已发布 v{r.publishedVersion}</Tag>
+            ) : (
+              <Tag color="default">未发布</Tag>
+            )}
+          </Space>
+        ),
+      },
+      {
+        title: '创建人',
+        dataIndex: 'createdBy',
+        width: 110,
+        render: (v: string | null) => v ?? '-',
+      },
+      { title: '更新时间', dataIndex: 'updatedAt', width: 160, render: (v: string) => fmtTime(v) },
+      {
+        title: '操作',
+        key: 'ops',
+        width: 190,
+        render: (_: unknown, r) => (
+          <Space>
+            <Button onClick={() => setDetailId(r.id)}>管理</Button>
+            <Button onClick={() => void openNewVersion(r)}>新建版本</Button>
+          </Space>
+        ),
+      },
+    ],
+    [],
+  )
+
+  const pluginColumns = useMemo<TableColumnsType<AnalysisPluginView>>(
+    () => [
+      {
+        title: '插件',
+        dataIndex: 'pluginId',
+        render: (_: unknown, p) => (
+          <Space direction="vertical" size={0}>
+            <Space size={4}>
+              <Typography.Text strong>{p.pluginId}</Typography.Text>
+              <Tag>@{p.version}</Tag>
+              {p.latest && <Tag color="blue">最新</Tag>}
+            </Space>
+            <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+              {p.description || '-'}
+            </Typography.Text>
+          </Space>
+        ),
+      },
+      {
+        title: '类型',
+        dataIndex: 'type',
+        width: 90,
+        render: (v: string) => (
+          <Tag color={ANALYSIS_PLUGIN_TYPE_COLOR[v] ?? 'default'}>
+            {ANALYSIS_PLUGIN_TYPE_LABEL[v] ?? v}
+          </Tag>
+        ),
+      },
+      {
+        title: '输入 → 产出',
+        key: 'io',
+        render: (_: unknown, p) => (
+          <Typography.Text style={{ fontSize: 12 }}>
+            {p.requiredInputs.join('/') || '-'} → {p.producedOutputs.join('/') || '-'}
+          </Typography.Text>
+        ),
+      },
+      {
+        title: '依赖插件',
+        dataIndex: 'requiredPlugins',
+        width: 160,
+        render: (v: string[]) => (v.length ? v.join('、') : '-'),
+      },
+      {
+        title: '配置项',
+        key: 'config',
+        render: (_: unknown, p) => (p.configSchema.length ? p.configSchema.map((f) => f.key).join('、') : '-'),
+      },
+    ],
+    [],
+  )
+
   return (
-    <div style={pagePaneScrollStyle}>
-      <Typography.Paragraph type="secondary">
-        分析任务按模板对资料修订抽取摘要、结论候选与证据定位，产出待审核的知识草稿；
-        上游分析运行 ID 会写入草稿用于追溯。M0 暂以人工草稿替代。
-      </Typography.Paragraph>
-      <Empty
-        image={Empty.PRESENTED_IMAGE_SIMPLE}
-        description="分析模板与分析任务将在 M2 提供；当前可在「审核发布」页手工新建知识草稿"
+    <div style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column' }}>
+      <Space style={{ marginBottom: 12, justifyContent: 'space-between', display: 'flex' }}>
+        <Typography.Text type="secondary">
+          分析链 = 已注册插件组成的有序步骤；M2 只支持线性模板的创建、版本化与发布，
+          发布时校验插件注册、步骤依赖、输入类型和 AI 模型端点。
+        </Typography.Text>
+        <Button size="small" onClick={() => setPluginCatalogOpen(true)}>
+          插件目录（{plugins.length}）
+        </Button>
+      </Space>
+      <FitTable<AnalysisTemplateView>
+        rowKey="id"
+        loading={loading}
+        columns={columns}
+        dataSource={rows}
+        pagination={LIST_PAGINATION}
+        locale={{
+          emptyText: (
+            <Empty description="还没有分析模板">
+              <Button type="primary" onClick={openCreate}>
+                新建模板
+              </Button>
+            </Empty>
+          ),
+        }}
       />
+
+      <TemplateEditorDrawer
+        open={editor.open}
+        template={editor.template}
+        base={editor.base}
+        plugins={plugins}
+        classifications={classifications}
+        onClose={() => setEditor({ open: false, template: null, base: null })}
+        onSaved={() => {
+          setEditor({ open: false, template: null, base: null })
+          void load()
+        }}
+      />
+
+      <TemplateDetailDrawer
+        templateId={detailId}
+        onClose={() => setDetailId(null)}
+        onChanged={() => void load()}
+        onNewVersion={(template, base) => {
+          setDetailId(null)
+          setEditor({ open: true, template, base })
+        }}
+      />
+
+      <Drawer
+        title="分析插件目录"
+        width={DRAWER_DEFAULT}
+        open={pluginCatalogOpen}
+        onClose={() => setPluginCatalogOpen(false)}
+      >
+        <Typography.Paragraph type="secondary">
+          插件随服务部署，不做热加载。模板步骤钉住具体版本；已发布模板引用的版本在服务启动时校验，
+          缺失则禁止启动。
+        </Typography.Paragraph>
+        <Table<AnalysisPluginView>
+          rowKey={(p) => pluginRef(p)}
+          size="small"
+          columns={pluginColumns}
+          dataSource={plugins}
+          pagination={false}
+        />
+      </Drawer>
     </div>
+  )
+})
+
+export default AnalysisView
+
+// ---------------- 模板编辑（创建 / 新版本） ----------------
+
+function TemplateEditorDrawer({
+  open,
+  template,
+  base,
+  plugins,
+  classifications,
+  onClose,
+  onSaved,
+}: {
+  open: boolean
+  template: AnalysisTemplateView | null
+  base: AnalysisTemplateVersionView | null
+  plugins: AnalysisPluginView[]
+  classifications: Classifications | null
+  onClose: () => void
+  onSaved: () => void
+}) {
+  const [form] = Form.useForm()
+  const [saving, setSaving] = useState(false)
+  const editing = template != null
+
+  const pluginOptions = useMemo<PluginOption[]>(
+    () =>
+      plugins
+        .slice()
+        .sort((a, b) => a.pluginId.localeCompare(b.pluginId) || a.version.localeCompare(b.version))
+        .map((p) => ({
+          value: pluginRef(p),
+          label: `${p.pluginId}@${p.version}（${ANALYSIS_PLUGIN_TYPE_LABEL[p.type] ?? p.type}${
+            p.latest ? '，最新' : ''
+          }）`,
+          plugin: p,
+        })),
+    [plugins],
+  )
+
+  useEffect(() => {
+    if (!open) return
+    form.resetFields()
+    if (editing) {
+      form.setFieldsValue({
+        businessDomains: base?.businessDomains ?? [],
+        contentTypes: base?.contentTypes ?? [],
+        note: undefined,
+        steps:
+          base?.steps.map((s) => ({
+            stepKey: s.stepKey,
+            name: s.name,
+            pluginRef: `${s.pluginId}@${s.pluginVersion}`,
+            configJson: JSON.stringify(s.config ?? {}, null, 2),
+            required: s.required,
+            timeoutSeconds: s.timeoutSeconds,
+            maxAttempts: s.maxAttempts,
+            aiRoute: s.aiRoute ?? 'MODEL',
+            modelEndpointId: s.modelEndpointId,
+          })) ?? [defaultStep(pluginOptions)],
+      })
+    } else {
+      form.setFieldsValue({
+        businessDomains: [],
+        contentTypes: [],
+        steps: [defaultStep(pluginOptions)],
+      })
+    }
+  }, [open, editing, base, form, pluginOptions])
+
+  const onSave = async () => {
+    let values
+    try {
+      values = await form.validateFields()
+    } catch {
+      return
+    }
+    try {
+      const stepsRaw = (values.steps ?? []) as EditorStep[]
+      if (stepsRaw.length === 0) {
+        message.error('至少配置一个步骤')
+        return
+      }
+      const steps: AnalysisStepRequest[] = stepsRaw.map((s, i) => {
+        const option = pluginOptions.find((o) => o.value === s.pluginRef)
+        if (!option) {
+          throw new Error(`第 ${i + 1} 个步骤未选择有效插件`)
+        }
+        const plugin = option.plugin
+        const config: Record<string, string> = {}
+        const text = (s.configJson ?? '').trim()
+        if (text) {
+          let parsed: unknown
+          try {
+            parsed = JSON.parse(text)
+          } catch {
+            throw new Error(`第 ${i + 1} 个步骤的配置不是合法 JSON`)
+          }
+          if (parsed == null || typeof parsed !== 'object' || Array.isArray(parsed)) {
+            throw new Error(`第 ${i + 1} 个步骤的配置必须是 JSON 对象`)
+          }
+          Object.entries(parsed as Record<string, unknown>).forEach(([k, v]) => {
+            if (v == null) return
+            config[k] = typeof v === 'string' ? v : String(v)
+          })
+        }
+        return {
+          stepKey: (s.stepKey ?? '').trim(),
+          name: (s.name ?? '').trim() || undefined,
+          pluginId: plugin.pluginId,
+          pluginVersion: plugin.version,
+          config,
+          required: s.required ?? true,
+          timeoutSeconds: s.timeoutSeconds ?? 300,
+          maxAttempts: s.maxAttempts ?? 1,
+          aiRoute: plugin.type === 'AI' ? s.aiRoute ?? 'MODEL' : null,
+          modelEndpointId: plugin.type === 'AI' ? s.modelEndpointId ?? null : null,
+        }
+      })
+
+      setSaving(true)
+      if (editing) {
+        await createAnalysisTemplateVersion(template.id, {
+          businessDomains: values.businessDomains ?? [],
+          contentTypes: values.contentTypes ?? [],
+          steps,
+          note: values.note,
+        })
+        message.success('新版本草稿已创建')
+      } else {
+        await createAnalysisTemplate({
+          templateKey: (values.templateKey ?? '').trim(),
+          name: (values.name ?? '').trim(),
+          description: values.description,
+          businessDomains: values.businessDomains ?? [],
+          contentTypes: values.contentTypes ?? [],
+          steps,
+        })
+        message.success('分析模板已创建，v1 为草稿')
+      }
+      onSaved()
+    } catch (e) {
+      message.error(`保存失败：${(e as Error).message}`)
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  return (
+    <Drawer
+      title={editing ? `新建版本：${template.name}` : '新建分析模板'}
+      width={DRAWER_DEFAULT}
+      open={open}
+      onClose={onClose}
+      destroyOnHidden
+      footer={
+        <Space style={{ display: 'flex', justifyContent: 'flex-end' }}>
+          <Button onClick={onClose}>取消</Button>
+          <Button type="primary" loading={saving} onClick={() => void onSave()}>
+            保存草稿
+          </Button>
+        </Space>
+      }
+    >
+      <Form form={form} layout="vertical" preserve={false}>
+        {!editing && (
+          <Row gutter={12}>
+            <Col span={12}>
+              <Form.Item
+                name="templateKey"
+                label="模板标识（templateKey）"
+                rules={[
+                  { required: true, message: '请输入模板标识' },
+                  {
+                    pattern: /^[a-z0-9][a-z0-9-]{1,63}$/,
+                    message: '小写字母/数字开头，允许连字符，2~64 字符',
+                  },
+                ]}
+                extra="创建后不可修改"
+              >
+                <Input placeholder="如 kafka-ops-analysis" />
+              </Form.Item>
+            </Col>
+            <Col span={12}>
+              <Form.Item name="name" label="名称" rules={[{ required: true, message: '请输入名称' }]}>
+                <Input placeholder="如 Kafka 运维知识分析链" maxLength={200} />
+              </Form.Item>
+            </Col>
+          </Row>
+        )}
+        {!editing && (
+          <Form.Item name="description" label="描述">
+            <Input.TextArea rows={2} maxLength={1000} placeholder="说明该分析链的适用场景" />
+          </Form.Item>
+        )}
+        <Row gutter={12}>
+          <Col span={12}>
+            <Form.Item
+              name="businessDomains"
+              label="支持的业务领域（空=不限）"
+              extra="用于录入时按分类推荐模板"
+            >
+              <Select
+                mode="multiple"
+                allowClear
+                options={(classifications?.businessDomains ?? []).map((c) => ({
+                  value: c.code,
+                  label: `${c.name}（${c.code}）`,
+                }))}
+                placeholder="选择业务领域"
+              />
+            </Form.Item>
+          </Col>
+          <Col span={12}>
+            <Form.Item
+              name="contentTypes"
+              label="支持的知识内容类型（空=不限）"
+              extra="内容类型优先推荐分析链模板"
+            >
+              <Select
+                mode="multiple"
+                allowClear
+                options={(classifications?.contentTypes ?? []).map((c) => ({
+                  value: c.code,
+                  label: `${c.name}（${c.code}）`,
+                }))}
+                placeholder="选择内容类型"
+              />
+            </Form.Item>
+          </Col>
+        </Row>
+        {editing && (
+          <Form.Item name="note" label="版本说明">
+            <Input.TextArea rows={2} maxLength={1000} placeholder="本版本相对上一版的调整" />
+          </Form.Item>
+        )}
+
+        <Typography.Title level={5} style={{ marginTop: 8 }}>
+          步骤（按顺序执行）
+        </Typography.Title>
+        <Form.List name="steps">
+          {(fields, { add, remove }) => (
+            <>
+              {fields.map((field) => (
+                <StepEditor
+                  key={field.key}
+                  index={field.name}
+                  options={pluginOptions}
+                  onRemove={() => remove(field.name)}
+                />
+              ))}
+              <Button
+                block
+                type="dashed"
+                icon={<PlusOutlined />}
+                onClick={() => add(defaultStep(pluginOptions))}
+              >
+                添加步骤
+              </Button>
+            </>
+          )}
+        </Form.List>
+      </Form>
+    </Drawer>
+  )
+}
+
+function StepEditor({
+  index,
+  options,
+  onRemove,
+}: {
+  index: number
+  options: PluginOption[]
+  onRemove: () => void
+}) {
+  const form = Form.useFormInstance()
+  const step = Form.useWatch(['steps', index], form) as EditorStep | undefined
+  const selected = options.find((o) => o.value === step?.pluginRef)?.plugin
+  const isAi = selected?.type === 'AI'
+
+  return (
+    <Card
+      size="small"
+      style={{ marginBottom: 12 }}
+      title={`步骤 ${index + 1}`}
+      extra={
+        <Button danger type="text" onClick={onRemove}>
+          移除
+        </Button>
+      }
+    >
+      <Row gutter={12}>
+        <Col span={8}>
+          <Form.Item
+            name={[index, 'stepKey']}
+            label="步骤标识"
+            rules={[
+              { required: true, message: '请输入步骤标识' },
+              {
+                pattern: /^[a-z0-9][a-z0-9_-]{0,63}$/,
+                message: '小写字母/数字开头，允许 -_，≤64 字符',
+              },
+            ]}
+          >
+            <Input placeholder="如 structure" />
+          </Form.Item>
+        </Col>
+        <Col span={8}>
+          <Form.Item name={[index, 'name']} label="步骤名称">
+            <Input placeholder="如 基础结构整理" />
+          </Form.Item>
+        </Col>
+        <Col span={8}>
+          <Form.Item
+            name={[index, 'pluginRef']}
+            label="分析插件"
+            rules={[{ required: true, message: '请选择分析插件' }]}
+          >
+            <Select
+              showSearch
+              options={options.map((o) => ({ value: o.value, label: o.label }))}
+              placeholder="选择已注册插件"
+              optionFilterProp="label"
+            />
+          </Form.Item>
+        </Col>
+      </Row>
+      <Row gutter={12}>
+        <Col span={6}>
+          <Form.Item name={[index, 'required']} label="必要步骤" valuePropName="checked">
+            <Switch />
+          </Form.Item>
+        </Col>
+        <Col span={6}>
+          <Form.Item name={[index, 'timeoutSeconds']} label="超时（秒）">
+            <InputNumber min={10} max={3600} style={{ width: '100%' }} placeholder="300" />
+          </Form.Item>
+        </Col>
+        <Col span={6}>
+          <Form.Item name={[index, 'maxAttempts']} label="最大尝试次数">
+            <InputNumber min={1} max={5} style={{ width: '100%' }} placeholder="1" />
+          </Form.Item>
+        </Col>
+        {isAi && (
+          <Col span={6}>
+            <Form.Item name={[index, 'modelEndpointId']} label="模型端点 ID（空=平台默认）">
+              <InputNumber min={1} style={{ width: '100%' }} placeholder="默认对话端点" />
+            </Form.Item>
+          </Col>
+        )}
+      </Row>
+      {isAi && (
+        <Row gutter={12}>
+          <Col span={6}>
+            <Form.Item name={[index, 'aiRoute']} label="AI 执行路由">
+              <Select options={[{ value: 'MODEL', label: '模型直连（M2）' }]} />
+            </Form.Item>
+          </Col>
+          <Col span={18}>
+            <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+              发布时要求默认对话端点或指定端点可用；端点缺失/停用即发布失败，不会静默降级。
+            </Typography.Text>
+          </Col>
+        </Row>
+      )}
+      <Form.Item
+        name={[index, 'configJson']}
+        label="插件配置（JSON 对象）"
+        extra={
+          selected && selected.configSchema.length > 0
+            ? `可用配置键：${selected.configSchema.map(configHint).join('、')}`
+            : '该插件无需配置，保留 {} 即可'
+        }
+      >
+        <Input.TextArea rows={2} placeholder="{}" />
+      </Form.Item>
+    </Card>
+  )
+}
+
+function configHint(field: ConfigFieldView): string {
+  return `${field.key}（${field.type}${field.required ? '，必填' : ''}）`
+}
+
+function defaultStep(options: PluginOption[]): EditorStep {
+  const fallback = options.find((o) => o.plugin.type === 'STRUCTURED')?.plugin ?? options[0]?.plugin
+  return {
+    stepKey: 'step1',
+    name: '步骤 1',
+    pluginRef: fallback ? pluginRef(fallback) : undefined,
+    configJson: '{}',
+    required: true,
+    timeoutSeconds: 300,
+    maxAttempts: 1,
+    aiRoute: 'MODEL',
+  }
+}
+
+// ---------------- 模板详情 / 版本发布 ----------------
+
+function TemplateDetailDrawer({
+  templateId,
+  onClose,
+  onChanged,
+  onNewVersion,
+}: {
+  templateId: string | null
+  onClose: () => void
+  onChanged: () => void
+  onNewVersion: (template: AnalysisTemplateView, base: AnalysisTemplateVersionView) => void
+}) {
+  const [detail, setDetail] = useState<AnalysisTemplateDetail | null>(null)
+  const [loading, setLoading] = useState(false)
+  const [publishing, setPublishing] = useState<string | null>(null)
+
+  const reload = useCallback(async () => {
+    if (!templateId) return
+    setLoading(true)
+    try {
+      setDetail(await getAnalysisTemplate(templateId))
+    } catch (e) {
+      message.error(`加载模板详情失败：${(e as Error).message}`)
+    } finally {
+      setLoading(false)
+    }
+  }, [templateId])
+
+  useEffect(() => {
+    if (!templateId) {
+      setDetail(null)
+      return
+    }
+    void reload()
+  }, [templateId, reload])
+
+  const onPublish = async (version: AnalysisTemplateVersionView) => {
+    setPublishing(version.id)
+    try {
+      await publishAnalysisTemplateVersion(version.id)
+      message.success(`v${version.version} 已发布`)
+      await reload()
+      onChanged()
+    } catch (e) {
+      message.error(`发布失败：${(e as Error).message}`)
+    } finally {
+      setPublishing(null)
+    }
+  }
+
+  const columns: TableColumnsType<AnalysisTemplateVersionView> = [
+    {
+      title: '版本',
+      dataIndex: 'version',
+      width: 70,
+      render: (v: number) => `v${v}`,
+    },
+    {
+      title: '状态',
+      dataIndex: 'status',
+      width: 90,
+      render: (v: string) => (
+        <Tag color={ANALYSIS_VERSION_STATUS_COLOR[v] ?? 'default'}>
+          {ANALYSIS_VERSION_STATUS_LABEL[v] ?? v}
+        </Tag>
+      ),
+    },
+    {
+      title: '步骤',
+      dataIndex: 'steps',
+      width: 70,
+      render: (steps: AnalysisStepView[]) => `${steps.length} 步`,
+    },
+    {
+      title: '范围',
+      key: 'scope',
+      render: (_: unknown, v) => (
+        <Space size={4} wrap>
+          {v.businessDomains.length ? (
+            v.businessDomains.map((c) => <Tag key={`d-${c}`}>{c}</Tag>)
+          ) : (
+            <Tag color="default">领域不限</Tag>
+          )}
+          {v.contentTypes.map((c) => (
+            <Tag key={`t-${c}`} color="blue">
+              {c}
+            </Tag>
+          ))}
+        </Space>
+      ),
+    },
+    { title: '说明', dataIndex: 'note', render: (v: string | null) => v ?? '-' },
+    {
+      title: '创建',
+      key: 'created',
+      width: 170,
+      render: (_: unknown, v) => (
+        <Typography.Text style={{ fontSize: 12 }}>
+          {v.createdBy ?? '-'} · {fmtTime(v.createdAt)}
+        </Typography.Text>
+      ),
+    },
+    {
+      title: '发布',
+      key: 'published',
+      width: 170,
+      render: (_: unknown, v) =>
+        v.publishedAt ? (
+          <Typography.Text style={{ fontSize: 12 }}>
+            {v.publishedBy ?? '-'} · {fmtTime(v.publishedAt)}
+          </Typography.Text>
+        ) : (
+          '-'
+        ),
+    },
+    {
+      title: '操作',
+      key: 'ops',
+      width: 180,
+      render: (_: unknown, v) =>
+        v.status === 'DRAFT' ? (
+          <Button
+            type="primary"
+            size="small"
+            loading={publishing === v.id}
+            onClick={() => void onPublish(v)}
+          >
+            发布
+          </Button>
+        ) : (
+          <Tag color="green">已发布</Tag>
+        ),
+    },
+  ]
+
+  return (
+    <Drawer
+      title={detail ? `分析模板：${detail.template.name}` : '分析模板'}
+      width={DRAWER_DEFAULT}
+      open={templateId != null}
+      onClose={onClose}
+      destroyOnHidden
+      extra={
+        detail && (
+          <Button
+            type="primary"
+            onClick={() => onNewVersion(detail.template, detail.versions[0])}
+          >
+            新建版本
+          </Button>
+        )
+      }
+    >
+      {!detail ? (
+        <Empty description={loading ? '加载中…' : '暂无数据'} />
+      ) : (
+        <>
+          <Typography.Paragraph type="secondary" style={{ marginBottom: 12 }}>
+            {detail.template.description || '（无描述）'}
+          </Typography.Paragraph>
+          <Table<AnalysisTemplateVersionView>
+            rowKey="id"
+            size="small"
+            loading={loading}
+            columns={columns}
+            dataSource={detail.versions}
+            pagination={false}
+            expandable={{
+              expandedRowRender: (version) => <StepPreviewTable steps={version.steps} />,
+            }}
+          />
+        </>
+      )}
+    </Drawer>
+  )
+}
+
+function StepPreviewTable({ steps }: { steps: AnalysisStepView[] }) {
+  const columns: TableColumnsType<AnalysisStepView> = [
+    { title: '#', dataIndex: 'order', width: 50 },
+    { title: '步骤', dataIndex: 'stepKey', width: 140 },
+    {
+      title: '插件',
+      key: 'plugin',
+      render: (_: unknown, s) => `${s.pluginId}@${s.pluginVersion}`,
+    },
+    {
+      title: '类型',
+      dataIndex: 'pluginType',
+      width: 90,
+      render: (v: string) => (
+        <Tag color={ANALYSIS_PLUGIN_TYPE_COLOR[v] ?? 'default'}>
+          {ANALYSIS_PLUGIN_TYPE_LABEL[v] ?? v}
+        </Tag>
+      ),
+    },
+    {
+      title: '必要',
+      dataIndex: 'required',
+      width: 70,
+      render: (v: boolean) => (v ? '是' : '否'),
+    },
+    {
+      title: '超时/重试',
+      key: 'budget',
+      width: 110,
+      render: (_: unknown, s) => `${s.timeoutSeconds}s / ${s.maxAttempts} 次`,
+    },
+    {
+      title: '配置',
+      dataIndex: 'config',
+      render: (v: Record<string, string>) =>
+        Object.keys(v).length ? (
+          <Typography.Text style={{ fontSize: 12 }} code>
+            {JSON.stringify(v)}
+          </Typography.Text>
+        ) : (
+          '-'
+        ),
+    },
+  ]
+  return (
+    <Table<AnalysisStepView>
+      rowKey={(s) => `${s.order}-${s.stepKey}`}
+      size="small"
+      columns={columns}
+      dataSource={steps}
+      pagination={false}
+    />
   )
 }

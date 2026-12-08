@@ -1,6 +1,12 @@
 // CAP-119 M0 知识收集/分析 REST 客户端：网关 /api/knowledge-ingest。
 import { api } from '../../shared/api/client'
 import type {
+  AnalysisPluginView,
+  AnalysisTemplateCreateRequest,
+  AnalysisTemplateDetail,
+  AnalysisTemplateVersionRequest,
+  AnalysisTemplateVersionView,
+  AnalysisTemplateView,
   AnomalyView,
   ArtifactView,
   Classifications,
@@ -220,4 +226,30 @@ export const listSourceRuns = (id: string) =>
 export const retrySourceRun = (id: string, runId: string) =>
   api.post<SourceRunView>(
     `${BASE}/sources/${encodeURIComponent(id)}/runs/${encodeURIComponent(runId)}/retry`,
+  )
+
+// ---------------- M2 分析插件 / 分析模板（FR-10） ----------------
+
+export const listAnalysisPlugins = () =>
+  api.get<AnalysisPluginView[]>(`${BASE}/analysis-plugins`)
+
+export const listAnalysisTemplates = () =>
+  api.get<AnalysisTemplateView[]>(`${BASE}/analysis-templates`)
+
+export const getAnalysisTemplate = (id: string) =>
+  api.get<AnalysisTemplateDetail>(`${BASE}/analysis-templates/${encodeURIComponent(id)}`)
+
+export const createAnalysisTemplate = (body: AnalysisTemplateCreateRequest) =>
+  api.post<AnalysisTemplateDetail>(`${BASE}/analysis-templates`, body)
+
+export const createAnalysisTemplateVersion = (templateId: string, body: AnalysisTemplateVersionRequest) =>
+  api.post<AnalysisTemplateVersionView>(
+    `${BASE}/analysis-templates/${encodeURIComponent(templateId)}/versions`,
+    body,
+  )
+
+export const publishAnalysisTemplateVersion = (versionId: string, note?: string) =>
+  api.post<AnalysisTemplateVersionView>(
+    `${BASE}/analysis-template-versions/${encodeURIComponent(versionId)}/publish`,
+    { note },
   )
