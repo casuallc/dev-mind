@@ -225,25 +225,35 @@ public class KnowledgeSourceSyncService {
                     if (cancelled(ctx)) {
                         throw new SyncCancelled();
                     }
-                    try {
-                        ReceiptView receipt = ingest.submitAs(toCommand(instance, mapping, item), syncActor);
-                        items.add(new SourceRunItemView(item.sourceRecordId(), item.title(),
-                                receipt.replay()
-                                        ? KnowledgeSourceRunEntity.ITEM_REPLAY
-                                        : KnowledgeSourceRunEntity.ITEM_RECEIVED,
-                                receipt.submissionId(), receipt.revisionId(), null));
-                        if (receipt.replay()) {
-                            replay++;
-                        } else {
-                            received++;
-                        }
-                    } catch (RuntimeException e) {
+                    if (item.preFailure() != null && !item.preFailure().isBlank()) {
                         failed++;
                         gap = true;
                         items.add(new SourceRunItemView(item.sourceRecordId(), item.title(),
-                                KnowledgeSourceRunEntity.ITEM_FAILED, null, null, e.getMessage()));
-                        log.warn("知识同步条目接收失败: runId={} record={} err={}",
-                                runId, item.sourceRecordId(), e.getMessage());
+                                KnowledgeSourceRunEntity.ITEM_FAILED, null, null,
+                                clip(item.preFailure(), 480)));
+                        log.warn("知识同步条目采集侧失败: runId={} record={} err={}",
+                                runId, item.sourceRecordId(), item.preFailure());
+                    } else {
+                        try {
+                            ReceiptView receipt = ingest.submitAs(toCommand(instance, mapping, item), syncActor);
+                            items.add(new SourceRunItemView(item.sourceRecordId(), item.title(),
+                                    receipt.replay()
+                                            ? KnowledgeSourceRunEntity.ITEM_REPLAY
+                                            : KnowledgeSourceRunEntity.ITEM_RECEIVED,
+                                    receipt.submissionId(), receipt.revisionId(), null));
+                            if (receipt.replay()) {
+                                replay++;
+                            } else {
+                                received++;
+                            }
+                        } catch (RuntimeException e) {
+                            failed++;
+                            gap = true;
+                            items.add(new SourceRunItemView(item.sourceRecordId(), item.title(),
+                                    KnowledgeSourceRunEntity.ITEM_FAILED, null, null, e.getMessage()));
+                            log.warn("知识同步条目接收失败: runId={} record={} err={}",
+                                    runId, item.sourceRecordId(), e.getMessage());
+                        }
                     }
                     if (!gap && item.cursorAfter() != null) {
                         confirmedCursor = item.cursorAfter();

@@ -27,6 +27,7 @@ import java.util.Optional;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyMap;
@@ -189,6 +190,26 @@ class KnowledgeSourceSyncServiceTest {
         assertEquals(KnowledgeSourceInstanceEntity.TRIGGER_RETRY, runStore.get(1).getTriggerMode());
         assertEquals("c1", runStore.get(1).getCursorBefore());
         assertEquals(runId, runStore.get(1).getRetryOfRunId());
+    }
+
+    @Test
+    void preFailureItemRecordsFailedWithoutIngestAndLeavesGap() {
+        CollectionContracts.CollectItem bad = new CollectionContracts.CollectItem(
+                "r2", null, "r2", "MD", null, null, null, null,
+                null, null, null, List.of(), List.of(), List.of(), null, "c2",
+                "页面正文超过 2MB 上限");
+        plugin.items = List.of(item("r1", "c1"), bad, item("r3", "c3"));
+        String runId = service.triggerRun("src_1", "tester").id();
+        service.executeRun(runId, ctx());
+
+        KnowledgeSourceRunEntity run = runStore.get(0);
+        assertEquals(KnowledgeSourceRunEntity.STATUS_PARTIAL, run.getStatus());
+        assertEquals(1, run.getFailedCount());
+        // preFailure 条目不进入接收网关；游标停在连续确认位置 c1
+        assertEquals(2, ingested.size());
+        assertEquals("c1", run.getCursorAfter());
+        assertEquals("c1", instance.getSyncCursor());
+        assertTrue(run.getItemsJson().contains("2MB"));
     }
 
     @Test

@@ -54,6 +54,10 @@ public final class CollectionContracts {
     /**
      * 采集条目。textContent 与 fileBytes 二选一（文件优先）；cursorAfter 为该条目在来源中的
      * 位置游标（含本条目已确认），服务层据此把来源游标推进到最后一个连续成功条目。
+     *
+     * <p>{@code preFailure} 非空 = 采集侧已判定失败（FR-20：文件超限/内容类型不符/重定向目标
+     * 校验拒绝等），服务层直接记 FAILED 并写入原因，不进入接收网关；与接收失败同样形成
+     * 游标缺口，运行落 PARTIAL 可重试。</p>
      */
     public record CollectItem(String sourceRecordId, String sourceRevision, String title,
                               String format, String textContent, byte[] fileBytes,
@@ -61,7 +65,20 @@ public final class CollectionContracts {
                               String sourceUrl, String sourceLocation, Instant sourceUpdatedAt,
                               List<String> businessDomains, List<String> contentTypes,
                               List<String> tags, Map<String, Object> sourceFields,
-                              String cursorAfter) {
+                              String cursorAfter, String preFailure) {
+
+        /** 兼容 16 参构造（无采集侧预失败）。 */
+        public CollectItem(String sourceRecordId, String sourceRevision, String title,
+                           String format, String textContent, byte[] fileBytes,
+                           String fileName, String fileContentType,
+                           String sourceUrl, String sourceLocation, Instant sourceUpdatedAt,
+                           List<String> businessDomains, List<String> contentTypes,
+                           List<String> tags, Map<String, Object> sourceFields,
+                           String cursorAfter) {
+            this(sourceRecordId, sourceRevision, title, format, textContent, fileBytes, fileName,
+                    fileContentType, sourceUrl, sourceLocation, sourceUpdatedAt, businessDomains,
+                    contentTypes, tags, sourceFields, cursorAfter, null);
+        }
     }
 
     /** 一次拉取结果；hasMore=true 表示来源还有更多条目，服务层会继续拉取。 */

@@ -4591,6 +4591,142 @@ exit 1
         self._kn_update_source(source_id, source_key, name, None, status="DISABLED")
         self.api.request("POST", f"/knowledge-ingest/sources/{source_id}/runs", expected=409)
 
+    def _start_web_mock(self):
+        """起 fixtures/web-mock.py（随机空端口），就绪轮候返回其 Api 客户端；随用例清理杀进程树。"""
+        from support import Api
+        with socket.socket() as probe:
+            probe.bind(("127.0.0.1", 0))
+            port = probe.getsockname()[1]
+        log = (self.workspace / "web-mock.log").open("w", encoding="utf-8")
+        proc = subprocess.Popen([sys.executable, str(ROOT / "tests" / "fixtures" / "web-mock.py"),
+                                 str(port)], stdout=log, stderr=subprocess.STDOUT,
+                                start_new_session=os.name != "nt")
+
+        def stop():
+            try:
+                if os.name == "nt":
+                    subprocess.run(["taskkill", "/PID", str(proc.pid), "/T", "/F"], capture_output=True)
+                else:
+                    try:
+                        os.killpg(proc.pid, signal.SIGTERM)
+                    except ProcessLookupError:
+                        pass
+                proc.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+            finally:
+                log.close()
+
+        self.addCleanup(stop)
+        client = Api(f"http://127.0.0.1:{port}")
+        deadline = time.monotonic() + 30
+        while True:
+            self.assertIsNone(proc.poll(), "web-mock exited before ready; see web-mock.log")
+            try:
+                client.request("GET", "/__ready", response_text=True)
+                return client
+            except (OSError, AssertionError):
+                self.assertLess(time.monotonic(), deadline, "web-mock not ready in 30s")
+                time.sleep(0.2)
+
+    def test_knowledge_link_collect(self):
+        # CAP-119 FR-20：link/1 链接采集——HTML 转 Markdown 登记、ETag 源修订号、
+        # 重定向手工复验（/jump 在清单内可达；/jump-foreign 跳清单外主机 → 逐项预失败，
+        # PARTIAL 且游标停在连续确认位置）、凭据走 FR-07 SECRET 受控配置。
+        mock = self._start_web_mock()
+        base = mock.base
+        seed_jump = base + "/jump"
+        seed_runbook = base + "/runbook"
+        seed_foreign = base + "/jump-foreign"
+
+        plugins = self.api.request("GET", "/knowledge-ingest/plugins")
+        link = next(p for p in plugins if p["pluginId"] == "link")
+        self.assertTrue(link["supportsCollect"])
+        self.assertIn("seedUrls", {f["key"] for f in link["configSchema"]})
+
+        secret = "lnk-" + uuid.uuid4().hex[:12]
+        source_key = "E2E-LINK-" + uuid.uuid4().hex[:8]
+        created = self.api.request("POST", "/knowledge-ingest/sources", {
+            "pluginId": "link", "pluginVersion": "1", "sourceKey": source_key,
+            "name": "E2E 链接来源", "maintainer": "admin",
+            "mapping": {"businessDomains": ["TECH"], "contentTypes": ["GUIDE"]},
+            "config": {"seedUrls": seed_jump + "\n" + seed_runbook,
+                       "allowedHosts": "127.0.0.1", "token": secret}})
+        source_id = created["id"]
+        config_view = json.loads(created["configJson"])
+        self.assertEqual("******", config_view.get("token"))
+
+        test = self.api.request("POST", f"/knowledge-ingest/sources/{source_id}/test")
+        self.assertTrue(test["ok"], test.get("message"))
+        preview = self.api.request("POST",
+                                   f"/knowledge-ingest/sources/{source_id}/preview?limit=1")
+        self.assertEqual(1, len(preview["items"]))
+        self.assertEqual(seed_jump, preview["items"][0]["sourceRecordId"])
+
+        # 首次同步：两条全接收（/jump 经清单内重定向落地 /guide），游标=最后一条种子链接
+        run1 = self._kn_wait_run(
+            source_id,
+            self.api.request("POST", f"/knowledge-ingest/sources/{source_id}/runs")["id"])
+        self.assertEqual("SUCCESS", run1["status"])
+        self.assertEqual(2, run1["receivedCount"])
+        self.assertEqual(seed_runbook, run1["cursorAfter"])
+        revision = self.api.request(
+            "GET", "/knowledge-ingest/material-revisions/"
+                   + run1["items"][0]["revisionId"])
+        self.assertEqual("e2e-v1", revision["sourceRevision"])
+        self.assertEqual("E2E 链接指南", revision["title"])
+        outline = self.api.request(
+            "GET", "/knowledge-ingest/material-revisions/"
+                   + run1["items"][0]["revisionId"] + "/outline")
+        self.assertEqual("SUCCEEDED", outline["status"])
+        content = self.api.request(
+            "GET", "/knowledge-ingest/material-revisions/"
+                   + run1["items"][0]["revisionId"] + "/sections/"
+                   + outline["sections"][0]["ref"] + "?limit=100000")["body"]
+        self.assertIn("# E2E 总览", content)
+        self.assertIn("- 要点一", content)
+        self.assertIn("[手册](/runbook)", content)
+
+        # 再次同步：游标已是清单末位 → 空跑 SUCCESS
+        run2 = self._kn_wait_run(
+            source_id,
+            self.api.request("POST", f"/knowledge-ingest/sources/{source_id}/runs")["id"])
+        self.assertEqual("SUCCESS", run2["status"])
+        self.assertEqual(0, run2["totalCount"])
+
+        # 追加第三条跳清单外主机的链接 → 逐项预失败：PARTIAL、原因可定位、游标不动
+        self.api.request("PUT", f"/knowledge-ingest/sources/{source_id}", {
+            "pluginId": "link", "pluginVersion": "1", "sourceKey": source_key,
+            "name": "E2E 链接来源", "maintainer": "admin", "cursorPolicy": "KEEP",
+            "mapping": {"businessDomains": ["TECH"], "contentTypes": ["GUIDE"]},
+            "config": {"seedUrls": seed_jump + "\n" + seed_runbook + "\n" + seed_foreign,
+                       "allowedHosts": "127.0.0.1", "token": secret}})
+        run3 = self._kn_wait_run(
+            source_id,
+            self.api.request("POST", f"/knowledge-ingest/sources/{source_id}/runs")["id"])
+        self.assertEqual("PARTIAL", run3["status"])
+        self.assertEqual(1, run3["failedCount"])
+        self.assertEqual(0, run3["receivedCount"])
+        self.assertEqual(seed_runbook, run3["cursorAfter"])
+        self.assertEqual("FAILED", run3["items"][0]["status"])
+        self.assertIn("不在允许清单", run3["items"][0]["error"])
+
+        # 移除越清单链接后重试 → 从连续确认位置继续，空跑 SUCCESS
+        self.api.request("PUT", f"/knowledge-ingest/sources/{source_id}", {
+            "pluginId": "link", "pluginVersion": "1", "sourceKey": source_key,
+            "name": "E2E 链接来源", "maintainer": "admin", "cursorPolicy": "KEEP",
+            "mapping": {"businessDomains": ["TECH"], "contentTypes": ["GUIDE"]},
+            "config": {"seedUrls": seed_jump + "\n" + seed_runbook,
+                       "allowedHosts": "127.0.0.1", "token": secret}})
+        run4 = self._kn_wait_run(
+            source_id,
+            self.api.request(
+                "POST",
+                f"/knowledge-ingest/sources/{source_id}/runs/{run3['id']}/retry")["id"])
+        self.assertEqual("SUCCESS", run4["status"])
+        self.assertEqual("RETRY", run4["triggerMode"])
+        self.assertEqual(0, run4["totalCount"])
+
 
 class CopilotContract(unittest.TestCase):
     """Migrated from cap76_tools_contract.py; GET-only, requires admin."""
