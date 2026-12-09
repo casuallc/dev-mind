@@ -395,6 +395,12 @@ export default function MaterialDetailDrawer({ materialId, open, onClose, initia
       ),
     },
     {
+      title: '模型',
+      dataIndex: 'aiModel',
+      width: 130,
+      render: (v: string | null) => v ?? '-',
+    },
+    {
       title: '状态',
       dataIndex: 'status',
       width: 90,

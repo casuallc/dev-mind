@@ -234,7 +234,7 @@ public class KnowledgeAnalysisExecutionService {
         }
         if (!(plugin instanceof KnowledgeAnalysisStepExecutor executor)) {
             return markFailed(step, "插件未提供执行器: " + step.getPluginId() + "@"
-                    + step.getPluginVersion() + "（M2 仅结构化插件可执行，AI 插件在 FR-13 接入）");
+                    + step.getPluginVersion());
         }
         if (base == null) {
             return markFailed(step, "缺少基础解析产物（正文/目录），请先重试解析再重跑分析");
@@ -248,7 +248,8 @@ public class KnowledgeAnalysisExecutionService {
         }
         AnalysisStepInput input = new AnalysisStepInput(revision.getId(), revision.getMaterialId(),
                 revision.getTitle(), revision.getFormat(), base.getBody(), outline,
-                staticFields(revision), readMap(step.getConfigJson()), new LinkedHashMap<>(outputs));
+                staticFields(revision), step.getAiRoute(), step.getModelEndpointId(),
+                readMap(step.getConfigJson()), new LinkedHashMap<>(outputs));
         String fingerprint = fingerprint(revision, step);
 
         step.setStatus(KnowledgeAnalysisStepRunEntity.STATUS_RUNNING);
@@ -276,6 +277,10 @@ public class KnowledgeAnalysisExecutionService {
                 KnowledgeArtifactEntity artifact = artifactService.recordStepOutput(
                         revision, step.getId(), attempts, result.body(), fingerprint);
                 step.setArtifactId(artifact.getId());
+                // FR-13：AI 步骤记录实际调用的端点/模型/参数，结构化步骤为空
+                step.setAiEndpointId(result.aiEndpointId());
+                step.setAiModel(result.aiModel());
+                step.setAiParamsJson(result.aiParams());
                 step.setStatus(KnowledgeAnalysisStepRunEntity.STATUS_SUCCEEDED);
                 step.setError(null);
                 step.setFinishedAt(Instant.now());

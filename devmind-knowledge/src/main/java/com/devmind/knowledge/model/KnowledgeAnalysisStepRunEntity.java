@@ -71,6 +71,20 @@ public class KnowledgeAnalysisStepRunEntity {
     @Column(name = "model_endpoint_id")
     private Long modelEndpointId;
 
+    /** FR-13 实际调用的模型端点（成功 AI 步骤记录；结构化步骤为空）。 */
+    @Column(name = "ai_endpoint_id")
+    private Long aiEndpointId;
+
+    /** FR-13 实际调用的模型名（端点快照的模型；可能随端点配置变化）。 */
+    @Column(name = "ai_model", length = 200)
+    private String aiModel;
+
+    /** FR-13 调用参数快照 JSON：温度、输入预算、章节选择、Token 用量等。 */
+    @Lob
+    @JdbcTypeCode(SqlTypes.LONGVARCHAR)
+    @Column(name = "ai_params_json", length = 16_777_216)
+    private String aiParamsJson;
+
     @Column(name = "input_fingerprint", length = 64)
     private String inputFingerprint;
 
@@ -120,6 +134,12 @@ public class KnowledgeAnalysisStepRunEntity {
     public void setAiRoute(String aiRoute) { this.aiRoute = aiRoute; }
     public Long getModelEndpointId() { return modelEndpointId; }
     public void setModelEndpointId(Long modelEndpointId) { this.modelEndpointId = modelEndpointId; }
+    public Long getAiEndpointId() { return aiEndpointId; }
+    public void setAiEndpointId(Long aiEndpointId) { this.aiEndpointId = aiEndpointId; }
+    public String getAiModel() { return aiModel; }
+    public void setAiModel(String aiModel) { this.aiModel = aiModel; }
+    public String getAiParamsJson() { return aiParamsJson; }
+    public void setAiParamsJson(String aiParamsJson) { this.aiParamsJson = aiParamsJson; }
     public String getInputFingerprint() { return inputFingerprint; }
     public void setInputFingerprint(String inputFingerprint) { this.inputFingerprint = inputFingerprint; }
     public String getArtifactId() { return artifactId; }

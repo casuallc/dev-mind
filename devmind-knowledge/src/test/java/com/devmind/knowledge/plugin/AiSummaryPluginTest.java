@@ -1,0 +1,331 @@
+package com.devmind.knowledge.plugin;
+
+import com.devmind.common.agent.tool.ToolCall;
+import com.devmind.common.model.ModelEndpointProvider;
+import com.devmind.common.model.ModelEndpointView;
+import com.devmind.common.model.OpenAiCompatToolChat;
+import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
+import org.mockito.MockedStatic;
+import org.springframework.beans.factory.ObjectProvider;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.ObjectMapper;
+
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyList;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.mockStatic;
+import static org.mockito.Mockito.when;
+
+/**
+ * AiSummaryPlugin（CAP-119 FR-13）：端点解析不回落、章节选择精确取文、Token 预算不截断、
+ * 结构化结果校验（形状/授权范围/引用存在性）与调用参数落库。
+ *
+ * <p>{@link OpenAiCompatToolChat#complete} 为静态方法，成功路径用 mockStatic 拦截，不发网络。</p>
+ */
+class AiSummaryPluginTest {
+
+    private static final String TEXT = "# 总览\n\nALPHA 正文。\n\n"
+            + "# 配置\n\nBETA 正文。\n\n"
+            + "# 附录\n\nGAMMA 正文。\n";
+
+    private final ObjectMapper mapper = new ObjectMapper();
+
+    // ---------------- 静态工具 ----------------
+
+    @Test
+    void sectionRefsAcceptsChineseSeparators() {
+        assertEquals(List.of("L1", "L2", "L3"),
+                AiSummaryPlugin.sectionRefs(Map.of("sectionRefs", "L1，L2、L3")));
+        assertEquals(List.of(), AiSummaryPlugin.sectionRefs(Map.of()));
+    }
+
+    @Test
+    void estimateTokensCountsCjkHigherThanAscii() {
+        assertEquals(4, AiSummaryPlugin.estimateTokens("四个中文"));
+        assertEquals(1, AiSummaryPlugin.estimateTokens("abcd"));
+        assertEquals(0, AiSummaryPlugin.estimateTokens(""));
+    }
+
+    // ---------------- 端点解析 ----------------
+
+    @Test
+    void defaultEndpointMissingFailsWithoutFallback() {
+        AiSummaryPlugin plugin = plugin(mock(ModelEndpointProvider.class));
+        IllegalStateException error = assertThrows(IllegalStateException.class,
+                () -> plugin.execute(input(null, Map.of())));
+        assertTrue(error.getMessage().contains("未配置默认对话模型端点"));
+    }
+
+    @Test
+    void specifiedEndpointDisabledFailsInsteadOfUsingDefault() {
+        ModelEndpointProvider spi = mock(ModelEndpointProvider.class);
+        when(spi.activeEndpoint(99L)).thenReturn(Optional.empty());
+        when(spi.defaultEndpoint(ModelEndpointView.KIND_CHAT))
+                .thenReturn(Optional.of(chatEndpoint(1L)));
+        AiSummaryPlugin plugin = plugin(spi);
+        IllegalStateException error = assertThrows(IllegalStateException.class,
+                () -> plugin.execute(input(99L, Map.of())));
+        assertTrue(error.getMessage().contains("步骤指定的模型端点不存在或已停用: 99"));
+    }
+
+    @Test
+    void mockEndpointIsRejected() {
+        ModelEndpointView endpoint = new ModelEndpointView(2L, ModelEndpointView.KIND_CHAT,
+                ModelEndpointView.PROVIDER_MOCK, "假端点", null, null, "fake", null, 5, 0, null, null);
+        AiSummaryPlugin plugin = plugin(providerWith(endpoint));
+        IllegalStateException error = assertThrows(IllegalStateException.class,
+                () -> plugin.execute(input(2L, Map.of())));
+        assertTrue(error.getMessage().contains("mock 假端点"));
+    }
+
+    @Test
+    void nonChatEndpointIsRejected() {
+        ModelEndpointView endpoint = new ModelEndpointView(3L, ModelEndpointView.KIND_DECISION,
+                ModelEndpointView.PROVIDER_OPENAI, "决策端点", "http://127.0.0.1:9", null, "d",
+                null, 5, 0, null, null);
+        AiSummaryPlugin plugin = plugin(providerWith(endpoint));
+        IllegalStateException error = assertThrows(IllegalStateException.class,
+                () -> plugin.execute(input(3L, Map.of())));
+        assertTrue(error.getMessage().contains("不是对话端点"));
+    }
+
+    // ---------------- 输入选择与预算 ----------------
+
+    @Test
+    void missingSectionRefListsAvailableRefs() {
+        AiSummaryPlugin plugin = plugin(providerWith(chatEndpoint(1L)));
+        IllegalStateException error = assertThrows(IllegalStateException.class,
+                () -> plugin.execute(input(1L, Map.of("sectionRefs", "L99"))));
+        assertTrue(error.getMessage().contains("引用了不存在的章节: L99"));
+        assertTrue(error.getMessage().contains("L1, L5, L9"));
+    }
+
+    @Test
+    void overBudgetFailsWithoutTruncating() {
+        AiSummaryPlugin plugin = plugin(providerWith(chatEndpoint(1L)));
+        IllegalStateException error = assertThrows(IllegalStateException.class,
+                () -> plugin.execute(input(1L, Map.of("maxInputTokens", "10"))));
+        assertTrue(error.getMessage().contains("超过步骤预算 10 tokens"));
+        assertTrue(error.getMessage().contains("正文未截断"));
+    }
+
+    // ---------------- 结构化结果 ----------------
+
+    @Test
+    void successUsesToolResultAndRecordsCallParams() {
+        OpenAiCompatToolChat.Completion completion = new OpenAiCompatToolChat.Completion(
+                "", List.of(new ToolCall("call_1", AiSummaryPlugin.TOOL_NAME, reply("L1"))),
+                "tool_calls", 11, 7, 18);
+        ArgumentCaptor<List<OpenAiCompatToolChat.Message>> messages = messagesCaptor();
+        try (MockedStatic<OpenAiCompatToolChat> mocked = mockStatic(OpenAiCompatToolChat.class)) {
+            mocked.when(() -> OpenAiCompatToolChat.complete(any(), anyList(), anyList()))
+                    .thenReturn(completion);
+            AnalysisStepResult result = plugin(providerWith(chatEndpoint(1L)))
+                    .execute(input(1L, Map.of("maxTokens", "800")));
+
+            assertEquals(1L, result.aiEndpointId());
+            assertEquals("fake-chat", result.aiModel());
+            Map<String, Object> params = mapper.readValue(result.aiParams(), new TypeReference<>() {
+            });
+            assertEquals(1, ((Number) params.get("endpointId")).intValue());
+            assertEquals("tool", params.get("structuredVia"));
+            assertEquals("tool_calls", params.get("finishReason"));
+            assertEquals(List.of(), params.get("sectionRefs"));
+            assertEquals(11, ((Number) params.get("promptTokens")).intValue());
+            assertEquals(7, ((Number) params.get("completionTokens")).intValue());
+
+            assertEquals("资料摘要", result.outputs().get(AnalysisContracts.OUTPUT_SUMMARY));
+            assertTrue(result.outputs().containsKey(AnalysisContracts.OUTPUT_CANDIDATES));
+            assertTrue(result.outputs().containsKey(AnalysisContracts.OUTPUT_ANALYSIS));
+            assertTrue(result.body().contains("\"summary\":\"资料摘要\""));
+
+            mocked.verify(() -> OpenAiCompatToolChat.complete(any(), messages.capture(), anyList()));
+        }
+        List<OpenAiCompatToolChat.Message> sent = messages.getValue();
+        assertEquals(2, sent.size());
+        assertEquals("system", sent.get(0).role());
+        assertTrue(sent.get(0).content().contains(AiSummaryPlugin.TOOL_NAME));
+        assertTrue(sent.get(1).content().contains("资料修订：rev-1"));
+        assertTrue(sent.get(1).content().contains("- L1 总览"));
+        assertTrue(sent.get(1).content().contains("ALPHA 正文。"));
+    }
+
+    @Test
+    void sectionSelectionSlicesOnlyRequestedOutlineSection() {
+        OpenAiCompatToolChat.Completion completion = new OpenAiCompatToolChat.Completion(
+                "", List.of(new ToolCall("call_1", AiSummaryPlugin.TOOL_NAME, reply("L5"))),
+                "tool_calls", 1, 1, 2);
+        ArgumentCaptor<List<OpenAiCompatToolChat.Message>> messages = messagesCaptor();
+        try (MockedStatic<OpenAiCompatToolChat> mocked = mockStatic(OpenAiCompatToolChat.class)) {
+            mocked.when(() -> OpenAiCompatToolChat.complete(any(), anyList(), anyList()))
+                    .thenReturn(completion);
+            AnalysisStepResult result = plugin(providerWith(chatEndpoint(1L)))
+                    .execute(input(1L, Map.of("sectionRefs", "L5")));
+
+            Map<String, Object> params = mapper.readValue(result.aiParams(), new TypeReference<>() {
+            });
+            assertEquals(List.of("L5"), params.get("sectionRefs"));
+            mocked.verify(() -> OpenAiCompatToolChat.complete(any(), messages.capture(), anyList()));
+            String user = messages.getValue().get(1).content();
+            assertTrue(user.contains("[L5] 配置"));
+            assertTrue(user.contains("BETA 正文。"));
+            assertFalse(user.contains("ALPHA 正文。"));
+            assertFalse(user.contains("GAMMA 正文。"));
+        }
+    }
+
+    @Test
+    void evidenceRevisionOutsideTaskIsRejected() {
+        Map<String, Object> reply = reply("L1");
+        evidence(reply).put("revisionId", "rev-other");
+        IllegalStateException error = assertThrows(IllegalStateException.class,
+                () -> executeWithCompletion(input(1L, Map.of()), completionWith(reply)));
+        assertTrue(error.getMessage().contains("超出本次任务授权范围"));
+    }
+
+    @Test
+    void evidenceLocatorNotInOutlineIsRejected() {
+        IllegalStateException error = assertThrows(IllegalStateException.class,
+                () -> executeWithCompletion(input(1L, Map.of()), completionWith(reply("L999"))));
+        assertTrue(error.getMessage().contains("locator 引用了不存在的章节: L999"));
+    }
+
+    @Test
+    void candidateWithoutEvidenceIsRejected() {
+        Map<String, Object> reply = reply("L1");
+        candidate(reply).remove("evidence");
+        IllegalStateException error = assertThrows(IllegalStateException.class,
+                () -> executeWithCompletion(input(1L, Map.of()), completionWith(reply)));
+        assertTrue(error.getMessage().contains("evidence 至少需要一条"));
+    }
+
+    @Test
+    void contentJsonFallbackWhenModelDoesNotUseTools() {
+        String json = mapper.writeValueAsString(reply("L1"));
+        OpenAiCompatToolChat.Completion completion = new OpenAiCompatToolChat.Completion(
+                "```json\n" + json + "\n```", List.of(), "stop", 2, 3, 5);
+        try (MockedStatic<OpenAiCompatToolChat> mocked = mockStatic(OpenAiCompatToolChat.class)) {
+            mocked.when(() -> OpenAiCompatToolChat.complete(any(), anyList(), anyList()))
+                    .thenReturn(completion);
+            AnalysisStepResult result = plugin(providerWith(chatEndpoint(1L)))
+                    .execute(input(1L, Map.of()));
+            Map<String, Object> params = mapper.readValue(result.aiParams(), new TypeReference<>() {
+            });
+            assertEquals("content", params.get("structuredVia"));
+            assertEquals("资料摘要", result.outputs().get(AnalysisContracts.OUTPUT_SUMMARY));
+        }
+    }
+
+    @Test
+    void blankResultFailsWithActionableMessage() {
+        OpenAiCompatToolChat.Completion completion = new OpenAiCompatToolChat.Completion(
+                "  ", List.of(), "stop", 0, 0, 0);
+        IllegalStateException error = assertThrows(IllegalStateException.class,
+                () -> executeWithCompletion(input(1L, Map.of()), completion));
+        assertTrue(error.getMessage().contains("既未调用 " + AiSummaryPlugin.TOOL_NAME));
+    }
+
+    // ---------------- 脚手架 ----------------
+
+    private AnalysisStepResult executeWithCompletion(AnalysisStepInput input,
+                                                     OpenAiCompatToolChat.Completion completion) {
+        return execute(plugin(providerWith(chatEndpoint(1L))), input, completion);
+    }
+
+    private AnalysisStepResult execute(AiSummaryPlugin plugin, AnalysisStepInput input,
+                                       OpenAiCompatToolChat.Completion completion) {
+        try (MockedStatic<OpenAiCompatToolChat> mocked = mockStatic(OpenAiCompatToolChat.class)) {
+            mocked.when(() -> OpenAiCompatToolChat.complete(any(), anyList(), anyList()))
+                    .thenReturn(completion);
+            return plugin.execute(input);
+        }
+    }
+
+    private static OpenAiCompatToolChat.Completion completionWith(Map<String, Object> reply) {
+        return new OpenAiCompatToolChat.Completion("", List.of(
+                new ToolCall("call_1", AiSummaryPlugin.TOOL_NAME, reply)), "tool_calls", 1, 1, 2);
+    }
+
+    private AiSummaryPlugin plugin(ModelEndpointProvider spi) {
+        @SuppressWarnings("unchecked")
+        ObjectProvider<ModelEndpointProvider> provider = mock(ObjectProvider.class);
+        when(provider.getIfAvailable()).thenReturn(spi);
+        return new AiSummaryPlugin(provider, mapper);
+    }
+
+    private static ModelEndpointProvider providerWith(ModelEndpointView endpoint) {
+        ModelEndpointProvider spi = mock(ModelEndpointProvider.class);
+        when(spi.activeEndpoint(endpoint.id())).thenReturn(Optional.of(endpoint));
+        when(spi.defaultEndpoint(ModelEndpointView.KIND_CHAT)).thenReturn(Optional.of(endpoint));
+        return spi;
+    }
+
+    private static ModelEndpointView chatEndpoint(long id) {
+        return new ModelEndpointView(id, ModelEndpointView.KIND_CHAT,
+                ModelEndpointView.PROVIDER_OPENAI, "e2e 对话端点", "http://127.0.0.1:9", null,
+                "fake-chat", null, 5, 0, null, null);
+    }
+
+    private static AnalysisStepInput input(Long endpointId, Map<String, String> config) {
+        return new AnalysisStepInput("rev-1", "mat-1", "标题", "MD", TEXT, outline(),
+                Map.of("source", "manual"), AnalysisContracts.AI_ROUTE_MODEL, endpointId, config,
+                Map.of());
+    }
+
+    private static List<Map<String, Object>> outline() {
+        int a = TEXT.indexOf("# 总览");
+        int b = TEXT.indexOf("# 配置");
+        int c = TEXT.indexOf("# 附录");
+        return List.of(section("L1", "总览", a, b), section("L5", "配置", b, c),
+                section("L9", "附录", c, TEXT.length()));
+    }
+
+    private static Map<String, Object> section(String ref, String label, int start, int end) {
+        return Map.of("ref", ref, "label", label, "kind", "HEADING", "start", start, "end", end);
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Map<String, Object> reply(String locator) {
+        Map<String, Object> reply = new LinkedHashMap<>();
+        reply.put("summary", "资料摘要");
+        reply.put("classification", new LinkedHashMap<>(Map.of(
+                "businessDomains", List.of("TECH"), "contentTypes", List.of("GUIDE"))));
+        Map<String, Object> candidate = new LinkedHashMap<>();
+        candidate.put("title", "候选知识");
+        candidate.put("conclusion", "按文档执行");
+        Map<String, Object> evidence = new LinkedHashMap<>();
+        evidence.put("revisionId", "rev-1");
+        evidence.put("locatorType", "SECTION");
+        evidence.put("locator", locator);
+        evidence.put("quote", "ALPHA 正文。");
+        candidate.put("evidence", List.of(evidence));
+        reply.put("candidates", List.of(candidate));
+        reply.put("pendingReview", List.of());
+        return reply;
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Map<String, Object> candidate(Map<String, Object> reply) {
+        return (Map<String, Object>) ((List<?>) reply.get("candidates")).get(0);
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Map<String, Object> evidence(Map<String, Object> reply) {
+        return (Map<String, Object>) ((List<?>) candidate(reply).get("evidence")).get(0);
+    }
+
+    @SuppressWarnings("unchecked")
+    private static ArgumentCaptor<List<OpenAiCompatToolChat.Message>> messagesCaptor() {
+        return ArgumentCaptor.forClass((Class<List<OpenAiCompatToolChat.Message>>) (Class<?>) List.class);
+    }
+}

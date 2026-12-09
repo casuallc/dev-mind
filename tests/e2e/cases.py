@@ -3292,6 +3292,175 @@ exit 1
         self.assertIn("非必要步骤执行失败", optional_run["steps"][1]["error"])
         self.assertTrue(optional_run["steps"][2]["artifactId"])
 
+    def _start_chat_mock(self):
+        """起 fixtures/chat-mock.py（随机空端口），就绪后返回其 Api 客户端；随用例清理杀进程树。"""
+        from support import Api
+        with socket.socket() as probe:
+            probe.bind(("127.0.0.1", 0))
+            port = probe.getsockname()[1]
+        log = (self.workspace / "chat-mock.log").open("w", encoding="utf-8")
+        proc = subprocess.Popen([sys.executable, str(ROOT / "tests" / "fixtures" / "chat-mock.py"),
+                                 str(port)], stdout=log, stderr=subprocess.STDOUT,
+                                start_new_session=os.name != "nt")
+
+        def stop():
+            try:
+                if os.name == "nt":
+                    subprocess.run(["taskkill", "/PID", str(proc.pid), "/T", "/F"], capture_output=True)
+                else:
+                    try:
+                        os.killpg(proc.pid, signal.SIGTERM)
+                    except ProcessLookupError:
+                        pass
+                proc.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+            finally:
+                log.close()
+
+        self.addCleanup(stop)
+        client = Api(f"http://127.0.0.1:{port}")
+        deadline = time.monotonic() + 30
+        while True:
+            self.assertIsNone(proc.poll(), "chat-mock exited before ready; see chat-mock.log")
+            try:
+                client.request("GET", "/__state")
+                return client
+            except (OSError, AssertionError):
+                self.assertLess(time.monotonic(), deadline, "chat-mock not ready in 30s")
+                time.sleep(0.2)
+
+    def test_knowledge_analysis_model(self):
+        """CAP-119 FR-13：AI 步骤模型直连（端点/模型/参数落库）、章节选择、结构化结果校验；
+        端点缺失与超预算直接失败，不静默降级、不截断正文。"""
+        token = "E2E-KN-MODEL-" + uuid.uuid4().hex[:8].upper()
+        key = token.lower()
+        text = (f"# 总览\n\n{token} 第一段 ALPHA。\n\n"
+                f"# 配置\n\n{token} 第二段 BETA。\n\n"
+                f"# 附录\n\n{token} 第三段 GAMMA。\n")
+        mock = self._start_chat_mock()
+
+        def tool_reply(locator="$firstRef", revision="$revisionId", **overrides):
+            reply = {"summary": token + " 摘要",
+                     "classification": {"businessDomains": ["TECH"],
+                                        "contentTypes": ["GUIDE"]},
+                     "candidates": [{
+                         "title": token + " 候选", "conclusion": token + " 结论",
+                         "evidence": [{"revisionId": revision, "locatorType": "SECTION",
+                                       "locator": locator,
+                                       "quote": token + " 第一段 ALPHA。"}]}],
+                     "pendingReview": []}
+            reply.update(overrides)
+            mock.request("POST", "/__tool_reply", {"reply": reply})
+
+        def endpoint(name):
+            created = self.api.request("POST", "/model-endpoints", {
+                "kind": "CHAT", "name": token + " " + name, "provider": "openai-compatible",
+                "baseUrl": mock.base, "apiKey": "sk-e2e-kn", "model": "e2e-kn-chat",
+                "timeoutSeconds": 10})
+
+            def cleanup():
+                try:
+                    self.api.request("DELETE", f"/model-endpoints/{created['id']}")
+                except AssertionError:  # 用例内主动删过的端点
+                    pass
+
+            self.addCleanup(cleanup)
+            return created["id"]
+
+        def create_template(suffix, config, endpoint_id):
+            step = {"stepKey": "ai", "name": "AI 摘要", "pluginId": "ai-summary",
+                    "pluginVersion": "1", "aiRoute": "MODEL", "config": config,
+                    "modelEndpointId": endpoint_id, "timeoutSeconds": 30, "maxAttempts": 1}
+            tpl = self.api.request("POST", "/knowledge-ingest/analysis-templates", {
+                "templateKey": key + suffix, "name": token + suffix,
+                "businessDomains": ["TECH"], "contentTypes": ["GUIDE"], "steps": [step]})
+            version_id = tpl["versions"][0]["id"]
+            self.api.request(
+                "POST", f"/knowledge-ingest/analysis-template-versions/{version_id}/publish")
+            return version_id
+
+        def submit(suffix, version_id):
+            receipt = self._kn_submit(token + suffix, token + " 模型资料", text,
+                                      analysis_template_version_id=version_id)
+            return receipt, self._kn_wait_analysis_run(receipt["analysisRunId"])
+
+        endpoint_id = endpoint("主端点")
+        tool_reply()
+
+        # 成功：工具调用结果通过校验，步骤记录实际端点/模型/调用参数
+        version_ok = create_template("-ok", {"maxTokens": "800", "temperature": "0.1"},
+                                     endpoint_id)
+        receipt_ok, run_ok = submit("-ok", version_ok)
+        self.assertEqual("SUCCEEDED", run_ok["status"])
+        step_ok = run_ok["steps"][0]
+        self.assertEqual("SUCCEEDED", step_ok["status"])
+        self.assertEqual(endpoint_id, step_ok["aiEndpointId"])
+        self.assertEqual("e2e-kn-chat", step_ok["aiModel"])
+        params_ok = json.loads(step_ok["aiParams"])
+        self.assertEqual(endpoint_id, params_ok["endpointId"])
+        self.assertEqual("e2e-kn-chat", params_ok["model"])
+        self.assertEqual(0.1, params_ok["temperature"])
+        self.assertEqual(800, params_ok["maxOutputTokens"])
+        self.assertEqual([], params_ok["sectionRefs"])
+        self.assertEqual(receipt_ok["revisionId"], params_ok["inputRevisionId"])
+        self.assertEqual("tool", params_ok["structuredVia"])
+        self.assertEqual("tool_calls", params_ok["finishReason"])
+        self.assertGreater(params_ok["inputChars"], 0)
+        # 请求确实带 function calling 工具，提示词含授权修订与目录引用
+        request = mock.request("GET", "/__state")["requests"][-1]
+        self.assertTrue(request["hasTools"])
+        self.assertIn("emit_analysis", request["toolNames"])
+        user = request["messages"][-1]["content"]
+        self.assertTrue(user.startswith("资料修订：" + receipt_ok["revisionId"]))
+        self.assertIn("- L1 总览", user)
+        self.assertIn(token + " 第一段 ALPHA。", user)
+
+        # 章节选择：只把所选章节正文送模型，参数记录所选 ref
+        tool_reply(locator="L5")
+        version_sel = create_template("-sel", {"sectionRefs": "L5"}, endpoint_id)
+        _, run_sel = submit("-sel", version_sel)
+        self.assertEqual("SUCCEEDED", run_sel["status"])
+        params_sel = json.loads(run_sel["steps"][0]["aiParams"])
+        self.assertEqual(["L5"], params_sel["sectionRefs"])
+        self.assertLess(params_sel["inputChars"], params_ok["inputChars"])
+        user_sel = mock.request("GET", "/__state")["requests"][-1]["messages"][-1]["content"]
+        self.assertIn("[L5] 配置", user_sel)
+        self.assertIn(token + " 第二段 BETA。", user_sel)
+        self.assertNotIn("ALPHA", user_sel)
+        self.assertNotIn("GAMMA", user_sel)
+
+        # 授权范围：证据指向本次任务之外的修订 → 步骤失败
+        tool_reply(revision="rev-not-authorized")
+        _, run_rev = submit("-rev", create_template("-rev", {}, endpoint_id))
+        self.assertEqual("FAILED", run_rev["status"])
+        self.assertIn("超出本次任务授权范围", run_rev["steps"][0]["error"])
+
+        # 引用存在性：locator 不是目录 ref → 步骤失败
+        tool_reply(locator="L999")
+        _, run_loc = submit("-loc", create_template("-loc", {"sectionRefs": "L5"},
+                                                    endpoint_id))
+        self.assertEqual("FAILED", run_loc["status"])
+        self.assertIn("locator 引用了不存在的章节: L999", run_loc["steps"][0]["error"])
+
+        # 输入预算：超预算直接失败并提示缩小章节/提高预算，正文不截断
+        _, run_budget = submit("-budget",
+                               create_template("-budget", {"maxInputTokens": "10"},
+                                               endpoint_id))
+        self.assertEqual("FAILED", run_budget["status"])
+        error_budget = run_budget["steps"][0]["error"]
+        self.assertIn("超过步骤预算 10 tokens", error_budget)
+        self.assertIn("正文未截断", error_budget)
+
+        # 步骤指定端点被删 → 失败，不回落默认端点
+        disabled_id = endpoint("停用端点")
+        version_off = create_template("-off", {}, disabled_id)
+        self.api.request("DELETE", f"/model-endpoints/{disabled_id}")
+        _, run_off = submit("-off", version_off)
+        self.assertEqual("FAILED", run_off["status"])
+        self.assertIn(f"步骤指定的模型端点不存在或已停用: {disabled_id}",
+                      run_off["steps"][0]["error"])
+
     def test_knowledge_evidence_access(self):
         token = "E2E-KN-ACCESS-" + uuid.uuid4().hex[:8].upper()
         text = (f"# 配置章节 {token}\n\n执行 {token} 命令完成配置，然后重启服务。\n"

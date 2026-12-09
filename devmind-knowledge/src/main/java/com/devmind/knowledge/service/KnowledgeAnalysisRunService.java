@@ -368,7 +368,8 @@ public class KnowledgeAnalysisRunService {
                 .map(s -> new AnalysisStepRunView(s.getId(), s.getStepKey(), s.getName(),
                         s.getStepOrder(), s.getPluginId(), s.getPluginVersion(), s.getPluginType(),
                         readMap(s.getConfigJson()), s.isRequired(), s.getTimeoutSeconds(),
-                        s.getMaxAttempts(), s.getAiRoute(), s.getModelEndpointId(), s.getStatus(),
+                        s.getMaxAttempts(), s.getAiRoute(), s.getModelEndpointId(),
+                        s.getAiEndpointId(), s.getAiModel(), s.getAiParamsJson(), s.getStatus(),
                         s.getAttempts(), s.getInputFingerprint(), s.getArtifactId(), s.getError(),
                         s.getStartedAt(), s.getFinishedAt()))
                 .toList();

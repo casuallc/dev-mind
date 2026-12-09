@@ -20,12 +20,18 @@ CAP-49 增补流式：请求体 stream=true 时按 SSE 分段下发（text/event
                              ——中断用例要的正是"流还在飞的时候按下停止"
   POST /__status {"code":N}   让 /v1/chat/completions 回该状态码，body 回显 Authorization
                               （默认 200；注入 401 验「失败诊断且不回显密钥」）
-  POST /__reset               清空请求记录与故障注入（回复文本/分片恢复默认）
-  GET  /__state              {"status":200,"reply":"可用","chunks":[…],"holdMs":N,
-                              "requests":[{model,prompt,role,auth,path,hasMaxTokens,stream,messages}]}
+  POST /__tool_reply {"reply":{…}}  设置 function calling 回复：请求带 tools 时回
+                              choices[0].message.tool_calls（function.name=emit_analysis）。
+                              回复中的 $revisionId / $firstRef 会按请求内容替换
+                              （CAP-119 FR-13 证据校验用）；不设置则回普通正文。
+  POST /__reset               清空请求记录与故障注入（回复文本/分片/工具回复恢复默认）
+  GET  /__state              {"status":200,"reply":"可用","chunks":[…],"holdMs":N,"toolReply":…,
+                              "requests":[{model,prompt,role,auth,path,hasMaxTokens,stream,
+                                           hasTools,toolNames,messages}]}
                              messages = 本轮完整对话装配（CAP-49 多轮上下文与知识注入断言看这个）
 """
 import json
+import re
 import sys
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -41,7 +47,8 @@ DEFAULT_CHUNKS = [
     "第三段收尾，整段回答到此结束，可以断言全量正文与增量之和一致。",
 ]
 
-STATE = {"status": 200, "reply": "可用", "chunks": list(DEFAULT_CHUNKS), "holdMs": 0, "requests": []}
+STATE = {"status": 200, "reply": "可用", "chunks": list(DEFAULT_CHUNKS), "holdMs": 0,
+         "toolReply": None, "requests": []}
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -99,6 +106,10 @@ class Handler(BaseHTTPRequestHandler):
             STATE["status"] = int(self._body().get("code", 200))
             self._send(200, {"status": STATE["status"]})
             return
+        if path == "/__tool_reply":
+            STATE["toolReply"] = self._body().get("reply")
+            self._send(200, {"toolReply": STATE["toolReply"]})
+            return
         if path == "/__chunks":
             body = self._body()
             if body.get("chunks"):
@@ -112,6 +123,7 @@ class Handler(BaseHTTPRequestHandler):
             STATE["status"] = 200
             STATE["chunks"] = list(DEFAULT_CHUNKS)
             STATE["holdMs"] = 0
+            STATE["toolReply"] = None
             self._send(200, {"ok": True})
             return
         if not path.endswith("/chat/completions"):
@@ -122,6 +134,7 @@ class Handler(BaseHTTPRequestHandler):
         messages = body.get("messages") or []
         first = messages[0] if messages else {}
         stream = bool(body.get("stream"))
+        tools = body.get("tools") or []
         STATE["requests"].append({
             "model": body.get("model"),
             "prompt": first.get("content"),
@@ -131,6 +144,9 @@ class Handler(BaseHTTPRequestHandler):
             "hasMaxTokens": "max_tokens" in body,
             # CAP-49：流式标志 + 全量 messages（多轮装配/知识注入剥离靠它断言）
             "stream": stream,
+            # CAP-119 FR-13：function calling 断言（工具名 + 全量 messages）
+            "hasTools": bool(tools),
+            "toolNames": [((t or {}).get("function") or {}).get("name") for t in tools],
             "messages": [{"role": m.get("role"), "content": m.get("content")} for m in messages],
         })
         if STATE["status"] != 200:
@@ -142,6 +158,23 @@ class Handler(BaseHTTPRequestHandler):
         if stream:
             self._sse(body)
             return
+        if tools and STATE["toolReply"] is not None:
+            self._send(200, {
+                "id": "chatcmpl-mock",
+                "object": "chat.completion",
+                "model": body.get("model"),
+                "choices": [{"index": 0, "finish_reason": "tool_calls",
+                             "message": {"role": "assistant", "content": None,
+                                         "tool_calls": [{
+                                             "id": "call_mock",
+                                             "type": "function",
+                                             "function": {
+                                                 "name": "emit_analysis",
+                                                 "arguments": json.dumps(
+                                                     self._tool_reply(messages), ensure_ascii=False)}}]}}],
+                "usage": {"prompt_tokens": 3, "completion_tokens": 2, "total_tokens": 5},
+            })
+            return
         self._send(200, {
             "id": "chatcmpl-mock",
             "object": "chat.completion",
@@ -150,6 +183,17 @@ class Handler(BaseHTTPRequestHandler):
                          "message": {"role": "assistant", "content": STATE["reply"]}}],
             "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2},
         })
+
+    @staticmethod
+    def _tool_reply(messages):
+        """工具回复模板：$revisionId / $firstRef 按请求正文替换（E2E 无法预知随机修订 ID）。"""
+        text = "\n".join(str(m.get("content") or "") for m in messages)
+        revision = re.search(r"资料修订：(\S+)", text)
+        ref = re.search(r"^- (\S+)\s", text, re.M)
+        raw = json.dumps(STATE["toolReply"], ensure_ascii=False)
+        raw = raw.replace("$revisionId", revision.group(1) if revision else "")
+        raw = raw.replace("$firstRef", ref.group(1) if ref else "")
+        return json.loads(raw)
 
     # ---------------- 流式（CAP-49） ----------------
 

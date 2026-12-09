@@ -779,6 +779,10 @@ export interface AnalysisStepRunView {
   maxAttempts: number
   aiRoute: string | null
   modelEndpointId: number | null
+  /** FR-13 实际调用的端点/模型/参数（结构化步骤为空） */
+  aiEndpointId: number | null
+  aiModel: string | null
+  aiParams: string | null
   status: string // PENDING / RUNNING / SUCCEEDED / FAILED / SKIPPED
   attempts: number
   error: string | null

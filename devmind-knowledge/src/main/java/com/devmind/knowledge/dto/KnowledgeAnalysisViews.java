@@ -61,12 +61,16 @@ public final class KnowledgeAnalysisViews {
                                              Instant publishedAt) {
     }
 
-    /** FR-11 分析任务步骤快照视图。 */
+    /**
+     * FR-11 分析任务步骤快照视图。FR-13 起 AI 步骤额外回传实际调用的端点/模型/参数
+     * （结构化步骤这三个字段为空）。
+     */
     public record AnalysisStepRunView(String id, String stepKey, String name, int order,
                                       String pluginId, String pluginVersion, String pluginType,
                                       Map<String, String> config, boolean required,
                                       int timeoutSeconds, int maxAttempts, String aiRoute,
-                                      Long modelEndpointId, String status, int attempts,
+                                      Long modelEndpointId, Long aiEndpointId, String aiModel,
+                                      String aiParams, String status, int attempts,
                                       String inputFingerprint, String artifactId,
                                       String error, Instant startedAt, Instant finishedAt) {
     }
