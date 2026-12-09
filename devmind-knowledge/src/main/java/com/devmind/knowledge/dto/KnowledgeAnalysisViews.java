@@ -85,4 +85,28 @@ public final class KnowledgeAnalysisViews {
                                   Instant startedAt, Instant finishedAt, String error,
                                   List<AnalysisStepRunView> steps) {
     }
+
+    /** 单个成功步骤的结构化产物（按步骤顺序聚合到分析结果）。 */
+    public record AnalysisStepResultView(String stepRunId, String stepKey, String name, int order,
+                                         String pluginId, String pluginVersion, String status,
+                                         Map<String, Object> result) {
+    }
+
+    /**
+     * FR-14 分析结果聚合视图：摘要/分类建议/候选知识（含适用条件）/版本或环境差异/
+     * 同条件冲突/证据缺口/待核实项，并保留各步骤原始产物便于追溯。
+     */
+    public record AnalysisResultView(String runId, String revisionId, String materialId,
+                                     List<String> inputRevisionIds, String status,
+                                     String templateKey, Integer templateVersion,
+                                     Object summary,
+                                     Map<String, Object> classification,
+                                     List<Map<String, Object>> candidates,
+                                     List<Map<String, Object>> differences,
+                                     List<Map<String, Object>> conflicts,
+                                     List<String> evidenceGaps,
+                                     List<String> pendingReview,
+                                     String error,
+                                     List<AnalysisStepResultView> steps) {
+    }
 }

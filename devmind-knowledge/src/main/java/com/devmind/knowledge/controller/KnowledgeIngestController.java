@@ -5,7 +5,9 @@ import com.devmind.common.exception.ErrorCode;
 import com.devmind.knowledge.config.KnowledgeProperties;
 import com.devmind.knowledge.dto.IngestCommand;
 import com.devmind.knowledge.dto.KnowledgeAnalysisCommands.AnalysisRunRequest;
+import com.devmind.knowledge.dto.KnowledgeAnalysisCommands.MultiMaterialRunRequest;
 import com.devmind.knowledge.dto.KnowledgeAnalysisViews.AnalysisRecommendationView;
+import com.devmind.knowledge.dto.KnowledgeAnalysisViews.AnalysisResultView;
 import com.devmind.knowledge.dto.KnowledgeAnalysisViews.AnalysisRunView;
 import com.devmind.knowledge.dto.KnowledgeViews.AnomalyView;
 import com.devmind.knowledge.dto.KnowledgeViews.ArtifactView;
@@ -208,6 +210,19 @@ public class KnowledgeIngestController {
     @GetMapping("/analysis-runs/{id}")
     public AnalysisRunView analysisRun(@PathVariable String id) {
         return analysisRuns.run(id);
+    }
+
+    /** FR-14 多资料分析：revisionIds 首项为主资料，全部需当前用户可读。 */
+    @PostMapping("/analysis-runs")
+    public AnalysisRunView createMultiMaterialAnalysis(@RequestBody MultiMaterialRunRequest req) {
+        return analysisRuns.createMultiMaterialRun(req == null ? null : req.revisionIds(),
+                req == null ? null : req.templateVersionId());
+    }
+
+    /** FR-14 分析结果聚合：摘要/分类建议/候选知识/差异/冲突/证据缺口/待核实项。 */
+    @GetMapping("/analysis-runs/{id}/result")
+    public AnalysisResultView analysisResult(@PathVariable String id) {
+        return analysisRuns.result(id);
     }
 
     /** FR-12 失败重试：复用成功步骤，从未完成步骤继续执行。 */

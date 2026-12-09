@@ -4,12 +4,15 @@ import com.devmind.auth.IdentityService;
 import com.devmind.common.exception.DevMindException;
 import com.devmind.common.exception.ErrorCode;
 import com.devmind.knowledge.dto.KnowledgeAnalysisViews.AnalysisRecommendationView;
+import com.devmind.knowledge.dto.KnowledgeAnalysisViews.AnalysisResultView;
 import com.devmind.knowledge.dto.KnowledgeAnalysisViews.AnalysisRunView;
+import com.devmind.knowledge.dto.KnowledgeAnalysisViews.AnalysisStepResultView;
 import com.devmind.knowledge.dto.KnowledgeAnalysisViews.AnalysisStepRunView;
 import com.devmind.knowledge.model.KnowledgeAnalysisRunEntity;
 import com.devmind.knowledge.model.KnowledgeAnalysisStepRunEntity;
 import com.devmind.knowledge.model.KnowledgeAnalysisTemplateEntity;
 import com.devmind.knowledge.model.KnowledgeAnalysisTemplateVersionEntity;
+import com.devmind.knowledge.model.KnowledgeArtifactEntity;
 import com.devmind.knowledge.model.KnowledgeMaterialRevisionEntity;
 import com.devmind.knowledge.model.KnowledgeSubmissionEntity;
 import com.devmind.knowledge.plugin.KnowledgeAnalysisPlugin;
@@ -31,6 +34,7 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -48,6 +52,9 @@ import java.util.Set;
 @Service
 public class KnowledgeAnalysisRunService {
 
+    /** FR-14 多资料分析单次授权上限（控制模型输入规模与授权面）。 */
+    private static final int MAX_MULTI_INPUTS = 10;
+
     private final KnowledgeAnalysisTemplateRepository templates;
     private final KnowledgeAnalysisTemplateVersionRepository versions;
     private final KnowledgeAnalysisRunRepository runs;
@@ -60,6 +67,7 @@ public class KnowledgeAnalysisRunService {
     private final KnowledgeAccessGateway gateway;
     private final IdentityService identityService;
     private final KnowledgeAuditService audit;
+    private final KnowledgeArtifactService artifacts;
     private final KnowledgeAnalysisExecutionService executionService;
     private final ObjectMapper mapper;
 
@@ -75,6 +83,7 @@ public class KnowledgeAnalysisRunService {
                                        KnowledgeAccessGateway gateway,
                                        IdentityService identityService,
                                        KnowledgeAuditService audit,
+                                       KnowledgeArtifactService artifacts,
                                        KnowledgeAnalysisExecutionService executionService,
                                        ObjectMapper mapper) {
         this.templates = templates;
@@ -89,6 +98,7 @@ public class KnowledgeAnalysisRunService {
         this.gateway = gateway;
         this.identityService = identityService;
         this.audit = audit;
+        this.artifacts = artifacts;
         this.executionService = executionService;
         this.mapper = mapper;
     }
@@ -209,6 +219,96 @@ public class KnowledgeAnalysisRunService {
     @Transactional
     public KnowledgeAnalysisRunEntity createRun(KnowledgeMaterialRevisionEntity revision,
                                                 String submissionId, Selection selection, String actor) {
+        return persistRun(revision, submissionId, selection, actor, List.of(revision.getId()));
+    }
+
+    /**
+     * FR-14 多资料分析：第一份修订为主资料（任务锚点与分类兼容性按其判定），全部修订按顺序
+     * 写入授权输入清单；任一修订对当前用户不可读即 404（不泄露存在性）。
+     */
+    @Transactional
+    public AnalysisRunView createMultiMaterialRun(List<String> revisionIds, String templateVersionId) {
+        List<String> ids = normalizeIds(revisionIds);
+        if (ids.size() < 2) {
+            throw bad("多资料分析至少需要两份资料修订");
+        }
+        if (ids.size() > MAX_MULTI_INPUTS) {
+            throw bad("多资料分析一次最多 " + MAX_MULTI_INPUTS + " 份资料修订");
+        }
+        List<KnowledgeMaterialRevisionEntity> loaded = new ArrayList<>();
+        for (String id : ids) {
+            gateway.revision(id);
+            loaded.add(revisions.findById(id).orElseThrow(() -> new DevMindException(
+                    ErrorCode.NOT_FOUND, "资料修订不存在: " + id)));
+        }
+        KnowledgeMaterialRevisionEntity primary = loaded.get(0);
+        List<String> domains = codesFor(revisionDomains.findByRevisionId(primary.getId()).stream()
+                .map(d -> d.getCode()).toList());
+        List<String> types = codesFor(revisionContentTypes.findByRevisionId(primary.getId()).stream()
+                .map(c -> c.getCode()).toList());
+        Selection selection = resolve(templateVersionId, domains, types,
+                KnowledgeAnalysisRunEntity.SOURCE_MANUAL);
+        String actor = identityService.currentActor();
+        KnowledgeAnalysisRunEntity run = persistRun(primary, null, selection, actor, ids);
+        audit.record(actor, "analysis-run", run.getId(), "CREATE_MULTI_ANALYSIS", true,
+                "revisions=" + String.join(",", ids) + " template="
+                        + selection.template().getTemplateKey() + "@" + selection.version().getVersion());
+        return toView(run);
+    }
+
+    /**
+     * FR-14 分析结果聚合：按任务授权的全部修订校验读取权限（未授权 404），再按步骤顺序
+     * 汇总成功步骤产物（摘要/分类建议/候选知识/差异/冲突/证据缺口/待核实项）。
+     */
+    public AnalysisResultView result(String runId) {
+        KnowledgeAnalysisRunEntity run = runs.findById(runId)
+                .orElseThrow(() -> new DevMindException(ErrorCode.NOT_FOUND, "分析任务不存在: " + runId));
+        List<String> inputRevisionIds = readStringList(run.getInputRevisionIdsJson());
+        if (inputRevisionIds.isEmpty()) {
+            inputRevisionIds = List.of(run.getRevisionId());
+        }
+        for (String revisionId : inputRevisionIds) {
+            gateway.revision(revisionId);
+        }
+
+        Object summary = null;
+        Map<String, Object> classification = Map.of();
+        List<Map<String, Object>> candidates = new ArrayList<>();
+        List<Map<String, Object>> differences = new ArrayList<>();
+        List<Map<String, Object>> conflicts = new ArrayList<>();
+        List<String> evidenceGaps = new ArrayList<>();
+        List<String> pendingReview = new ArrayList<>();
+        List<AnalysisStepResultView> steps = new ArrayList<>();
+
+        for (KnowledgeAnalysisStepRunEntity step : stepRuns.findByRunIdOrderByStepOrderAsc(runId)) {
+            Map<String, Object> body = stepBody(step);
+            if (body != null) {
+                if (summary == null && body.get("summary") != null) {
+                    summary = body.get("summary");
+                }
+                if (classification.isEmpty() && body.get("classification") instanceof Map<?, ?> map) {
+                    classification = stringMap(map);
+                }
+                candidates.addAll(objectMaps(body.get("candidates")));
+                differences.addAll(objectMaps(body.get("differences")));
+                conflicts.addAll(objectMaps(body.get("conflicts")));
+                addStrings(evidenceGaps, body.get("evidenceGaps"));
+                addStrings(pendingReview, body.get("pendingReview"));
+            }
+            steps.add(new AnalysisStepResultView(step.getId(), step.getStepKey(), step.getName(),
+                    step.getStepOrder(), step.getPluginId(), step.getPluginVersion(),
+                    step.getStatus(), body));
+        }
+        return new AnalysisResultView(run.getId(), run.getRevisionId(), run.getMaterialId(),
+                inputRevisionIds, run.getStatus(), run.getTemplateKey(), run.getTemplateVersion(),
+                summary, classification, candidates, differences, conflicts,
+                List.copyOf(new LinkedHashSet<>(evidenceGaps)),
+                List.copyOf(new LinkedHashSet<>(pendingReview)), run.getError(), steps);
+    }
+
+    private KnowledgeAnalysisRunEntity persistRun(KnowledgeMaterialRevisionEntity revision,
+                                                  String submissionId, Selection selection,
+                                                  String actor, List<String> inputRevisionIds) {
         if (selection == null || !selection.isTemplate()) {
             throw bad("仅模板选链会创建分析任务");
         }
@@ -231,7 +331,7 @@ public class KnowledgeAnalysisRunService {
         run.setTemplateVersionId(selection.version().getId());
         run.setBusinessDomainsJson(writeJson(domains));
         run.setContentTypesJson(writeJson(types));
-        run.setInputRevisionIdsJson(writeJson(List.of(revision.getId())));
+        run.setInputRevisionIdsJson(writeJson(inputRevisionIds));
         run.setSelectionSource(selection.source());
         run.setStatus(KnowledgeAnalysisRunEntity.STATUS_QUEUED);
         run.setCreatedBy(actor);
@@ -362,6 +462,69 @@ public class KnowledgeAnalysisRunService {
     }
 
     // ---------------- 视图 / 工具 ----------------
+
+    private Map<String, Object> stepBody(KnowledgeAnalysisStepRunEntity step) {
+        if (step.getArtifactId() == null) {
+            return null;
+        }
+        KnowledgeArtifactEntity artifact = artifacts.stepArtifact(step.getId()).orElse(null);
+        if (artifact == null || artifact.getBody() == null || artifact.getBody().isBlank()) {
+            return null;
+        }
+        try {
+            Object value = mapper.readValue(artifact.getBody(), Object.class);
+            return value instanceof Map<?, ?> map ? stringMap(map) : null;
+        } catch (RuntimeException e) {
+            return null;
+        }
+    }
+
+    private static Map<String, Object> stringMap(Map<?, ?> map) {
+        Map<String, Object> out = new LinkedHashMap<>();
+        map.forEach((k, v) -> out.put(String.valueOf(k), v));
+        return out;
+    }
+
+    private static List<Map<String, Object>> objectMaps(Object value) {
+        if (!(value instanceof List<?> list)) {
+            return List.of();
+        }
+        List<Map<String, Object>> out = new ArrayList<>();
+        for (Object item : list) {
+            if (item instanceof Map<?, ?> map) {
+                out.add(stringMap(map));
+            }
+        }
+        return out;
+    }
+
+    private static void addStrings(List<String> target, Object value) {
+        if (!(value instanceof List<?> list)) {
+            return;
+        }
+        for (Object item : list) {
+            if (item != null) {
+                String text = String.valueOf(item).trim();
+                if (!text.isEmpty()) {
+                    target.add(text);
+                }
+            }
+        }
+    }
+
+    private static List<String> normalizeIds(List<String> values) {
+        if (values == null || values.isEmpty()) {
+            return List.of();
+        }
+        LinkedHashSet<String> unique = new LinkedHashSet<>();
+        for (String value : values) {
+            String id = trimToNull(value);
+            if (id != null) {
+                unique.add(id);
+            }
+        }
+        return List.copyOf(unique);
+    }
 
     private AnalysisRunView toView(KnowledgeAnalysisRunEntity run) {
         List<AnalysisStepRunView> steps = stepRuns.findByRunIdOrderByStepOrderAsc(run.getId()).stream()

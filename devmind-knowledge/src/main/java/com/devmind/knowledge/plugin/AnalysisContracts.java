@@ -40,6 +40,12 @@ public final class AnalysisContracts {
     public static final String OUTPUT_CANDIDATES = "CANDIDATES";
     /** 章节归类/结构整理。 */
     public static final String OUTPUT_SECTION_MAP = "SECTION_MAP";
+    /** FR-14 版本/环境差异（与同条件冲突区分）。 */
+    public static final String OUTPUT_DIFFERENCES = "DIFFERENCES";
+    /** FR-14 同条件冲突。 */
+    public static final String OUTPUT_CONFLICTS = "CONFLICTS";
+    /** FR-14 证据缺口（缺证/解析失败/版本未知）。 */
+    public static final String OUTPUT_EVIDENCE_GAPS = "EVIDENCE_GAPS";
 
     /** AI 执行路由：模型直连（M2 唯一支持）。M3 增加 RUNNER。 */
     public static final String AI_ROUTE_MODEL = "MODEL";

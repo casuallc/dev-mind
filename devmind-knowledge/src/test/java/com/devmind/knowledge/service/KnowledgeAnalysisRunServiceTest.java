@@ -6,6 +6,7 @@ import com.devmind.common.exception.ErrorCode;
 import com.devmind.knowledge.dto.KnowledgeAnalysisViews.AnalysisRecommendationView;
 import com.devmind.knowledge.dto.KnowledgeAnalysisViews.AnalysisRunView;
 import com.devmind.knowledge.model.KnowledgeAnalysisRunEntity;
+import com.devmind.knowledge.model.KnowledgeArtifactEntity;
 import com.devmind.knowledge.model.KnowledgeAnalysisStepRunEntity;
 import com.devmind.knowledge.model.KnowledgeAnalysisTemplateEntity;
 import com.devmind.knowledge.model.KnowledgeAnalysisTemplateVersionEntity;
@@ -69,6 +70,7 @@ class KnowledgeAnalysisRunServiceTest {
     @Mock KnowledgeAccessGateway gateway;
     @Mock IdentityService identityService;
     @Mock KnowledgeAuditService audit;
+    @Mock KnowledgeArtifactService artifacts;
     @Mock KnowledgeAnalysisExecutionService executionService;
 
     private final ObjectMapper mapper = JsonMapper.builder().build();
@@ -125,7 +127,7 @@ class KnowledgeAnalysisRunServiceTest {
 
         service = new KnowledgeAnalysisRunService(templates, versions, runs, stepRuns, revisions,
                 revisionDomains, revisionContentTypes, templateService, registry, gateway,
-                identityService, audit, executionService, mapper);
+                identityService, audit, artifacts, executionService, mapper);
     }
 
     @Test
@@ -231,6 +233,92 @@ class KnowledgeAnalysisRunServiceTest {
         assertThat(step.getStatus()).isEqualTo(KnowledgeAnalysisStepRunEntity.STATUS_PENDING);
         assertThat(step.getTimeoutSeconds()).isEqualTo(30);
         assertThat(step.getMaxAttempts()).isEqualTo(2);
+    }
+
+    @Test
+    void createMultiMaterialRunRecordsAllInputsAndUsesPrimaryClassification() {
+        templateWithScopes("t_guide", "guide", "指南解析", List.of("TECH"), List.of("GUIDE"), 1, Instant.now());
+        KnowledgeAnalysisTemplateVersionEntity version = versionMap.values().iterator().next();
+        revision("rev_1", "GUIDE", "TECH");
+        revision("rev_2", "GUIDE", "TECH");
+
+        AnalysisRunView view = service.createMultiMaterialRun(List.of("rev_1", "rev_2"), version.getId());
+
+        assertThat(view.revisionId()).isEqualTo("rev_1");
+        assertThat(view.inputRevisionIds()).containsExactly("rev_1", "rev_2");
+        assertThat(view.selectionSource()).isEqualTo(KnowledgeAnalysisRunEntity.SOURCE_MANUAL);
+        assertThat(view.status()).isEqualTo(KnowledgeAnalysisRunEntity.STATUS_QUEUED);
+        verify(gateway).revision("rev_1");
+        verify(gateway).revision("rev_2");
+    }
+
+    @Test
+    void createMultiMaterialRunRequiresTwoReadableInputs() {
+        templateWithScopes("t_guide", "guide", "指南解析", List.of("TECH"), List.of("GUIDE"), 1, Instant.now());
+        KnowledgeAnalysisTemplateVersionEntity version = versionMap.values().iterator().next();
+        revision("rev_1", "GUIDE", "TECH");
+        revision("rev_2", "GUIDE", "TECH");
+
+        assertThatThrownBy(() -> service.createMultiMaterialRun(List.of("rev_1"), version.getId()))
+                .isInstanceOf(DevMindException.class)
+                .hasMessageContaining("至少需要两份");
+
+        when(gateway.revision("rev_2")).thenThrow(new DevMindException(ErrorCode.NOT_FOUND,
+                "资料修订不存在或无权访问"));
+        assertThatThrownBy(() -> service.createMultiMaterialRun(List.of("rev_1", "rev_2"), version.getId()))
+                .isInstanceOf(DevMindException.class)
+                .satisfies(e -> assertThat(((DevMindException) e).getErrorCode())
+                        .isEqualTo(ErrorCode.NOT_FOUND));
+        assertThat(runMap).isEmpty();
+    }
+
+    @Test
+    void resultAggregatesStepArtifactsAndDeduplicatesGaps() {
+        KnowledgeAnalysisRunEntity run = new KnowledgeAnalysisRunEntity();
+        run.setId("aran_1");
+        run.setRevisionId("rev_1");
+        run.setMaterialId("mat_1");
+        run.setTemplateKey("guide");
+        run.setTemplateVersion(1);
+        run.setInputRevisionIdsJson("[\"rev_1\",\"rev_2\"]");
+        run.setStatus(KnowledgeAnalysisRunEntity.STATUS_SUCCEEDED);
+        runMap.put(run.getId(), run);
+        KnowledgeAnalysisStepRunEntity s1 = stepRow("asr_1", 1,
+                KnowledgeAnalysisStepRunEntity.STATUS_SUCCEEDED);
+        s1.setArtifactId("art_1");
+        KnowledgeAnalysisStepRunEntity s2 = stepRow("asr_2", 2,
+                KnowledgeAnalysisStepRunEntity.STATUS_SUCCEEDED);
+        s2.setArtifactId("art_2");
+        when(artifacts.stepArtifact("asr_1")).thenReturn(Optional.of(artifact("""
+                {"summary":"摘要一","classification":{"businessDomains":["OPS"],"contentTypes":[]},
+                 "candidates":[{"title":"A","conclusion":"a","evidence":[]}],
+                 "differences":[{"type":"VERSION","description":"v1 与 v2 参数不同"}],
+                 "evidenceGaps":["缺版本号"],"pendingReview":["待核实版本"]}""")));
+        when(artifacts.stepArtifact("asr_2")).thenReturn(Optional.of(artifact("""
+                {"candidates":[{"title":"B","conclusion":"b","evidence":[]}],
+                 "conflicts":[{"description":"同条件下参数冲突"}],
+                 "evidenceGaps":["缺版本号","缺证"]}""")));
+
+        var result = service.result("aran_1");
+
+        assertThat(result.inputRevisionIds()).containsExactly("rev_1", "rev_2");
+        assertThat(result.summary()).isEqualTo("摘要一");
+        assertThat(result.classification()).containsEntry("businessDomains", List.of("OPS"));
+        assertThat(result.candidates()).extracting(m -> m.get("title"))
+                .containsExactly("A", "B");
+        assertThat(result.differences()).hasSize(1);
+        assertThat(result.conflicts()).hasSize(1);
+        assertThat(result.evidenceGaps()).containsExactly("缺版本号", "缺证");
+        assertThat(result.pendingReview()).containsExactly("待核实版本");
+        assertThat(result.steps()).hasSize(2);
+        verify(gateway).revision("rev_1");
+        verify(gateway).revision("rev_2");
+    }
+
+    private static KnowledgeArtifactEntity artifact(String body) {
+        KnowledgeArtifactEntity artifact = new KnowledgeArtifactEntity();
+        artifact.setBody(body);
+        return artifact;
     }
 
     @Test

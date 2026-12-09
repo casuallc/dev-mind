@@ -23,12 +23,15 @@ import {
 import type { ColumnsType } from 'antd/es/table'
 import {
   addMaterialGrant,
+  createMultiMaterialAnalysis,
   downloadOriginal,
+  getAnalysisResult,
   getMaterial,
   getOutline,
   getSection,
   listAnalysisRecommendations,
   listMaterialGrants,
+  listMaterials,
   listRevisionAnalysisRuns,
   removeMaterialGrant,
   reselectAnalysisChain,
@@ -37,10 +40,12 @@ import {
 } from '../api'
 import type {
   AnalysisRecommendationView,
+  AnalysisResultView,
   AnalysisRunView,
   AnalysisStepRunView,
   MaterialDetail,
   MaterialGrant,
+  MaterialView,
   OutlineView,
   RevisionView,
   SectionRef,
@@ -78,6 +83,34 @@ const ACCESS_MODE_LABEL: Record<string, string> = Object.fromEntries(
   ACCESS_MODE_OPTIONS.map((o) => [o.value, o.label]),
 )
 
+/** FR-14 结构化结果字段兜底（模型输出经服务端校验，这里只做渲染防御）。 */
+function strList(value: unknown): string[] {
+  return Array.isArray(value) ? value.map((v) => String(v)) : []
+}
+
+function rowList(value: unknown): Record<string, unknown>[] {
+  return Array.isArray(value) ? (value as Record<string, unknown>[]) : []
+}
+
+function evidenceText(value: unknown): string {
+  const rows = rowList(value)
+  if (rows.length === 0) return '-'
+  return rows
+    .map((e) => `${e.revisionId ?? ''} ${e.locatorType ?? ''}:${e.locator ?? ''}`.trim())
+    .join('；')
+}
+
+function applicabilityText(value: unknown): string {
+  const rows = rowList(value)
+  if (rows.length === 0) return '-'
+  return rows
+    .map((a) => {
+      const base = [a.dimension, a.operator, a.value ?? a.startValue ?? ''].filter(Boolean).join(' ')
+      return a.unit ? `${base}${a.unit}` : base
+    })
+    .join('；')
+}
+
 export default function MaterialDetailDrawer({ materialId, open, onClose, initialTab = 'revisions' }: Props) {
   const { canAction } = usePermissions()
   const canContribute = canAction('admin.knowledge.action.contribute')
@@ -104,6 +137,17 @@ export default function MaterialDetailDrawer({ materialId, open, onClose, initia
   const [reselectValue, setReselectValue] = useState<string | undefined>()
   const [reselection, setReselection] = useState(false)
   const [retryingRunId, setRetryingRunId] = useState<string | null>(null)
+  // FR-14：分析结果查看与多资料分析
+  const [resultOpen, setResultOpen] = useState(false)
+  const [resultLoading, setResultLoading] = useState(false)
+  const [result, setResult] = useState<AnalysisResultView | null>(null)
+  const [resultRun, setResultRun] = useState<AnalysisRunView | null>(null)
+  const [multiOpen, setMultiOpen] = useState(false)
+  const [multiMaterialIds, setMultiMaterialIds] = useState<string[]>([])
+  const [multiMaterials, setMultiMaterials] = useState<MaterialView[]>([])
+  const [multiMaterialsLoading, setMultiMaterialsLoading] = useState(false)
+  const [multiTemplateValue, setMultiTemplateValue] = useState<string | undefined>()
+  const [multiCreating, setMultiCreating] = useState(false)
 
   const load = useCallback(() => {
     if (!materialId) return
@@ -131,6 +175,13 @@ export default function MaterialDetailDrawer({ materialId, open, onClose, initia
       setGrants([])
       setAnalysisRuns([])
       setReselectOpen(false)
+      setResultOpen(false)
+      setResult(null)
+      setResultRun(null)
+      setMultiOpen(false)
+      setMultiMaterialIds([])
+      setMultiMaterials([])
+      setMultiTemplateValue(undefined)
       return
     }
     load()
@@ -207,6 +258,65 @@ export default function MaterialDetailDrawer({ materialId, open, onClose, initia
       showError(e, '重新选链失败')
     } finally {
       setReselection(false)
+    }
+  }
+
+  const openResult = async (run: AnalysisRunView) => {
+    setResultOpen(true)
+    setResultRun(run)
+    setResult(null)
+    setResultLoading(true)
+    try {
+      setResult(await getAnalysisResult(run.id))
+    } catch (e) {
+      showError(e, '加载分析结果失败')
+    } finally {
+      setResultLoading(false)
+    }
+  }
+
+  const openMulti = () => {
+    if (!activeRevision) return
+    setMultiOpen(true)
+    setMultiMaterialIds([])
+    setMultiMaterials([])
+    setMultiTemplateValue(undefined)
+    setMultiMaterialsLoading(true)
+    listMaterials()
+      .then((rows) => setMultiMaterials(rows.filter((m) => m.id !== materialId)))
+      .catch((e) => showError(e, '加载候选资料失败'))
+      .finally(() => setMultiMaterialsLoading(false))
+    setReselectLoading(true)
+    listAnalysisRecommendations(
+      activeRevision.businessDomains.map((d) => d.code),
+      activeRevision.contentTypes.map((c) => c.code),
+    )
+      .then(setReselectOptions)
+      .catch(() => setReselectOptions([]))
+      .finally(() => setReselectLoading(false))
+  }
+
+  /** 多资料分析：主资料为当前修订，其余资料取各自最新修订。 */
+  const doMulti = async () => {
+    if (!activeRevision || !multiTemplateValue || multiMaterialIds.length === 0) return
+    setMultiCreating(true)
+    try {
+      const others = await Promise.all(
+        multiMaterialIds.map(async (id) => {
+          const d = await getMaterial(id)
+          const latest = [...d.revisions].sort((a, b) => b.revisionNo - a.revisionNo)[0]
+          return latest?.id
+        }),
+      )
+      const revisionIds = [activeRevision.id, ...others.filter((id): id is string => !!id)]
+      const run = await createMultiMaterialAnalysis(revisionIds, multiTemplateValue)
+      message.success(`已创建多资料分析运行（${run.inputRevisionIds.length} 份资料）`)
+      setMultiOpen(false)
+      loadAnalysisRuns()
+    } catch (e) {
+      showError(e, '创建多资料分析失败')
+    } finally {
+      setMultiCreating(false)
     }
   }
 
@@ -469,19 +579,23 @@ export default function MaterialDetailDrawer({ materialId, open, onClose, initia
     {
       title: '操作',
       key: 'actions',
-      width: 90,
-      render: (_, r) =>
-        (r.status === 'FAILED' || r.status === 'SKIPPED') && canContribute ? (
-          <Button
-            size="small"
-            loading={retryingRunId === r.id}
-            onClick={() => onRetryRun(r)}
-          >
-            重试
+      width: 150,
+      render: (_, r) => (
+        <Space size={4}>
+          <Button type="link" style={{ padding: 0 }} onClick={() => openResult(r)}>
+            结果
           </Button>
-        ) : (
-          '-'
-        ),
+          {(r.status === 'FAILED' || r.status === 'SKIPPED') && canContribute && (
+            <Button
+              size="small"
+              loading={retryingRunId === r.id}
+              onClick={() => onRetryRun(r)}
+            >
+              重试
+            </Button>
+          )}
+        </Space>
+      ),
     },
   ]
 
@@ -641,9 +755,14 @@ export default function MaterialDetailDrawer({ materialId, open, onClose, initia
                         </Descriptions.Item>
                         <Descriptions.Item label="操作">
                           {canContribute && (
-                            <Button size="small" onClick={openReselect}>
-                              重新选链
-                            </Button>
+                            <Space>
+                              <Button size="small" onClick={openReselect}>
+                                重新选链
+                              </Button>
+                              <Button size="small" onClick={openMulti}>
+                                多资料分析
+                              </Button>
+                            </Space>
                           )}
                         </Descriptions.Item>
                       </Descriptions>
@@ -782,6 +901,214 @@ export default function MaterialDetailDrawer({ materialId, open, onClose, initia
             label: `${r.templateName} v${r.templateVersion}（内容类型命中 ${r.contentTypeMatches} 项）`,
           }))}
         />
+      </Modal>
+      <Modal
+        title="多资料分析"
+        open={multiOpen}
+        onCancel={() => setMultiOpen(false)}
+        onOk={doMulti}
+        confirmLoading={multiCreating}
+        okButtonProps={{ disabled: !multiTemplateValue || multiMaterialIds.length === 0 }}
+        okText="创建运行"
+      >
+        <Typography.Paragraph type="secondary">
+          当前修订作为主资料（分类兼容性按它判定），其余资料取各自最新修订；一次最多 10 份，
+          全部资料须对当前用户可读，读取与产物落库前服务端会再次校验权限。
+        </Typography.Paragraph>
+        <Form layout="vertical">
+          <Form.Item label="协同资料">
+            <Select
+              mode="multiple"
+              style={{ width: '100%' }}
+              loading={multiMaterialsLoading}
+              value={multiMaterialIds}
+              onChange={(ids: string[]) => setMultiMaterialIds(ids.slice(0, 9))}
+              placeholder="选择一起分析的资料（可多选）"
+              options={multiMaterials.map((m) => ({
+                value: m.id,
+                label: `${m.title}（第 ${m.latestRevisionNo} 版）`,
+              }))}
+            />
+          </Form.Item>
+          <Form.Item label="分析链">
+            <Select
+              style={{ width: '100%' }}
+              loading={reselectLoading}
+              value={multiTemplateValue}
+              onChange={setMultiTemplateValue}
+              placeholder="选择兼容的分析链"
+              options={reselectOptions.map((r) => ({
+                value: r.templateVersionId,
+                label: `${r.templateName} v${r.templateVersion}（内容类型命中 ${r.contentTypeMatches} 项）`,
+              }))}
+            />
+          </Form.Item>
+        </Form>
+      </Modal>
+      <Modal
+        title={`分析结果${resultRun ? `：${resultRun.templateKey ?? resultRun.mode} v${resultRun.templateVersion ?? '-'}` : ''}`}
+        open={resultOpen}
+        onCancel={() => setResultOpen(false)}
+        footer={null}
+        width={1000}
+        destroyOnHidden
+      >
+        <Spin spinning={resultLoading}>
+          {!result ? (
+            <Empty description="暂无结果" />
+          ) : (
+            <>
+              <Descriptions size="small" column={2} bordered style={{ marginBottom: 12 }}>
+                <Descriptions.Item label="输入修订" span={2}>
+                  <Space size={[4, 4]} wrap>
+                    {result.inputRevisionIds.map((id) => (
+                      <Tag key={id} color={id === result.revisionId ? 'blue' : undefined}>
+                        {id}
+                        {id === result.revisionId ? '（主资料）' : ''}
+                      </Tag>
+                    ))}
+                  </Space>
+                </Descriptions.Item>
+                <Descriptions.Item label="状态">
+                  <Tag color={ANALYSIS_RUN_STATUS_COLOR[result.status]}>
+                    {ANALYSIS_RUN_STATUS_LABEL[result.status] ?? result.status}
+                  </Tag>
+                </Descriptions.Item>
+                <Descriptions.Item label="分析链">
+                  {result.templateKey ? `${result.templateKey} v${result.templateVersion ?? '-'}` : '-'}
+                </Descriptions.Item>
+              </Descriptions>
+              {result.error && <Alert type="error" showIcon message={result.error} style={{ marginBottom: 12 }} />}
+              <Typography.Title level={5}>摘要</Typography.Title>
+              <Typography.Paragraph style={{ whiteSpace: 'pre-wrap' }}>
+                {typeof result.summary === 'string' ? result.summary : result.summary ? JSON.stringify(result.summary) : '暂无摘要'}
+              </Typography.Paragraph>
+              <Typography.Title level={5}>分类建议</Typography.Title>
+              <Space size={[4, 4]} wrap style={{ marginBottom: 12 }}>
+                {strList(result.classification.businessDomains).map((c) => (
+                  <Tag key={`d-${c}`}>{c}</Tag>
+                ))}
+                {strList(result.classification.contentTypes).map((c) => (
+                  <Tag key={`t-${c}`} color="blue">
+                    {c}
+                  </Tag>
+                ))}
+                {strList(result.classification.businessDomains).length === 0
+                  && strList(result.classification.contentTypes).length === 0 && (
+                    <Typography.Text type="secondary">暂无建议（AI 建议与人工确认值分别保存，不覆盖原分类）</Typography.Text>
+                  )}
+              </Space>
+              <Typography.Title level={5}>候选知识</Typography.Title>
+              <Table<Record<string, unknown>>
+                rowKey={(_, i) => String(i)}
+                size="small"
+                pagination={false}
+                dataSource={result.candidates}
+                locale={{ emptyText: <Empty description="暂无候选知识" /> }}
+                columns={[
+                  { title: '标题', dataIndex: 'title' },
+                  { title: '结论', dataIndex: 'conclusion' },
+                  {
+                    title: '适用条件',
+                    key: 'applicability',
+                    render: (_, c) => applicabilityText(c.applicability),
+                  },
+                  {
+                    title: '待核实',
+                    dataIndex: 'needsVerification',
+                    width: 90,
+                    render: (v: unknown) => (v ? <Tag color="orange">待核实</Tag> : '-'),
+                  },
+                  {
+                    title: '证据（修订 + 章节/页码/单元格）',
+                    dataIndex: 'evidence',
+                    render: (v: unknown) => evidenceText(v),
+                  },
+                ]}
+              />
+              {result.differences.length > 0 && (
+                <>
+                  <Typography.Title level={5} style={{ marginTop: 16 }}>版本 / 环境差异</Typography.Title>
+                  <List
+                    size="small"
+                    dataSource={result.differences}
+                    renderItem={(d) => (
+                      <List.Item>
+                        <Space>
+                          <Tag color="purple">{String(d.type ?? 'OTHER')}</Tag>
+                          <span>{String(d.description ?? '')}</span>
+                          {d.needsVerification ? <Tag color="orange">待核实</Tag> : null}
+                        </Space>
+                      </List.Item>
+                    )}
+                  />
+                </>
+              )}
+              {result.conflicts.length > 0 && (
+                <>
+                  <Typography.Title level={5} style={{ marginTop: 16 }}>同条件冲突</Typography.Title>
+                  <List
+                    size="small"
+                    dataSource={result.conflicts}
+                    renderItem={(c) => (
+                      <List.Item>
+                        <Space>
+                          <span>{String(c.description ?? '')}</span>
+                          {c.needsVerification ? <Tag color="orange">待核实</Tag> : null}
+                        </Space>
+                      </List.Item>
+                    )}
+                  />
+                </>
+              )}
+              {(result.evidenceGaps.length > 0 || result.pendingReview.length > 0) && (
+                <Alert
+                  style={{ marginTop: 16 }}
+                  type="warning"
+                  showIcon
+                  message="证据缺口 / 待核实"
+                  description={
+                    <>
+                      {result.evidenceGaps.length > 0 && (
+                        <div>证据缺口：{result.evidenceGaps.join('；')}</div>
+                      )}
+                      {result.pendingReview.length > 0 && (
+                        <div>待核实：{result.pendingReview.join('；')}</div>
+                      )}
+                    </>
+                  }
+                />
+              )}
+              <Typography.Title level={5} style={{ marginTop: 16 }}>执行步骤</Typography.Title>
+              <Table
+                rowKey="stepRunId"
+                size="small"
+                pagination={false}
+                dataSource={result.steps}
+                columns={[
+                  { title: '顺序', dataIndex: 'order', width: 60 },
+                  { title: '步骤', dataIndex: 'name' },
+                  {
+                    title: '插件',
+                    key: 'plugin',
+                    width: 220,
+                    render: (_, s) => `${s.pluginId}@${s.pluginVersion}`,
+                  },
+                  {
+                    title: '状态',
+                    dataIndex: 'status',
+                    width: 100,
+                    render: (v: string) => (
+                      <Tag color={ANALYSIS_STEP_STATUS_COLOR[v]}>
+                        {ANALYSIS_STEP_STATUS_LABEL[v] ?? v}
+                      </Tag>
+                    ),
+                  },
+                ]}
+              />
+            </>
+          )}
+        </Spin>
       </Modal>
     </>
   )

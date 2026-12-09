@@ -68,7 +68,7 @@ agent-runner 节点（瘦 jar 无 Spring，可 Windows 服务托管）
 
 ### 3.4 知识
 
-**CAP-119 M0（FR-01～06）/ M1（FR-07/08）/ M2 FR-10～13 已交付（2026-12-09）**：旧知识库（CAP-04/44/45/46/84/85/86/92 的多库容器、Tika 摄入、Lucene BM25 检索、飞书导入、分诊与绑定问答）已于 de3b8ea6 随旧 `devmind-knowledge` 删除，`kb_*` 表与源文件只读留档。重建的 `devmind-knowledge` 落地 FR-01～06（见 [CAP-119](../capabilities/CAP-119-knowledge-collection-analysis.md)）：
+**CAP-119 M0（FR-01～06）/ M1（FR-07/08）/ M2 FR-10～14 已交付（2026-12-09）**：旧知识库（CAP-04/44/45/46/84/85/86/92 的多库容器、Tika 摄入、Lucene BM25 检索、飞书导入、分诊与绑定问答）已于 de3b8ea6 随旧 `devmind-knowledge` 删除，`kb_*` 表与源文件只读留档。重建的 `devmind-knowledge` 落地 FR-01～06（见 [CAP-119](../capabilities/CAP-119-knowledge-collection-analysis.md)）：
 
 - **统一接收**：`/api/knowledge-ingest`（JSON/文件），协议版本、幂等键与内容摘要判重；稳定原记录 ID 下的源修订重放/追加/异内容异常，无源修订号时 A→B→A 保留新修订；接收回执在资料、修订、解析产物落库后返回。
 - **托管原件**：文件原件复用 CAP-32 `AttachmentStore`，经 `AttachmentReferenceGuard` 收敛列表/元数据/`/raw`/删除/清理路径；知识网关鉴权后读取原件，未授权一律 404。
@@ -87,7 +87,9 @@ agent-runner 节点（瘦 jar 无 Spring，可 Windows 服务托管）
 
 **M2 FR-13 已交付（2026-12-09）**：`ai-summary` 插件模型直连——`ModelEndpointProvider` 解析 CHAT 端点（步骤指定优先、不回落默认；缺失/停用/非对话/mock 即失败），`OpenAiCompatToolChat` 一次调用取结构化结果（工具 `emit_analysis` 优先、正文 JSON 回落，不用截断式 `OpenAiCompatChat`）；`sectionRefs` 精确取章节并作为证据引用白名单，`maxInputTokens` 粗估预算超限即失败不截断；校验输出形状、证据授权范围（本任务修订）与目录引用存在性；步骤运行记录 `ai_endpoint_id`/`ai_model`/`ai_params_json`，前端步骤表展示模型；E2E `knowledge-analysis-model`。
 
-M1.1 首个业务增量来源、M2 其余分析链（FR-14/15）按 CAP-119 规划推进；问答与场景的知识注入尚未恢复。
+**M2 FR-14 已交付（2026-12-09）**：多资料分析（2~10 份授权修订，首项为主资料判定分类兼容性），每份资料携带正文/目录/静态字段与解析失败标记；主资料可按章节精确取文、其余全文参与，预算按全部正文合计且不截断；`ai-summary` 输出摘要、分类建议、候选知识（带 applicability/needsVerification）、版本/环境差异、同条件冲突、证据缺口与待核实项，证据可跨修订但必须落在授权修订与对应目录引用内；解析失败只记缺口不伪造证据；AI 分类建议以 `SUGGESTED` 分源保存，不覆盖原始值/人工确认值；读取前与产物落库前按任务发起人重校验资料权限，撤权即失败/弃产物；新增 `POST /analysis-runs` 与 `GET /analysis-runs/{id}/result`，前端提供多资料入口与结果弹窗；E2E `knowledge-analysis-multi`。
+
+M1.1 首个业务增量来源、M2 成果回流审核（FR-15）按 CAP-119 规划推进；问答与场景的知识注入尚未恢复。
 
 ### 3.5 工作日志
 

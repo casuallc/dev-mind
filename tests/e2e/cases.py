@@ -3461,6 +3461,97 @@ exit 1
         self.assertIn(f"步骤指定的模型端点不存在或已停用: {disabled_id}",
                       run_off["steps"][0]["error"])
 
+    def test_knowledge_analysis_multi(self):
+        """CAP-119 FR-14：多资料分析——授权修订全部参与提示、结果聚合、跨修订证据、
+        越权修订 404 与少于两份 400。"""
+        token = "E2E-KN-MULTI-" + uuid.uuid4().hex[:8].upper()
+        key = token.lower()
+        text1 = f"# 主资料总览\n\n{token} 主资料 ALPHA。\n\n# 主资料配置\n\n{token} 主配置 BETA。\n"
+        text2 = f"# 协同资料总览\n\n{token} 协同资料 GAMMA。\n\n# 协同资料配置\n\n{token} 协配置 DELTA。\n"
+        mock = self._start_chat_mock()
+
+        def tool_reply(revision="$revisionId", locator="$firstRef"):
+            mock.request("POST", "/__tool_reply", {"reply": {
+                "summary": token + " 多资料摘要",
+                "classification": {"businessDomains": ["TECH"], "contentTypes": ["GUIDE"]},
+                "candidates": [{
+                    "title": token + " 多资料候选", "conclusion": token + " 结论",
+                    "evidence": [{"revisionId": revision, "locatorType": "SECTION",
+                                  "locator": locator, "quote": token + " 主资料 ALPHA。"}]}],
+                "differences": [{"type": "VERSION", "description": token + " 版本差异"}],
+                "conflicts": [{"description": token + " 同条件冲突"}],
+                "evidenceGaps": [], "pendingReview": []}})
+
+        created = self.api.request("POST", "/model-endpoints", {
+            "kind": "CHAT", "name": token + " 多资料端点", "provider": "openai-compatible",
+            "baseUrl": mock.base, "apiKey": "sk-e2e-kn", "model": "e2e-kn-chat",
+            "timeoutSeconds": 10})
+        self.addCleanup(lambda: self.api.request(
+            "DELETE", f"/model-endpoints/{created['id']}"))
+        step = {"stepKey": "ai", "name": "AI 摘要", "pluginId": "ai-summary",
+                "pluginVersion": "1", "aiRoute": "MODEL", "config": {},
+                "modelEndpointId": created["id"], "timeoutSeconds": 30, "maxAttempts": 1}
+        tpl = self.api.request("POST", "/knowledge-ingest/analysis-templates", {
+            "templateKey": key + "-multi", "name": token + " 多资料模板",
+            "businessDomains": ["TECH"], "contentTypes": ["GUIDE"], "steps": [step]})
+        version_id = tpl["versions"][0]["id"]
+        self.api.request(
+            "POST", f"/knowledge-ingest/analysis-template-versions/{version_id}/publish")
+
+        def submit(suffix, text):
+            tool_reply()
+            receipt = self._kn_submit(token + suffix, token + " " + suffix, text,
+                                      analysis_template_version_id=version_id)
+            run = self._kn_wait_analysis_run(receipt["analysisRunId"])
+            self.assertEqual("SUCCEEDED", run["status"])
+            return receipt["revisionId"]
+
+        rev1 = submit("-主资料", text1)
+        rev2 = submit("-协同资料", text2)
+
+        # 多资料分析：首项为主资料，全部修订写入任务快照，提示词包含两份资料
+        tool_reply()
+        run = self.api.request("POST", "/knowledge-ingest/analysis-runs", {
+            "templateVersionId": version_id, "revisionIds": [rev1, rev2]})
+        self.assertEqual(rev1, run["revisionId"])
+        self.assertEqual([rev1, rev2], run["inputRevisionIds"])
+        run = self._kn_wait_analysis_run(run["id"])
+        self.assertEqual("SUCCEEDED", run["status"])
+        params = json.loads(run["steps"][0]["aiParams"])
+        self.assertEqual(rev1, params["inputRevisionId"])
+        self.assertEqual([rev1, rev2], params["inputRevisionIds"])
+        user = mock.request("GET", "/__state")["requests"][-1]["messages"][-1]["content"]
+        self.assertIn(f"资料修订：{rev1}\n角色：主资料", user)
+        self.assertIn(f"资料修订：{rev2}\n角色：协同资料", user)
+        self.assertIn(token + " 主资料 ALPHA。", user)
+        self.assertIn(token + " 协同资料 GAMMA。", user)
+
+        # 结果聚合：摘要/候选/差异/冲突按步骤产物汇总
+        result = self.api.request("GET", f"/knowledge-ingest/analysis-runs/{run['id']}/result")
+        self.assertEqual([rev1, rev2], result["inputRevisionIds"])
+        self.assertEqual(token + " 多资料摘要", result["summary"])
+        self.assertEqual(1, len(result["candidates"]))
+        self.assertEqual("VERSION", result["differences"][0]["type"])
+        self.assertEqual(1, len(result["conflicts"]))
+        self.assertEqual("SUCCEEDED", result["status"])
+
+        # 证据可指向本次授权的协同资料修订
+        tool_reply(revision=rev2, locator="L1")
+        run2 = self.api.request("POST", "/knowledge-ingest/analysis-runs", {
+            "templateVersionId": version_id, "revisionIds": [rev1, rev2]})
+        run2 = self._kn_wait_analysis_run(run2["id"])
+        self.assertEqual("SUCCEEDED", run2["status"])
+        result2 = self.api.request("GET", f"/knowledge-ingest/analysis-runs/{run2['id']}/result")
+        evidence = result2["candidates"][0]["evidence"][0]
+        self.assertEqual(rev2, evidence["revisionId"])
+
+        # 越权/不存在的修订按 404 拒绝，不泄露存在性；少于两份直接 400
+        self.api.request("POST", "/knowledge-ingest/analysis-runs", {
+            "templateVersionId": version_id,
+            "revisionIds": [rev1, "rev-not-authorized"]}, expected=404)
+        self.api.request("POST", "/knowledge-ingest/analysis-runs", {
+            "templateVersionId": version_id, "revisionIds": [rev1]}, expected=400)
+
     def test_knowledge_evidence_access(self):
         token = "E2E-KN-ACCESS-" + uuid.uuid4().hex[:8].upper()
         text = (f"# 配置章节 {token}\n\n执行 {token} 命令完成配置，然后重启服务。\n"

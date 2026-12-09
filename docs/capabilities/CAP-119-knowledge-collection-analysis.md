@@ -1,6 +1,6 @@
 # CAP-119 知识收集与分析底座
 
-> 能力 ID CAP-119 ｜ 分类 底座 ｜ 状态 **部分交付（M0 FR-01～06、M1 FR-07/08、M2 FR-10～13 已交付，2026-12-09；FR-09 顺延 M1.1）** ｜ 日期 2026-12-07
+> 能力 ID CAP-119 ｜ 分类 底座 ｜ 状态 **部分交付（M0 FR-01～06、M1 FR-07/08、M2 FR-10～14 已交付，2026-12-09；FR-09 顺延 M1.1）** ｜ 日期 2026-12-07
 >
 > 决策记录。
 > - **知识线重建**：CAP-04/44/45/46/84/85/86/92/94 的知识库实现已于 2026-12-07 随 `devmind-knowledge` 整体删除（de3b8ea6），本能力是重建立项并取代上述知识能力；旧 `kb_*` 表、附件与源文件只读留档，数据迁移与接口兼容另行立项。
@@ -15,6 +15,7 @@
 > - **M2 FR-11 交付（2026-12-09）**：录入选链与任务固化——推荐接口仅返回与分类兼容的已发布版本，按内容类型命中数、业务领域命中数、发布时间倒序排序；提交可显式 `analysisTemplateVersionId`（草稿版本、分类不匹配即 400），手工提交未选链默认基础解析，自动收集仅在唯一最佳匹配时自动选链、歧义或未知类型回落基础解析；实际选链固化到 `knowledge_material_revision` 与 `knowledge_submission`，模板任务快照 `knowledge_analysis_run` + `knowledge_analysis_step_run`（分类、模板版本、插件配置、输入修订清单、步骤顺序/超时/重试），基础解析只记选链不建运行；`POST /material-revisions/{id}/analysis-runs` 重新选链新建运行、切换修订指针并保留历史，写审计 `RESELECT_ANALYSIS`。前端提交抽屉展示推荐链与命中维度，资料详情新增「分析链」页签（当前选链、运行历史、步骤快照、重新选链）。混合内容按章节选择专项步骤留待样本取得后（见 §10）。登记用例 `knowledge-analysis-selection`。
 > - **M2 FR-12 交付（2026-12-09）**：顺序执行、失败恢复与产物——`KnowledgeAnalysisExecutionService` 作为编排器按 `step_order` 顺序执行，逐步落状态、尝试次数、输入指纹（内容摘要 + 插件 ID@版本 + 规范化配置的 SHA-256）、产物与失败原因；必要步骤失败即中断、余下步骤记 SKIPPED 并写明理由，非必要步骤失败记「非必要步骤执行失败」后继续后续步骤；运行级重试 `POST /analysis-runs/{id}/retry` 仅复位未成功步骤（保留累计尝试次数），已成功步骤按产物复用，重试预算按 `maxAttempts` 每次执行重新给满；异步调度复用 `devmind-task`（type=`knowledge.analysis`，任务级超时按步骤超时×尝试次数累加），提交后另起线程派发避免 afterCommit 阶段写库丢失；分析产物以 `artifact_type=ANALYSIS_STEP` + `step_run_id` 单独存储，基础解析读取与重试只认 `PARSED_TEXT` 不被污染。前端资料详情「分析链」页签对 FAILED/SKIPPED 运行提供重试按钮并保留成功步骤提示。登记用例 `knowledge-analysis-execution`。
 > - **M2 FR-13 交付（2026-12-09）**：`ai-summary` 插件落地模型直连执行——经 `ModelEndpointProvider` 解析 CHAT 端点（步骤 `modelEndpointId` 优先且不回落到默认，否则平台默认；缺失/停用/非对话/mock 端点一律步骤失败），一次 `OpenAiCompatToolChat` 调用完成正文与结构化输出（工具 `emit_analysis` 优先，模型不支持工具时回落正文 JSON；不使用会截断的 `OpenAiCompatChat`）；步骤支持 `sectionRefs` 按基础解析 start/end 精确取章节（并以其为证据存在性白名单）与 `maxInputTokens` 预算，CJK 感知粗估，超预算直接失败并提示缩小章节/提高预算，正文不截断；结构化结果校验形状（summary/classification/candidates/pendingReview）、证据授权范围（修订必须等于本任务授权修订）与引用存在性（locator ∈ 目录 ref）；`knowledge_analysis_step_run` 新增 `ai_endpoint_id`/`ai_model`/`ai_params_json`（可空，`ddl-auto` 可直接加列），记录端点、模型、温度、预算、所选章节、输入字符/估算 Token、实际 usage 与结构化来源，视图与前端步骤表展示模型。登记用例 `knowledge-analysis-model`（success/章节选择/越权证据/无效引用/超预算/端点删除六场景）+ `AiSummaryPluginTest` 单测。
+> - **M2 FR-14 交付（2026-12-09）**：内容理解与多资料分析——多资料任务支持 2~10 份授权修订，首项为主资料（分类兼容性按其判定），`AnalysisStepInput.materials` 携带每份修订的正文/目录/静态字段与 `parseError`；主资料可按 `sectionRefs` 精确取章节，其余资料全文参与，Token 预算按全部正文合计、超限失败不截断。`ai-summary` 输出摘要、分类建议、候选知识（含 applicability 与 needsVerification）、版本/环境差异（VERSION/ENVIRONMENT/OTHER）、同条件冲突、证据缺口与待核实项，证据可指向任一授权修订且 locator 必须属于该修订目录；解析失败的资料只记证据缺口/待核实，不伪造证据。AI 分类建议单独写入 `SUGGESTED` 分类行，不覆盖 ORIGINAL/CONFIRMED（静态值、AI 建议、人工确认分源保存）。读取输入前与步骤产物落库前均按任务发起人（`run.createdBy`，异步线程不复用线程上下文）重校验资料权限：无权限即任务失败，执行中撤权则丢弃产物不落库。新增 `POST /analysis-runs`（多资料创建）与 `GET /analysis-runs/{id}/result`（跨步骤聚合结果）；前端资料详情提供「多资料分析」入口与结果弹窗。登记用例 `knowledge-analysis-multi`。
 
 ## 1. 目的
 

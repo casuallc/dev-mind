@@ -3,6 +3,7 @@ import { api } from '../../shared/api/client'
 import type {
   AnalysisPluginView,
   AnalysisRecommendationView,
+  AnalysisResultView,
   AnalysisRunView,
   AnalysisTemplateCreateRequest,
   AnalysisTemplateDetail,
@@ -283,3 +284,13 @@ export const reselectAnalysisChain = (revisionId: string, templateVersionId: str
     `${BASE}/material-revisions/${encodeURIComponent(revisionId)}/analysis-runs`,
     { templateVersionId },
   )
+
+// ---------------- M2 多资料分析与结果聚合（FR-14） ----------------
+
+/** FR-14 多资料分析：revisionIds 首项为主资料，全部需当前用户可读（2~10 份）。 */
+export const createMultiMaterialAnalysis = (revisionIds: string[], templateVersionId: string) =>
+  api.post<AnalysisRunView>(`${BASE}/analysis-runs`, { templateVersionId, revisionIds })
+
+/** FR-14 分析结果：摘要/分类建议/候选知识/差异/冲突/证据缺口/待核实项。 */
+export const getAnalysisResult = (runId: string) =>
+  api.get<AnalysisResultView>(`${BASE}/analysis-runs/${encodeURIComponent(runId)}/result`)

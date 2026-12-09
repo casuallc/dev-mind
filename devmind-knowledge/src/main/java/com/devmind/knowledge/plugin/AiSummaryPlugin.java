@@ -19,7 +19,7 @@ import java.util.Optional;
 import java.util.Set;
 
 /**
- * CAP-119 FR-10/FR-13 内置 AI 分析插件：统一的输入、提示词与结构化输出定义。
+ * CAP-119 FR-10/FR-13/FR-14 内置 AI 分析插件：统一的输入、提示词与结构化输出定义。
  *
  * <p>M2 执行端仅模型直连（{@link AnalysisContracts#AI_ROUTE_MODEL}）：通过
  * {@link ModelEndpointProvider} 定位 CHAT 端点（步骤指定端点优先，否则平台默认），缺失/停用/
@@ -27,10 +27,11 @@ import java.util.Set;
  * {@link OpenAiCompatToolChat} 一次调用取得（function calling），模型不支持工具时回落
  * 正文 JSON；不使用会截断正文的 {@code OpenAiCompatChat}。</p>
  *
- * <p>输入预算：步骤可用 {@code sectionRefs} 选择目录中的章节（按基础解析的 start/end 精确取文，
- * 不做静默截断），{@code maxInputTokens} 限定输入 Token（默认 12000）；超预算直接失败并提示
- * 缩小章节范围或提高预算。结构化结果校验输出形状、引用存在性（locator ∈ 目录 ref）与授权范围
- * （证据只能指向本次任务的资料修订）。</p>
+ * <p>输入预算：步骤可用 {@code sectionRefs} 选择主资料目录中的章节（按基础解析的 start/end
+ * 精确取文，不做静默截断）；多资料任务下其余授权资料按全文参与，预算按全部正文合计。
+ * {@code maxInputTokens} 限定输入 Token（默认 12000）；超预算直接失败并提示缩小章节范围或
+ * 提高预算。结构化结果校验输出形状、引用存在性（locator ∈ 对应资料的目录 ref）与授权范围
+ * （证据只能指向本次任务授权的资料修订）；解析失败或版本未知的内容标记待核实。</p>
  */
 @Component
 public class AiSummaryPlugin implements KnowledgeAnalysisPlugin, KnowledgeAnalysisStepExecutor {
@@ -40,6 +41,7 @@ public class AiSummaryPlugin implements KnowledgeAnalysisPlugin, KnowledgeAnalys
     static final double DEFAULT_TEMPERATURE = 0.2;
 
     private static final Set<String> LOCATOR_TYPES = Set.of("SECTION", "PAGE", "CELL", "LINE");
+    private static final Set<String> DIFFERENCE_TYPES = Set.of("VERSION", "ENVIRONMENT", "OTHER");
     private static final int MAX_QUOTE_CHARS = 100_000;
 
     private final ObjectProvider<ModelEndpointProvider> endpointProvider;
@@ -67,7 +69,8 @@ public class AiSummaryPlugin implements KnowledgeAnalysisPlugin, KnowledgeAnalys
 
     @Override
     public String description() {
-        return "AI 摘要与候选知识：生成摘要、分类建议与候选知识，输出带证据位置的结构化结果";
+        return "AI 内容理解：生成摘要、分类建议、候选知识（含适用条件）、版本/环境差异、"
+                + "同条件冲突与证据缺口，输出带证据位置与待核实标记的结构化结果";
     }
 
     @Override
@@ -75,7 +78,7 @@ public class AiSummaryPlugin implements KnowledgeAnalysisPlugin, KnowledgeAnalys
         return List.of(
                 AnalysisContracts.ConfigField.text("prompt", "附加提示词（空=使用内置提示）", false),
                 AnalysisContracts.ConfigField.text("sectionRefs",
-                        "章节引用（目录 ref 逗号分隔；空=全文；超预算时用它缩小范围）", false),
+                        "主资料章节引用（目录 ref 逗号分隔；空=全文；超预算时用它缩小范围）", false),
                 AnalysisContracts.ConfigField.number("maxInputTokens",
                         "输入 Token 预算（默认 " + DEFAULT_MAX_INPUT_TOKENS + "，超预算报错不截断）", false),
                 AnalysisContracts.ConfigField.number("maxTokens", "输出 Token 预算（空=端点默认）", false),
@@ -90,7 +93,9 @@ public class AiSummaryPlugin implements KnowledgeAnalysisPlugin, KnowledgeAnalys
     @Override
     public List<String> producedOutputs() {
         return List.of(AnalysisContracts.OUTPUT_SUMMARY, AnalysisContracts.OUTPUT_CLASSIFICATION,
-                AnalysisContracts.OUTPUT_CANDIDATES, AnalysisContracts.OUTPUT_ANALYSIS);
+                AnalysisContracts.OUTPUT_CANDIDATES, AnalysisContracts.OUTPUT_DIFFERENCES,
+                AnalysisContracts.OUTPUT_CONFLICTS, AnalysisContracts.OUTPUT_EVIDENCE_GAPS,
+                AnalysisContracts.OUTPUT_ANALYSIS);
     }
 
     @Override
@@ -103,9 +108,26 @@ public class AiSummaryPlugin implements KnowledgeAnalysisPlugin, KnowledgeAnalys
                     "contentTypes":{"type":"array","items":{"type":"string"}}}},
                   "candidates":{"type":"array","items":{"type":"object","properties":{
                     "title":{"type":"string"},"conclusion":{"type":"string"},
+                    "applicability":{"type":"array","items":{"type":"object","properties":{
+                      "dimension":{"type":"string"},"operator":{"type":"string"},
+                      "value":{"type":"string"},"startValue":{"type":"string"},
+                      "endValue":{"type":"string"},"unit":{"type":"string"}}}},
+                    "needsVerification":{"type":"boolean"},
                     "evidence":{"type":"array","items":{"type":"object","properties":{
                       "revisionId":{"type":"string"},"locatorType":{"type":"string"},
                       "locator":{"type":"string"},"quote":{"type":"string"}}}}}}},
+                  "differences":{"type":"array","items":{"type":"object","properties":{
+                    "type":{"type":"string"},"description":{"type":"string"},
+                    "needsVerification":{"type":"boolean"},
+                    "evidence":{"type":"array","items":{"type":"object","properties":{
+                      "revisionId":{"type":"string"},"locatorType":{"type":"string"},
+                      "locator":{"type":"string"},"quote":{"type":"string"}}}}}}},
+                  "conflicts":{"type":"array","items":{"type":"object","properties":{
+                    "description":{"type":"string"},"needsVerification":{"type":"boolean"},
+                    "evidence":{"type":"array","items":{"type":"object","properties":{
+                      "revisionId":{"type":"string"},"locatorType":{"type":"string"},
+                      "locator":{"type":"string"},"quote":{"type":"string"}}}}}}},
+                  "evidenceGaps":{"type":"array","items":{"type":"string"}},
                   "pendingReview":{"type":"array","items":{"type":"string"}}
                 }}""";
     }
@@ -120,14 +142,14 @@ public class AiSummaryPlugin implements KnowledgeAnalysisPlugin, KnowledgeAnalys
         }
         Settings settings = settings(input.config());
         ModelEndpointView endpoint = resolveEndpoint(input.modelEndpointId());
-        SelectedText selected = selectText(input);
+        Selection selection = selectMaterials(input, settings);
 
         String system = systemPrompt(input, settings);
-        String user = userPrompt(input, selected, settings);
+        String user = userPrompt(input, selection, settings);
         int estimatedInput = estimateTokens(system) + estimateTokens(user);
         if (estimatedInput > settings.maxInputTokens) {
             throw new IllegalStateException("输入约 " + estimatedInput + " tokens（已选正文 "
-                    + selected.text().length() + " 字符），超过步骤预算 "
+                    + selection.totalChars() + " 字符），超过步骤预算 "
                     + settings.maxInputTokens + " tokens；请用 sectionRefs 缩小章节范围或提高"
                     + " maxInputTokens（正文未截断）");
         }
@@ -136,8 +158,8 @@ public class AiSummaryPlugin implements KnowledgeAnalysisPlugin, KnowledgeAnalys
                 OpenAiCompatToolChat.Message.system(system),
                 OpenAiCompatToolChat.Message.user(user));
         List<OpenAiCompatToolChat.ToolDef> tools = List.of(new OpenAiCompatToolChat.ToolDef(
-                TOOL_NAME, "提交结构化分析结果（summary/classification/candidates/pendingReview）",
-                outputSchema()));
+                TOOL_NAME, "提交结构化分析结果（summary/classification/candidates/differences/"
+                + "conflicts/evidenceGaps/pendingReview）", outputSchema()));
 
         OpenAiCompatToolChat.Options options = new OpenAiCompatToolChat.Options(
                 endpoint.baseUrl(), endpoint.apiKey(), endpoint.model(),
@@ -145,12 +167,15 @@ public class AiSummaryPlugin implements KnowledgeAnalysisPlugin, KnowledgeAnalys
         OpenAiCompatToolChat.Completion completion =
                 OpenAiCompatToolChat.complete(options, messages, tools);
         StructuredResult structured = structured(completion);
-        Map<String, Object> body = validate(structured.body(), input, selected.outlineRefs());
+        Map<String, Object> body = validate(structured.body(), selection);
 
         Map<String, Object> outputs = new LinkedHashMap<>();
         outputs.put(AnalysisContracts.OUTPUT_SUMMARY, body.get("summary"));
         outputs.put(AnalysisContracts.OUTPUT_CLASSIFICATION, body.get("classification"));
         outputs.put(AnalysisContracts.OUTPUT_CANDIDATES, body.get("candidates"));
+        outputs.put(AnalysisContracts.OUTPUT_DIFFERENCES, body.get("differences"));
+        outputs.put(AnalysisContracts.OUTPUT_CONFLICTS, body.get("conflicts"));
+        outputs.put(AnalysisContracts.OUTPUT_EVIDENCE_GAPS, body.get("evidenceGaps"));
         outputs.put(AnalysisContracts.OUTPUT_ANALYSIS, body);
 
         Map<String, Object> params = new LinkedHashMap<>();
@@ -159,9 +184,10 @@ public class AiSummaryPlugin implements KnowledgeAnalysisPlugin, KnowledgeAnalys
         params.put("temperature", settings.temperature);
         params.put("maxInputTokens", settings.maxInputTokens);
         params.put("maxOutputTokens", settings.maxTokens);
-        params.put("sectionRefs", selected.requestedRefs());
+        params.put("sectionRefs", selection.primary().selected().requestedRefs());
         params.put("inputRevisionId", input.revisionId());
-        params.put("inputChars", selected.text().length());
+        params.put("inputRevisionIds", selection.revisionIds());
+        params.put("inputChars", selection.totalChars());
         params.put("estimatedInputTokens", estimatedInput);
         params.put("promptTokens", completion.promptTokens());
         params.put("completionTokens", completion.completionTokens());
@@ -201,24 +227,50 @@ public class AiSummaryPlugin implements KnowledgeAnalysisPlugin, KnowledgeAnalys
 
     // ---------------- 输入选择与预算 ----------------
 
+    /** 逐份资料选取正文：主资料可按 sectionRefs 收窄，其余资料按全文；解析失败记入待核实。 */
+    private Selection selectMaterials(AnalysisStepInput input, Settings settings) {
+        List<SelectedMaterial> materials = new ArrayList<>();
+        List<String> parseFailures = new ArrayList<>();
+        for (AnalysisStepInput.MaterialInput material : input.materials()) {
+            if (material.parseError() != null && !material.parseError().isBlank()) {
+                parseFailures.add("资料修订 " + material.revisionId() + " 解析失败，未能参与分析: "
+                        + material.parseError());
+                materials.add(new SelectedMaterial(material,
+                        new SelectedText("", List.of(), List.of())));
+                continue;
+            }
+            List<String> requested = material.revisionId().equals(input.revisionId())
+                    ? sectionRefs(settings.config) : List.of();
+            materials.add(new SelectedMaterial(material, selectText(material, requested)));
+        }
+        if (materials.isEmpty()) {
+            throw new IllegalStateException("本次任务没有可分析的授权资料");
+        }
+        SelectedMaterial primary = materials.stream()
+                .filter(m -> m.material().revisionId().equals(input.revisionId()))
+                .findFirst().orElse(materials.get(0));
+        if (primary.selected().text().isBlank()) {
+            throw new IllegalStateException("基础解析正文为空，无法执行 AI 分析");
+        }
+        return new Selection(materials, primary, parseFailures);
+    }
+
     /**
-     * 章节选择：{@code sectionRefs} 为空取全文；否则按目录 start/end 精确拼接所选章节
+     * 章节选择：{@code requested} 为空取全文；否则按目录 start/end 精确拼接所选章节
      * （含章节标题行），引用不存在直接失败并给出可用 ref。不做静默截断。
      */
-    private SelectedText selectText(AnalysisStepInput input) {
-        String full = input.text() == null ? "" : input.text();
-        if (full.isBlank()) {
+    private SelectedText selectText(AnalysisStepInput.MaterialInput material, List<String> requested) {
+        String full = material.text();
+        if (full == null || full.isBlank()) {
             throw new IllegalStateException("基础解析正文为空，无法执行 AI 分析");
         }
         Map<String, Map<String, Object>> byRef = new LinkedHashMap<>();
-        for (Map<String, Object> section : input.outline() == null
-                ? List.<Map<String, Object>>of() : input.outline()) {
+        for (Map<String, Object> section : material.outline()) {
             String ref = string(section.get("ref"));
             if (ref != null && !ref.isBlank()) {
                 byRef.put(ref, section);
             }
         }
-        List<String> requested = sectionRefs(input.config());
         List<String> missing = requested.stream().filter(r -> !byRef.containsKey(r)).toList();
         if (!missing.isEmpty()) {
             throw new IllegalStateException("sectionRefs 引用了不存在的章节: "
@@ -274,45 +326,69 @@ public class AiSummaryPlugin implements KnowledgeAnalysisPlugin, KnowledgeAnalys
 
     private String systemPrompt(AnalysisStepInput input, Settings settings) {
         StringBuilder prompt = new StringBuilder();
-        prompt.append("你是知识分析助手。基于给定资料生成结构化分析结果，只输出可核验的事实与结论。\n")
+        prompt.append("你是知识分析助手。基于给定的一份或多份资料生成结构化分析结果，只输出可核验的事实与结论。\n")
                 .append("必须调用工具 ").append(TOOL_NAME).append(" 提交结果，不要输出额外解释。\n")
                 .append("要求：\n")
-                .append("1. summary 为资料摘要。\n")
+                .append("1. summary 为资料摘要；多资料时说明各自主题与关系。\n")
                 .append("2. classification 给出 businessDomains 与 contentTypes 建议（字符串数组）。\n")
-                .append("3. candidates 为候选知识条目，每项含 title、conclusion、evidence（至少一条）。\n")
-                .append("4. 每条 evidence：revisionId 必须等于 ").append(input.revisionId())
-                .append("；locator 必须取自下方目录引用；quote 为正文原文片段，不得改写。\n")
-                .append("5. 无法核实或证据不足的内容放入 pendingReview，不要编造证据。\n");
+                .append("3. candidates 为候选知识条目，每项含 title、conclusion、evidence（至少一条）；"
+                        + "能确定适用条件时给出 applicability（dimension/operator/value/startValue/"
+                        + "endValue/unit，operator 取 EQ/IN/RANGE/ALL/UNKNOWN），不确定置 needsVerification=true。\n")
+                .append("4. differences 汇总版本或环境差异（type 取 VERSION/ENVIRONMENT/OTHER）；"
+                        + "conflicts 汇总同一条件下的冲突（不要与版本/环境差异混淆）。\n")
+                .append("5. evidenceGaps 列出缺证、解析失败或版本未知的点；这些内容同时放入 pendingReview，"
+                        + "不要编造证据。\n")
+                .append("6. 每条 evidence：revisionId 只能取自下方授权的资料修订（")
+                .append(String.join(", ", input.materials().stream()
+                        .map(AnalysisStepInput.MaterialInput::revisionId).toList()))
+                .append("）；revisionId 只填修订 ID 本身（不含角色等说明）；"
+                        + "locator 必须取自该资料列出的目录引用；quote 为正文原文片段，不得改写。\n");
         if (settings.maxTokens != null) {
-            prompt.append("6. 输出 JSON 控制在约 ").append(settings.maxTokens).append(" tokens 以内。\n");
+            prompt.append("7. 输出 JSON 控制在约 ").append(settings.maxTokens).append(" tokens 以内。\n");
         }
         return prompt.toString();
     }
 
-    private String userPrompt(AnalysisStepInput input, SelectedText selected, Settings settings) {
+    private String userPrompt(AnalysisStepInput input, Selection selection, Settings settings) {
         StringBuilder prompt = new StringBuilder();
-        prompt.append("资料修订：").append(input.revisionId()).append('\n')
-                .append("标题：").append(input.title() == null ? "" : input.title()).append('\n')
-                .append("格式：").append(input.format() == null ? "" : input.format()).append('\n');
-        if (input.staticFields() != null && !input.staticFields().isEmpty()) {
-            prompt.append("静态字段：").append(mapper.writeValueAsString(input.staticFields())).append('\n');
-        }
-        prompt.append("目录引用：\n");
-        for (Map<String, Object> section : input.outline() == null
-                ? List.<Map<String, Object>>of() : input.outline()) {
-            String ref = string(section.get("ref"));
-            if (ref == null) {
+        boolean first = true;
+        for (SelectedMaterial selected : selection.materials()) {
+            AnalysisStepInput.MaterialInput material = selected.material();
+            if (!first) {
+                prompt.append('\n');
+            }
+            first = false;
+            prompt.append("资料修订：").append(material.revisionId()).append('\n')
+                    .append("角色：")
+                    .append(material.revisionId().equals(input.revisionId()) ? "主资料" : "协同资料")
+                    .append('\n')
+                    .append("标题：").append(material.title() == null ? "" : material.title()).append('\n')
+                    .append("格式：").append(material.format() == null ? "" : material.format()).append('\n');
+            if (!material.staticFields().isEmpty()) {
+                prompt.append("静态字段：").append(mapper.writeValueAsString(material.staticFields()))
+                        .append('\n');
+            }
+            if (material.parseError() != null && !material.parseError().isBlank()) {
+                prompt.append("解析状态：失败（").append(material.parseError())
+                        .append("）；该资料仅作为待核实对象，不要引用其正文。\n");
                 continue;
             }
-            prompt.append("- ").append(ref).append(' ')
-                    .append(string(section.get("label")) == null ? "" : string(section.get("label")))
-                    .append('\n');
+            prompt.append("目录引用：\n");
+            for (Map<String, Object> section : material.outline()) {
+                String ref = string(section.get("ref"));
+                if (ref == null) {
+                    continue;
+                }
+                prompt.append("- ").append(ref).append(' ')
+                        .append(string(section.get("label")) == null ? "" : string(section.get("label")))
+                        .append('\n');
+            }
+            prompt.append("正文（").append(selected.selected().text().length()).append(" 字符）：\n<<<\n")
+                    .append(selected.selected().text()).append("\n>>>\n");
         }
         if (settings.prompt != null) {
-            prompt.append("附加要求：").append(settings.prompt).append('\n');
+            prompt.append("\n附加要求：").append(settings.prompt).append('\n');
         }
-        prompt.append("资料正文（").append(selected.text().length()).append(" 字符）：\n<<<\n")
-                .append(selected.text()).append("\n>>>\n");
         return prompt.toString();
     }
 
@@ -353,8 +429,7 @@ public class AiSummaryPlugin implements KnowledgeAnalysisPlugin, KnowledgeAnalys
     }
 
     /** 校验并规范化结构化结果：形状、证据归属（授权范围）与目录引用存在性。 */
-    private Map<String, Object> validate(Map<String, Object> raw, AnalysisStepInput input,
-                                         List<String> knownRefs) {
+    private Map<String, Object> validate(Map<String, Object> raw, Selection selection) {
         Map<String, Object> out = new LinkedHashMap<>();
 
         String summary = text(raw.get("summary"));
@@ -389,30 +464,28 @@ public class AiSummaryPlugin implements KnowledgeAnalysisPlugin, KnowledgeAnalys
                 if (!(value instanceof Map<?, ?> candidate)) {
                     throw new IllegalStateException("candidates[" + index + "] 必须是对象");
                 }
-                candidates.add(candidate(index, candidate, input, knownRefs));
+                candidates.add(candidate(index, candidate, selection));
             }
         }
         out.put("candidates", candidates);
 
-        List<String> pendingReview = new ArrayList<>();
-        Object rawPending = raw.get("pendingReview");
-        if (rawPending != null) {
-            if (!(rawPending instanceof List<?> list)) {
-                throw new IllegalStateException("结构化结果 pendingReview 必须是数组");
-            }
-            for (Object value : list) {
-                String item = text(value);
-                if (item != null) {
-                    pendingReview.add(item);
-                }
-            }
+        out.put("differences", findings(raw.get("differences"), "differences", selection, true));
+        out.put("conflicts", findings(raw.get("conflicts"), "conflicts", selection, false));
+
+        List<String> evidenceGaps = stringList(raw.get("evidenceGaps"), "evidenceGaps");
+        out.put("evidenceGaps", evidenceGaps);
+
+        List<String> pendingReview = new ArrayList<>(stringList(raw.get("pendingReview"), "pendingReview"));
+        for (String failure : selection.parseFailures()) {
+            evidenceGaps.add(failure);
+            pendingReview.add(failure);
         }
-        out.put("pendingReview", pendingReview);
+        out.put("evidenceGaps", List.copyOf(new LinkedHashSet<>(evidenceGaps)));
+        out.put("pendingReview", List.copyOf(new LinkedHashSet<>(pendingReview)));
         return out;
     }
 
-    private Map<String, Object> candidate(int index, Map<?, ?> raw, AnalysisStepInput input,
-                                          List<String> knownRefs) {
+    private Map<String, Object> candidate(int index, Map<?, ?> raw, Selection selection) {
         String where = "candidates[" + index + "]";
         String title = text(raw.get("title"));
         if (title == null) {
@@ -426,31 +499,126 @@ public class AiSummaryPlugin implements KnowledgeAnalysisPlugin, KnowledgeAnalys
         if (!(rawEvidence instanceof List<?> evidenceList) || evidenceList.isEmpty()) {
             throw new IllegalStateException(where + ".evidence 至少需要一条（资料修订 + 原文位置）");
         }
-        List<Map<String, Object>> evidence = new ArrayList<>();
-        int evidenceIndex = 0;
-        for (Object value : evidenceList) {
-            evidenceIndex++;
-            if (!(value instanceof Map<?, ?> item)) {
-                throw new IllegalStateException(where + ".evidence[" + evidenceIndex + "] 必须是对象");
-            }
-            evidence.add(evidence(where + ".evidence[" + evidenceIndex + "]", item, input, knownRefs));
-        }
+        List<Map<String, Object>> evidence = evidenceList(where + ".evidence", evidenceList, selection);
+        List<Map<String, Object>> applicability = applicability(where + ".applicability",
+                raw.get("applicability"));
+        boolean needsVerification = Boolean.TRUE.equals(raw.get("needsVerification"))
+                || !selection.parseFailures().isEmpty()
+                || applicability.stream().anyMatch(row ->
+                        "VERSION".equals(row.get("dimension")) && "UNKNOWN".equals(row.get("operator")));
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("title", title);
         out.put("conclusion", conclusion);
+        out.put("applicability", applicability);
+        out.put("needsVerification", needsVerification);
         out.put("evidence", evidence);
         return out;
     }
 
-    private Map<String, Object> evidence(String where, Map<?, ?> raw, AnalysisStepInput input,
-                                         List<String> knownRefs) {
+    /** 差异/冲突：描述必填，证据可选但给出时必须通过授权与引用校验。 */
+    private List<Map<String, Object>> findings(Object rawValue, String where, Selection selection,
+                                               boolean typed) {
+        List<Map<String, Object>> out = new ArrayList<>();
+        if (rawValue == null) {
+            return out;
+        }
+        if (!(rawValue instanceof List<?> list)) {
+            throw new IllegalStateException("结构化结果 " + where + " 必须是数组");
+        }
+        int index = 0;
+        for (Object value : list) {
+            index++;
+            if (!(value instanceof Map<?, ?> entry)) {
+                throw new IllegalStateException(where + "[" + index + "] 必须是对象");
+            }
+            String description = text(entry.get("description"));
+            if (description == null) {
+                throw new IllegalStateException(where + "[" + index + "].description 不能为空");
+            }
+            Map<String, Object> row = new LinkedHashMap<>();
+            if (typed) {
+                String type = text(entry.get("type"));
+                type = type == null ? "OTHER" : type.toUpperCase(Locale.ROOT);
+                if (!DIFFERENCE_TYPES.contains(type)) {
+                    throw new IllegalStateException(where + "[" + index + "].type 仅支持 "
+                            + "VERSION/ENVIRONMENT/OTHER: " + type);
+                }
+                row.put("type", type);
+            }
+            row.put("description", description);
+            row.put("needsVerification", Boolean.TRUE.equals(entry.get("needsVerification"))
+                    || !selection.parseFailures().isEmpty());
+            row.put("evidence", evidenceOptional(where + "[" + index + "].evidence",
+                    entry.get("evidence"), selection));
+            out.add(row);
+        }
+        return out;
+    }
+
+    private List<Map<String, Object>> applicability(String where, Object rawValue) {
+        List<Map<String, Object>> out = new ArrayList<>();
+        if (rawValue == null) {
+            return out;
+        }
+        if (!(rawValue instanceof List<?> list)) {
+            throw new IllegalStateException("结构化结果 " + where + " 必须是数组");
+        }
+        int index = 0;
+        for (Object value : list) {
+            index++;
+            if (!(value instanceof Map<?, ?> entry)) {
+                throw new IllegalStateException(where + "[" + index + "] 必须是对象");
+            }
+            String dimension = text(entry.get("dimension"));
+            if (dimension == null) {
+                throw new IllegalStateException(where + "[" + index + "].dimension 不能为空");
+            }
+            String operator = text(entry.get("operator"));
+            operator = operator == null ? "EQ" : operator.toUpperCase(Locale.ROOT);
+            Map<String, Object> row = new LinkedHashMap<>();
+            row.put("dimension", dimension.toUpperCase(Locale.ROOT));
+            row.put("operator", operator);
+            row.put("value", text(entry.get("value")));
+            row.put("startValue", text(entry.get("startValue")));
+            row.put("endValue", text(entry.get("endValue")));
+            row.put("unit", text(entry.get("unit")));
+            out.add(row);
+        }
+        return out;
+    }
+
+    private List<Map<String, Object>> evidenceList(String where, List<?> values, Selection selection) {
+        List<Map<String, Object>> evidence = new ArrayList<>();
+        int index = 0;
+        for (Object value : values) {
+            index++;
+            if (!(value instanceof Map<?, ?> item)) {
+                throw new IllegalStateException(where + "[" + index + "] 必须是对象");
+            }
+            evidence.add(evidence(where + "[" + index + "]", item, selection));
+        }
+        return evidence;
+    }
+
+    private List<Map<String, Object>> evidenceOptional(String where, Object rawValue, Selection selection) {
+        if (rawValue == null) {
+            return List.of();
+        }
+        if (!(rawValue instanceof List<?> list)) {
+            throw new IllegalStateException("结构化结果 " + where + " 必须是数组");
+        }
+        return evidenceList(where, list, selection);
+    }
+
+    private Map<String, Object> evidence(String where, Map<?, ?> raw, Selection selection) {
         String revisionId = text(raw.get("revisionId"));
         if (revisionId == null) {
             throw new IllegalStateException(where + ".revisionId 不能为空");
         }
-        if (!revisionId.equals(input.revisionId())) {
+        List<String> knownRefs = selection.refsByRevision().get(revisionId);
+        if (knownRefs == null) {
             throw new IllegalStateException(where + ".revisionId 超出本次任务授权范围: " + revisionId
-                    + "（本次只授权修订 " + input.revisionId() + "）");
+                    + "（本次授权修订 " + String.join(", ", selection.revisionIds()) + "）");
         }
         String locator = text(raw.get("locator"));
         if (locator == null) {
@@ -505,7 +673,7 @@ public class AiSummaryPlugin implements KnowledgeAnalysisPlugin, KnowledgeAnalys
         }
         String prompt = values.get("prompt") == null || values.get("prompt").isBlank()
                 ? null : values.get("prompt").trim();
-        return new Settings(maxInput, maxOutput, temperature, prompt);
+        return new Settings(maxInput, maxOutput, temperature, prompt, values);
     }
 
     private static int positiveInt(String raw, String key, int defaultValue) {
@@ -556,7 +724,7 @@ public class AiSummaryPlugin implements KnowledgeAnalysisPlugin, KnowledgeAnalys
 
     private static List<String> stringList(Object value, String where) {
         if (value == null) {
-            return List.of();
+            return new ArrayList<>();
         }
         if (!(value instanceof List<?> list)) {
             throw new IllegalStateException("结构化结果 " + where + " 必须是字符串数组");
@@ -592,10 +760,35 @@ public class AiSummaryPlugin implements KnowledgeAnalysisPlugin, KnowledgeAnalys
         return collapsed.length() <= 200 ? collapsed : collapsed.substring(0, 200) + "…";
     }
 
-    private record Settings(int maxInputTokens, Integer maxTokens, double temperature, String prompt) {
+    private record Settings(int maxInputTokens, Integer maxTokens, double temperature, String prompt,
+                            Map<String, String> config) {
     }
 
     private record SelectedText(String text, List<String> requestedRefs, List<String> outlineRefs) {
+    }
+
+    private record SelectedMaterial(AnalysisStepInput.MaterialInput material, SelectedText selected) {
+    }
+
+    private record Selection(List<SelectedMaterial> materials, SelectedMaterial primary,
+                             List<String> parseFailures) {
+
+        List<String> revisionIds() {
+            return materials.stream().map(m -> m.material().revisionId()).toList();
+        }
+
+        int totalChars() {
+            return materials.stream().mapToInt(m -> m.selected().text().length()).sum();
+        }
+
+        /** 每份资料的证据引用白名单；解析失败或没有目录的资料不限制 locator（为空）。 */
+        Map<String, List<String>> refsByRevision() {
+            Map<String, List<String>> refs = new LinkedHashMap<>();
+            for (SelectedMaterial selected : materials) {
+                refs.put(selected.material().revisionId(), selected.selected().outlineRefs());
+            }
+            return refs;
+        }
     }
 
     private record StructuredResult(Map<String, Object> body, String via) {

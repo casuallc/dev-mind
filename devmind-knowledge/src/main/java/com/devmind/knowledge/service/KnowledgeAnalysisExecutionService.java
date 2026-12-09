@@ -30,6 +30,7 @@ import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -60,6 +61,8 @@ public class KnowledgeAnalysisExecutionService {
     private final KnowledgeArtifactService artifactService;
     private final KnowledgeAnalysisPluginRegistry registry;
     private final ObjectProvider<TaskSubmitter> taskSubmitter;
+    private final KnowledgeAuthorizationService authorization;
+    private final KnowledgeClassificationSuggestionService classificationSuggestions;
     private final ObjectMapper mapper;
 
     public KnowledgeAnalysisExecutionService(KnowledgeAnalysisRunRepository runs,
@@ -68,6 +71,8 @@ public class KnowledgeAnalysisExecutionService {
                                              KnowledgeArtifactService artifactService,
                                              KnowledgeAnalysisPluginRegistry registry,
                                              ObjectProvider<TaskSubmitter> taskSubmitter,
+                                             KnowledgeAuthorizationService authorization,
+                                             KnowledgeClassificationSuggestionService classificationSuggestions,
                                              ObjectMapper mapper) {
         this.runs = runs;
         this.stepRuns = stepRuns;
@@ -75,6 +80,8 @@ public class KnowledgeAnalysisExecutionService {
         this.artifactService = artifactService;
         this.registry = registry;
         this.taskSubmitter = taskSubmitter;
+        this.authorization = authorization;
+        this.classificationSuggestions = classificationSuggestions;
         this.mapper = mapper;
     }
 
@@ -153,11 +160,14 @@ public class KnowledgeAnalysisExecutionService {
         run.setFinishedAt(null);
         runs.save(run);
 
-        KnowledgeMaterialRevisionEntity revision = revisions.findById(run.getRevisionId()).orElse(null);
-        if (revision == null) {
-            failRun(run, "资料修订不存在: " + run.getRevisionId());
-            throw new NonRetryableTaskException("资料修订不存在: " + run.getRevisionId());
+        RunInputs inputs;
+        try {
+            inputs = loadInputs(run);
+        } catch (NonRetryableTaskException e) {
+            failRun(run, e.getMessage());
+            throw e;
         }
+        KnowledgeMaterialRevisionEntity revision = inputs.primary();
         KnowledgeArtifactEntity base = artifactService.latestReadable(revision.getId()).orElse(null);
 
         List<KnowledgeAnalysisStepRunEntity> steps = stepRuns.findByRunIdOrderByStepOrderAsc(runId);
@@ -188,7 +198,7 @@ public class KnowledgeAnalysisExecutionService {
                 continue;
             }
 
-            StepOutcome outcome = executeStep(step, revision, base, outputs, ctx);
+            StepOutcome outcome = executeStep(step, run, inputs, base, outputs, ctx);
             if (outcome.ok()) {
                 outputs.putAll(outcome.outputs());
                 continue;
@@ -222,7 +232,8 @@ public class KnowledgeAnalysisExecutionService {
 
     /** 步骤执行（含同任务重试）；返回失败原因，成功步骤落产物与状态。 */
     private StepOutcome executeStep(KnowledgeAnalysisStepRunEntity step,
-                                    KnowledgeMaterialRevisionEntity revision,
+                                    KnowledgeAnalysisRunEntity run,
+                                    RunInputs inputs,
                                     KnowledgeArtifactEntity base,
                                     Map<String, Object> outputs,
                                     TaskContext ctx) {
@@ -236,6 +247,7 @@ public class KnowledgeAnalysisExecutionService {
             return markFailed(step, "插件未提供执行器: " + step.getPluginId() + "@"
                     + step.getPluginVersion());
         }
+        KnowledgeMaterialRevisionEntity revision = inputs.primary();
         if (base == null) {
             return markFailed(step, "缺少基础解析产物（正文/目录），请先重试解析再重跑分析");
         }
@@ -249,8 +261,8 @@ public class KnowledgeAnalysisExecutionService {
         AnalysisStepInput input = new AnalysisStepInput(revision.getId(), revision.getMaterialId(),
                 revision.getTitle(), revision.getFormat(), base.getBody(), outline,
                 staticFields(revision), step.getAiRoute(), step.getModelEndpointId(),
-                readMap(step.getConfigJson()), new LinkedHashMap<>(outputs));
-        String fingerprint = fingerprint(revision, step);
+                readMap(step.getConfigJson()), inputs.materials(), new LinkedHashMap<>(outputs));
+        String fingerprint = fingerprint(inputs, step);
 
         step.setStatus(KnowledgeAnalysisStepRunEntity.STATUS_RUNNING);
         step.setInputFingerprint(fingerprint);
@@ -274,6 +286,8 @@ public class KnowledgeAnalysisExecutionService {
             try {
                 AnalysisStepResult result = executor.execute(input);
                 Map<String, Object> parsed = parseObject(result.body());
+                // FR-14：产物落库前重新校验授权，权限收回后不得落盘
+                verifyReadable(run, inputs);
                 KnowledgeArtifactEntity artifact = artifactService.recordStepOutput(
                         revision, step.getId(), attempts, result.body(), fingerprint);
                 step.setArtifactId(artifact.getId());
@@ -295,6 +309,7 @@ public class KnowledgeAnalysisExecutionService {
                         out.putIfAbsent(type, parsed);
                     }
                 }
+                recordSuggestions(revision, result.outputs());
                 return StepOutcome.ok(out);
             } catch (RuntimeException e) {
                 lastError = e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage();
@@ -396,14 +411,120 @@ public class KnowledgeAnalysisExecutionService {
         }
     }
 
-    /** 输入指纹：资料内容摘要 + 插件版本 + 规范化配置；同任务重试据此复用成功步骤。 */
-    private String fingerprint(KnowledgeMaterialRevisionEntity revision,
-                               KnowledgeAnalysisStepRunEntity step) {
+    /** 输入指纹：全部授权资料内容摘要（按授权顺序）+ 插件版本 + 规范化配置；重试据此复用成功步骤。 */
+    private String fingerprint(RunInputs inputs, KnowledgeAnalysisStepRunEntity step) {
         Map<String, String> config = new TreeMap<>(readMap(step.getConfigJson()));
-        String canonical = (revision.getContentDigest() == null ? revision.getId()
-                : revision.getContentDigest()) + "|" + step.getPluginId() + "@" + step.getPluginVersion()
-                + "|" + mapper.writeValueAsString(config);
-        return sha256(canonical);
+        StringBuilder canonical = new StringBuilder();
+        for (String id : inputs.revisionIds()) {
+            if (canonical.length() > 0) {
+                canonical.append('\n');
+            }
+            KnowledgeMaterialRevisionEntity revision = inputs.revisions().stream()
+                    .filter(r -> r.getId().equals(id)).findFirst().orElse(null);
+            canonical.append(id).append(':').append(revision == null ? "missing"
+                    : revision.getContentDigest() == null ? revision.getId()
+                    : revision.getContentDigest());
+        }
+        canonical.append('|').append(step.getPluginId()).append('@').append(step.getPluginVersion())
+                .append('|').append(mapper.writeValueAsString(config));
+        return sha256(canonical.toString());
+    }
+
+    // ---------------- FR-14 多资料与授权 ----------------
+
+    /**
+     * 装载本次任务授权的全部资料：读取前按任务发起人重新校验权限（异步线程无请求上下文），
+     * 解析失败/缺失的资料以 {@code parseError} 参与分析（只作待核实对象，不伪造正文）。
+     */
+    private RunInputs loadInputs(KnowledgeAnalysisRunEntity run) {
+        String actor = run.getCreatedBy();
+        List<String> ids = inputRevisionIds(run);
+        List<KnowledgeMaterialRevisionEntity> loaded = new ArrayList<>();
+        List<AnalysisStepInput.MaterialInput> materials = new ArrayList<>();
+        for (String id : ids) {
+            KnowledgeMaterialRevisionEntity revision = revisions.findById(id).orElse(null);
+            if (revision == null) {
+                materials.add(new AnalysisStepInput.MaterialInput(id, null, null, null,
+                        "", List.of(), Map.of(), "资料修订不存在"));
+                continue;
+            }
+            if (!authorization.canReadRevisionAs(id, actor)) {
+                throw new NonRetryableTaskException("资料权限校验失败：任务发起人 " + actor
+                        + " 无权读取修订 " + id + "，分析任务终止");
+            }
+            loaded.add(revision);
+            materials.add(material(revision));
+        }
+        KnowledgeMaterialRevisionEntity primary = loaded.stream()
+                .filter(r -> r.getId().equals(run.getRevisionId())).findFirst()
+                .orElseThrow(() -> new NonRetryableTaskException(
+                        "资料修订不存在: " + run.getRevisionId()));
+        return new RunInputs(primary, loaded, ids, materials);
+    }
+
+    private AnalysisStepInput.MaterialInput material(KnowledgeMaterialRevisionEntity revision) {
+        KnowledgeArtifactEntity artifact = artifactService.latestReadable(revision.getId()).orElse(null);
+        if (artifact == null) {
+            return new AnalysisStepInput.MaterialInput(revision.getId(), revision.getMaterialId(),
+                    revision.getTitle(), revision.getFormat(), "", List.of(), staticFields(revision),
+                    "缺少基础解析产物（正文/目录）");
+        }
+        List<Map<String, Object>> outline;
+        try {
+            outline = parseOutline(artifact.getOutlineJson());
+        } catch (RuntimeException e) {
+            return new AnalysisStepInput.MaterialInput(revision.getId(), revision.getMaterialId(),
+                    revision.getTitle(), revision.getFormat(), artifact.getBody(), List.of(),
+                    staticFields(revision), "基础解析目录损坏: " + e.getMessage());
+        }
+        return new AnalysisStepInput.MaterialInput(revision.getId(), revision.getMaterialId(),
+                revision.getTitle(), revision.getFormat(), artifact.getBody(), outline,
+                staticFields(revision), null);
+    }
+
+    /** 落库前再次校验授权：读取与落库之间权限可能被收回。 */
+    private void verifyReadable(KnowledgeAnalysisRunEntity run, RunInputs inputs) {
+        for (String id : inputs.revisionIds()) {
+            if (!authorization.canReadRevisionAs(id, run.getCreatedBy())) {
+                throw new IllegalStateException("资料权限已收回，分析产物不落库: " + id);
+            }
+        }
+    }
+
+    private void recordSuggestions(KnowledgeMaterialRevisionEntity revision, Map<String, Object> outputs) {
+        Object classification = outputs == null ? null
+                : outputs.get(AnalysisContracts.OUTPUT_CLASSIFICATION);
+        if (classification == null) {
+            return;
+        }
+        try {
+            int written = classificationSuggestions.suggest(revision.getId(), classification);
+            if (written > 0) {
+                log.info("知识分析分类建议已落库: revisionId={} rows={}", revision.getId(), written);
+            }
+        } catch (RuntimeException e) {
+            // 建议落库失败不影响已成功的分析产物（建议/静态值/确认值分列，可重跑补齐）
+            log.warn("知识分析分类建议落库失败: revisionId={} err={}", revision.getId(), e.getMessage());
+        }
+    }
+
+    private List<String> inputRevisionIds(KnowledgeAnalysisRunEntity run) {
+        String json = run.getInputRevisionIdsJson();
+        if (json != null && !json.isBlank()) {
+            try {
+                List<String> ids = mapper.readValue(json, new TypeReference<>() {
+                });
+                List<String> normalized = ids == null ? List.of() : ids.stream()
+                        .filter(id -> id != null && !id.isBlank())
+                        .map(String::trim).distinct().toList();
+                if (!normalized.isEmpty()) {
+                    return normalized;
+                }
+            } catch (RuntimeException e) {
+                log.warn("分析任务授权的资料修订清单损坏，按单一主资料处理: runId={}", run.getId());
+            }
+        }
+        return List.of(run.getRevisionId());
     }
 
     private Map<String, Object> parseObject(String json) {
@@ -455,6 +576,13 @@ public class KnowledgeAnalysisExecutionService {
             return null;
         }
         return message.length() <= ERROR_CLIP ? message : message.substring(0, ERROR_CLIP);
+    }
+
+    /** 本次任务授权的资料上下文：主资料 + 全部已加载修订 + 插件可见的资料输入。 */
+    private record RunInputs(KnowledgeMaterialRevisionEntity primary,
+                             List<KnowledgeMaterialRevisionEntity> revisions,
+                             List<String> revisionIds,
+                             List<AnalysisStepInput.MaterialInput> materials) {
     }
 
     private record StepOutcome(boolean ok, String error, Map<String, Object> outputs) {

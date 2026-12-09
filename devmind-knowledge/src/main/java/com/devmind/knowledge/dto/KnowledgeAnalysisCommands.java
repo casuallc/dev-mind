@@ -38,4 +38,15 @@ public final class KnowledgeAnalysisCommands {
     /** 重新选链：基于既有资料修订发起新的分析任务，templateVersionId 必须为已发布版本。 */
     public record AnalysisRunRequest(String templateVersionId) {
     }
+
+    /**
+     * FR-14 多资料分析：revisionIds 按顺序给出，第一项为主资料（分类兼容性按其判定）；
+     * 全部修订须对当前用户可读，2~10 份。
+     */
+    public record MultiMaterialRunRequest(String templateVersionId, List<String> revisionIds) {
+    }
+
+    /** FR-15 分析成果回流：按候选下标选择要转成草稿的条目；空=全部候选。 */
+    public record FlowBackRequest(List<Integer> candidateIndexes) {
+    }
 }

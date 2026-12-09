@@ -41,6 +41,8 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /**
@@ -56,6 +58,8 @@ class KnowledgeAnalysisExecutionServiceTest {
     @Mock KnowledgeArtifactService artifactService;
     @Mock KnowledgeAnalysisPluginRegistry registry;
     @Mock ObjectProvider<TaskSubmitter> taskSubmitter;
+    @Mock KnowledgeAuthorizationService authorization;
+    @Mock KnowledgeClassificationSuggestionService classificationSuggestions;
 
     private final ObjectMapper mapper = JsonMapper.builder().build();
     private final Map<String, KnowledgeAnalysisRunEntity> runMap = new LinkedHashMap<>();
@@ -107,9 +111,10 @@ class KnowledgeAnalysisExecutionServiceTest {
         when(artifactService.stepArtifact(anyString()))
                 .thenAnswer(inv -> Optional.ofNullable(artifactRows.get(inv.getArgument(0))));
         when(taskSubmitter.getIfAvailable()).thenReturn(null);
+        when(authorization.canReadRevisionAs(anyString(), any())).thenReturn(true);
 
         service = new KnowledgeAnalysisExecutionService(runs, stepRuns, revisions, artifactService,
-                registry, taskSubmitter, mapper);
+                registry, taskSubmitter, authorization, classificationSuggestions, mapper);
     }
 
     private final Map<String, KnowledgeMaterialRevisionEntity> revisionMap = new LinkedHashMap<>();
@@ -258,6 +263,103 @@ class KnowledgeAnalysisExecutionServiceTest {
         assertThat(stepBy("s1").getStatus()).isEqualTo(KnowledgeAnalysisStepRunEntity.STATUS_PENDING);
     }
 
+    // ---------------- FR-14 多资料 / 授权 ----------------
+
+    @Test
+    void multiMaterialRunFeedsAllAuthorizedRevisionsAndPersistsSuggestions() {
+        run("run_1", "rev_1", KnowledgeAnalysisRunEntity.STATUS_QUEUED);
+        revision("rev_1");
+        revision("rev_2");
+        baseArtifact("rev_1", "主资料正文");
+        baseArtifact("rev_2", "参考资正文");
+        runMap.get("run_1").setInputRevisionIdsJson("[\"rev_1\",\"rev_2\"]");
+        List<AnalysisStepInput> seen = new ArrayList<>();
+        new FakePlugin("p1", "1",
+                List.of(AnalysisContracts.OUTPUT_SUMMARY, AnalysisContracts.OUTPUT_CLASSIFICATION),
+                input -> {
+                    seen.add(input);
+                    return new AnalysisStepResult("{\"summary\":\"s\"}",
+                            Map.of(AnalysisContracts.OUTPUT_CLASSIFICATION,
+                                    Map.of("businessDomains", List.of("OPS"),
+                                            "contentTypes", List.of())),
+                            null, null, "{}");
+                });
+        step("s1", 1, "p1", "1", true, 1);
+
+        service.executeRun("run_1", CTX);
+
+        assertThat(seen).hasSize(1);
+        assertThat(seen.get(0).materials())
+                .extracting(AnalysisStepInput.MaterialInput::revisionId)
+                .containsExactly("rev_1", "rev_2");
+        assertThat(seen.get(0).materials().get(1).text()).isEqualTo("参考资正文");
+        assertThat(seen.get(0).materials().get(0).parseError()).isNull();
+        verify(classificationSuggestions).suggest(eq("rev_1"), any());
+        assertThat(runMap.get("run_1").getStatus())
+                .isEqualTo(KnowledgeAnalysisRunEntity.STATUS_SUCCEEDED);
+    }
+
+    @Test
+    void unparsedSecondaryMaterialIsMarkedAsParseErrorNotFatal() {
+        run("run_1", "rev_1", KnowledgeAnalysisRunEntity.STATUS_QUEUED);
+        revision("rev_1");
+        revision("rev_2");
+        baseArtifact("rev_1", "主资料正文");
+        // rev_2 没有基础解析产物
+        runMap.get("run_1").setInputRevisionIdsJson("[\"rev_1\",\"rev_2\"]");
+        List<AnalysisStepInput> seen = new ArrayList<>();
+        new FakePlugin("p1", "1", List.of(AnalysisContracts.OUTPUT_SUMMARY), input -> {
+            seen.add(input);
+            return AnalysisStepResult.of("{\"summary\":\"s\"}");
+        });
+        step("s1", 1, "p1", "1", true, 1);
+
+        service.executeRun("run_1", CTX);
+
+        assertThat(seen.get(0).materials().get(1).parseError()).contains("缺少基础解析产物");
+        assertThat(runMap.get("run_1").getStatus())
+                .isEqualTo(KnowledgeAnalysisRunEntity.STATUS_SUCCEEDED);
+    }
+
+    @Test
+    void deniedReadFailsRunBeforeAnyPluginExecution() {
+        run("run_1", "rev_1", KnowledgeAnalysisRunEntity.STATUS_QUEUED);
+        revision("rev_1");
+        baseArtifact("rev_1", "hello");
+        when(authorization.canReadRevisionAs("rev_1", "alice")).thenReturn(false);
+        FakePlugin plugin = new FakePlugin("p1", "1", List.of(AnalysisContracts.OUTPUT_SUMMARY),
+                input -> AnalysisStepResult.of("{}"));
+        step("s1", 1, "p1", "1", true, 1);
+
+        assertThatThrownBy(() -> service.executeRun("run_1", CTX))
+                .isInstanceOf(NonRetryableTaskException.class)
+                .hasMessageContaining("资料权限校验失败");
+
+        assertThat(plugin.calls()).isZero();
+        assertThat(runMap.get("run_1").getStatus())
+                .isEqualTo(KnowledgeAnalysisRunEntity.STATUS_FAILED);
+    }
+
+    @Test
+    void permissionRevokedBeforePersistDiscardsStepOutput() {
+        run("run_1", "rev_1", KnowledgeAnalysisRunEntity.STATUS_QUEUED);
+        revision("rev_1");
+        baseArtifact("rev_1", "hello");
+        // 读取前通过，落库前被收回
+        when(authorization.canReadRevisionAs("rev_1", "alice")).thenReturn(true, false);
+        new FakePlugin("p1", "1", List.of(AnalysisContracts.OUTPUT_SUMMARY),
+                input -> AnalysisStepResult.of("{\"summary\":\"s\"}"));
+        step("s1", 1, "p1", "1", true, 1);
+
+        assertThatThrownBy(() -> service.executeRun("run_1", CTX))
+                .isInstanceOf(NonRetryableTaskException.class);
+
+        assertThat(stepBy("s1").getError()).contains("资料权限已收回");
+        assertThat(stepBy("s1").getStatus())
+                .isEqualTo(KnowledgeAnalysisStepRunEntity.STATUS_FAILED);
+        assertThat(artifactRows).isEmpty();
+    }
+
     // ---------------- 工具 ----------------
 
     private void run(String id, String revisionId, String status) {
@@ -268,6 +370,7 @@ class KnowledgeAnalysisExecutionServiceTest {
         run.setMode(KnowledgeAnalysisRunEntity.MODE_TEMPLATE);
         run.setSelectionSource(KnowledgeAnalysisRunEntity.SOURCE_MANUAL);
         run.setStatus(status);
+        run.setCreatedBy("alice");
         runMap.put(id, run);
     }
 

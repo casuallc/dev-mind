@@ -227,6 +227,74 @@ class AiSummaryPluginTest {
     }
 
     @Test
+    void multiMaterialPromptIncludesAllAuthorizedRevisions() {
+        ArgumentCaptor<List<OpenAiCompatToolChat.Message>> messages = messagesCaptor();
+        try (MockedStatic<OpenAiCompatToolChat> mocked = mockStatic(OpenAiCompatToolChat.class)) {
+            mocked.when(() -> OpenAiCompatToolChat.complete(any(), anyList(), anyList()))
+                    .thenReturn(completionWith(reply("L1")));
+            AnalysisStepResult result = plugin(providerWith(chatEndpoint(1L)))
+                    .execute(multiInput(Map.of()));
+
+            Map<String, Object> params = mapper.readValue(result.aiParams(), new TypeReference<>() {
+            });
+            assertEquals(List.of("rev-1", "rev-2"), params.get("inputRevisionIds"));
+            mocked.verify(() -> OpenAiCompatToolChat.complete(any(), messages.capture(), anyList()));
+        }
+        String user = messages.getValue().get(1).content();
+        assertTrue(user.contains("资料修订：rev-1\n角色：主资料"));
+        assertTrue(user.contains("资料修订：rev-2\n角色：协同资料"));
+        assertTrue(user.contains("SECOND 正文。"));
+    }
+
+    @Test
+    void secondaryParseFailureBecomesEvidenceGapAndMarksCandidatesForReview() {
+        AnalysisStepResult result = executeWithCompletion(parseFailureInput(Map.of()),
+                completionWith(reply("L1")));
+
+        Map<String, Object> analysis = map(result.outputs().get(AnalysisContracts.OUTPUT_ANALYSIS));
+        List<?> gaps = (List<?>) analysis.get("evidenceGaps");
+        assertTrue(gaps.stream().anyMatch(g -> String.valueOf(g).contains("解析失败")));
+        List<?> pending = (List<?>) analysis.get("pendingReview");
+        assertTrue(pending.stream().anyMatch(g -> String.valueOf(g).contains("rev-2")));
+        Map<String, Object> candidate = map(((List<?>) analysis.get("candidates")).get(0));
+        assertEquals(true, candidate.get("needsVerification"));
+    }
+
+    @Test
+    void evidenceMayPointAtSecondaryAuthorizedRevision() {
+        Map<String, Object> reply = reply("L1");
+        evidence(reply).put("revisionId", "rev-2");
+        evidence(reply).put("locator", "S1");
+        evidence(reply).put("quote", "SECOND 正文。");
+
+        AnalysisStepResult result = executeWithCompletion(multiInput(Map.of()),
+                completionWith(reply));
+
+        Map<String, Object> analysis = map(result.outputs().get(AnalysisContracts.OUTPUT_ANALYSIS));
+        List<?> candidates = (List<?>) analysis.get("candidates");
+        assertEquals(1, candidates.size());
+    }
+
+    @Test
+    void differencesAndConflictsAreSeparatedAndTyped() {
+        Map<String, Object> reply = reply("L1");
+        reply.put("differences", List.of(new LinkedHashMap<>(Map.of(
+                "type", "version", "description", "v1 与 v2 参数不同"))));
+        reply.put("conflicts", List.of(new LinkedHashMap<>(Map.of(
+                "description", "同条件下参数冲突"))));
+
+        AnalysisStepResult result = executeWithCompletion(input(1L, Map.of()),
+                completionWith(reply));
+
+        List<?> differences = (List<?>) result.outputs().get(AnalysisContracts.OUTPUT_DIFFERENCES);
+        assertEquals(1, differences.size());
+        assertEquals("VERSION", map(differences.get(0)).get("type"));
+        List<?> conflicts = (List<?>) result.outputs().get(AnalysisContracts.OUTPUT_CONFLICTS);
+        assertEquals(1, conflicts.size());
+        assertEquals("同条件下参数冲突", map(conflicts.get(0)).get("description"));
+    }
+
+    @Test
     void blankResultFailsWithActionableMessage() {
         OpenAiCompatToolChat.Completion completion = new OpenAiCompatToolChat.Completion(
                 "  ", List.of(), "stop", 0, 0, 0);
@@ -280,6 +348,40 @@ class AiSummaryPluginTest {
         return new AnalysisStepInput("rev-1", "mat-1", "标题", "MD", TEXT, outline(),
                 Map.of("source", "manual"), AnalysisContracts.AI_ROUTE_MODEL, endpointId, config,
                 Map.of());
+    }
+
+    private static final String SECOND_TEXT = "# 第二份\n\nSECOND 正文。\n";
+
+    /** FR-14 多资料输入：rev-1 为主资料，rev-2 为授权协同一份（全文参与）。 */
+    private static AnalysisStepInput multiInput(Map<String, String> config) {
+        return new AnalysisStepInput("rev-1", "mat-1", "标题", "MD", TEXT, outline(),
+                Map.of("source", "manual"), AnalysisContracts.AI_ROUTE_MODEL, 1L, config,
+                List.of(new AnalysisStepInput.MaterialInput("rev-1", "mat-1", "标题", "MD",
+                                TEXT, outline(), Map.of("source", "manual"), null),
+                        new AnalysisStepInput.MaterialInput("rev-2", "mat-2", "第二份", "MD",
+                                SECOND_TEXT, secondOutline(), Map.of(), null)),
+                Map.of());
+    }
+
+    /** 第二份资料解析失败：无正文/目录，只能作为待核实对象。 */
+    private static AnalysisStepInput parseFailureInput(Map<String, String> config) {
+        return new AnalysisStepInput("rev-1", "mat-1", "标题", "MD", TEXT, outline(),
+                Map.of("source", "manual"), AnalysisContracts.AI_ROUTE_MODEL, 1L, config,
+                List.of(new AnalysisStepInput.MaterialInput("rev-1", "mat-1", "标题", "MD",
+                                TEXT, outline(), Map.of("source", "manual"), null),
+                        new AnalysisStepInput.MaterialInput("rev-2", "mat-2", "第二份", "MD",
+                                "", List.of(), Map.of(), "解析失败: 文件损坏")),
+                Map.of());
+    }
+
+    private static List<Map<String, Object>> secondOutline() {
+        int a = SECOND_TEXT.indexOf("# 第二份");
+        return List.of(section("S1", "第二份", a, SECOND_TEXT.length()));
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Map<String, Object> map(Object value) {
+        return (Map<String, Object>) value;
     }
 
     private static List<Map<String, Object>> outline() {

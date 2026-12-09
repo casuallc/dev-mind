@@ -813,6 +813,38 @@ export interface AnalysisRunView {
   steps: AnalysisStepRunView[]
 }
 
+/** FR-14 单个成功步骤的结构化产物（按步骤顺序聚合到分析结果）。 */
+export interface AnalysisStepResultView {
+  stepRunId: string
+  stepKey: string
+  name: string
+  order: number
+  pluginId: string
+  pluginVersion: string
+  status: string
+  result: Record<string, unknown> | null
+}
+
+/** FR-14 分析结果聚合：摘要/分类建议/候选知识/差异/冲突/证据缺口/待核实项。 */
+export interface AnalysisResultView {
+  runId: string
+  revisionId: string
+  materialId: string
+  inputRevisionIds: string[]
+  status: string
+  templateKey: string | null
+  templateVersion: number | null
+  summary: unknown
+  classification: Record<string, unknown>
+  candidates: Record<string, unknown>[]
+  differences: Record<string, unknown>[]
+  conflicts: Record<string, unknown>[]
+  evidenceGaps: string[]
+  pendingReview: string[]
+  error: string | null
+  steps: AnalysisStepResultView[]
+}
+
 export const ANALYSIS_MODE_LABEL: Record<string, string> = {
   TEMPLATE: '模板分析',
   BASIC: '基础解析',

@@ -113,6 +113,14 @@ public class IdentityService {
         return userRepo.findByUsername(currentActor());
     }
 
+    /** 指定用户（异步任务里按 created_by 复原操作者权限，不能依赖线程上下文）。 */
+    public Optional<UserEntity> user(String username) {
+        if (username == null || username.isBlank()) {
+            return Optional.empty();
+        }
+        return userRepo.findByUsername(username);
+    }
+
     private String shortId() {
         byte[] raw = new byte[8];
         RANDOM.nextBytes(raw);
