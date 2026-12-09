@@ -538,6 +538,11 @@ export default function ItemDetailDrawer({ itemId, open, onClose, onEditDraft, o
                       {SENSITIVITY_LABEL[revision.sensitivity] ?? revision.sensitivity}
                     </Descriptions.Item>
                     <Descriptions.Item label="上游分析运行">{revision.upstreamAnalysisRunId ?? '-'}</Descriptions.Item>
+                    <Descriptions.Item label="来源对话">
+                      {revision.upstreamChatId
+                        ? `会话 ${revision.upstreamChatId} · 消息 #${revision.upstreamChatSeqs.join(', #')}`
+                        : '-'}
+                    </Descriptions.Item>
                   </Descriptions>
                 </>
               ),

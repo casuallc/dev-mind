@@ -20,6 +20,8 @@ public final class KnowledgeItemCommands {
      * FR-15 新增：{@code suggestedBusinessDomains}/{@code suggestedContentTypes} 来自 AI 分析建议，
      * 只存 SUGGESTED，不覆盖人工确认值；{@code upstreamInputRevisionIds} 保留上游任务授权输入清单；
      * {@code needsVerification} 显式待核实标记（空=按证据是否为空推导）。
+     * FR-20 新增：{@code upstreamChatId}/{@code upstreamChatSeqs} 对话转草稿溯源
+     * （来源问答会话 ID 与所选消息 seq 清单，回溯原消息用）。
      */
     public record ItemDraftRequest(String title, String conclusion, String applicabilitySummary,
                                    List<String> businessDomains, String primaryBusinessDomain,
@@ -30,9 +32,28 @@ public final class KnowledgeItemCommands {
                                    List<String> suggestedBusinessDomains,
                                    List<String> suggestedContentTypes,
                                    List<String> upstreamInputRevisionIds,
-                                   Boolean needsVerification) {
+                                   Boolean needsVerification,
+                                   String upstreamChatId,
+                                   List<Long> upstreamChatSeqs) {
 
-        /** 兼容旧调用（人工草稿无 AI 建议分类/上游输入清单/显式待核实标记）。 */
+        /** 兼容旧调用（无对话溯源）。 */
+        public ItemDraftRequest(String title, String conclusion, String applicabilitySummary,
+                                List<String> businessDomains, String primaryBusinessDomain,
+                                List<String> contentTypes, String primaryContentType,
+                                List<EvidenceInput> evidence,
+                                List<ApplicabilityInput> applicability,
+                                String upstreamAnalysisRunId,
+                                List<String> suggestedBusinessDomains,
+                                List<String> suggestedContentTypes,
+                                List<String> upstreamInputRevisionIds,
+                                Boolean needsVerification) {
+            this(title, conclusion, applicabilitySummary, businessDomains, primaryBusinessDomain,
+                    contentTypes, primaryContentType, evidence, applicability, upstreamAnalysisRunId,
+                    suggestedBusinessDomains, suggestedContentTypes, upstreamInputRevisionIds,
+                    needsVerification, null, null);
+        }
+
+        /** 兼容旧调用（人工草稿无 AI 建议分类/上游输入清单/显式待核实标记/对话溯源）。 */
         public ItemDraftRequest(String title, String conclusion, String applicabilitySummary,
                                 List<String> businessDomains, String primaryBusinessDomain,
                                 List<String> contentTypes, String primaryContentType,

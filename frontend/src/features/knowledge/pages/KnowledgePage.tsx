@@ -6,6 +6,7 @@ import type { ReactNode } from 'react'
 import { Button, Card, Segmented, Space } from 'antd'
 import {
   AppstoreOutlined,
+  MessageOutlined,
   PlusOutlined,
   ReloadOutlined,
   UploadOutlined,
@@ -21,6 +22,7 @@ import SearchView from '../components/SearchView'
 import GrantsView, { type GrantsViewHandle } from '../components/GrantsView'
 import SourcesView from '../components/SourcesView'
 import AnalysisView, { type AnalysisViewHandle } from '../components/AnalysisView'
+import ChatDraftDrawer from '../components/ChatDraftDrawer'
 
 const TABS = [
   { key: 'sources', label: '来源实例' },
@@ -62,6 +64,7 @@ export default function KnowledgePage() {
   const grantsRef = useRef<GrantsViewHandle>(null)
   const analysisRef = useRef<AnalysisViewHandle>(null)
   const [submitOpen, setSubmitOpen] = useState(false)
+  const [chatDraftOpen, setChatDraftOpen] = useState(false)
 
   const reload = () => {
     if (view === 'materials') materialsRef.current?.reload()
@@ -108,6 +111,11 @@ export default function KnowledgePage() {
         <Button icon={<ReloadOutlined />} onClick={reload}>
           刷新
         </Button>
+        {canContribute && (
+          <Button icon={<MessageOutlined />} onClick={() => setChatDraftOpen(true)}>
+            对话转草稿
+          </Button>
+        )}
         {canReview && (
           <Button type="primary" icon={<PlusOutlined />} onClick={() => itemsRef.current?.create()}>
             新建知识草稿
@@ -158,6 +166,14 @@ export default function KnowledgePage() {
         onSubmitted={(materialId) => {
           materialsRef.current?.reload()
           if (materialId) materialsRef.current?.openMaterial(materialId)
+        }}
+      />
+      <ChatDraftDrawer
+        open={chatDraftOpen}
+        onClose={() => setChatDraftOpen(false)}
+        onSaved={(rev) => {
+          itemsRef.current?.reload()
+          if (rev) itemsRef.current?.openItem(rev.itemId)
         }}
       />
     </Card>

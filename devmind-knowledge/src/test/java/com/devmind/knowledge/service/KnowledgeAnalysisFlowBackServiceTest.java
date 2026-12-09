@@ -192,6 +192,6 @@ class KnowledgeAnalysisFlowBackServiceTest {
         return new ItemRevisionView("irev_1", "item_1", 1, title, title + "结论", null,
                 "DRAFT", "INTERNAL", true, null, false, true, List.of(), List.of(),
                 List.of(), List.of(), null, null, "alice", null, null, null, null, null,
-                null, "aran_1", List.of("rev_1", "rev_2"));
+                null, "aran_1", List.of("rev_1", "rev_2"), null, null);
     }
 }

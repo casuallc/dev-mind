@@ -55,6 +55,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.TreeSet;
 
 /**
  * CAP-119 FR-05：知识草稿、提交、审核发布、适用性、证据、关系与结论授权。
@@ -178,6 +179,8 @@ public class KnowledgeItemService {
         revision.setCreatedAt(now);
         revision.setUpstreamAnalysisRunId(trimToNull(request.upstreamAnalysisRunId(), 32, "上游分析运行 ID"));
         revision.setUpstreamInputRevisionIdsJson(upstreamInputRevisionIdsJson(request.upstreamInputRevisionIds()));
+        revision.setUpstreamChatId(trimToNull(request.upstreamChatId(), 32, "来源问答会话 ID"));
+        revision.setUpstreamChatSeqsJson(upstreamChatSeqsJson(request.upstreamChatSeqs()));
 
         items.save(item);
         revisions.save(revision);
@@ -413,6 +416,8 @@ public class KnowledgeItemService {
             draft.setNeedsVerification(base.isNeedsVerification());
             draft.setUpstreamAnalysisRunId(base.getUpstreamAnalysisRunId());
             draft.setUpstreamInputRevisionIdsJson(base.getUpstreamInputRevisionIdsJson());
+            draft.setUpstreamChatId(base.getUpstreamChatId());
+            draft.setUpstreamChatSeqsJson(base.getUpstreamChatSeqsJson());
             draft.setCreatedBy(authorization.actor());
             draft.setCreatedAt(Instant.now());
             revisions.save(draft);
@@ -909,6 +914,27 @@ public class KnowledgeItemService {
         }
         if (unique.size() > 10) {
             throw new DevMindException(ErrorCode.BAD_REQUEST, "上游输入修订最多 10 份");
+        }
+        return mapper.writeValueAsString(List.copyOf(unique));
+    }
+
+    /** FR-20 对话溯源：所选消息 seq 去重排序后存 JSON 数组；空表存 null。 */
+    private String upstreamChatSeqsJson(List<Long> seqs) {
+        if (seqs == null || seqs.isEmpty()) {
+            return null;
+        }
+        TreeSet<Long> unique = new TreeSet<>();
+        for (Long seq : seqs) {
+            if (seq == null || seq < 0) {
+                throw new DevMindException(ErrorCode.BAD_REQUEST, "对话消息序号必须为非负整数");
+            }
+            unique.add(seq);
+        }
+        if (unique.isEmpty()) {
+            return null;
+        }
+        if (unique.size() > 200) {
+            throw new DevMindException(ErrorCode.BAD_REQUEST, "所选对话消息最多 200 条");
         }
         return mapper.writeValueAsString(List.copyOf(unique));
     }

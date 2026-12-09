@@ -4806,6 +4806,89 @@ exit 1
         self.assertEqual("SUCCESS", run3["status"])
         self.assertEqual(0, run3["totalCount"])
 
+    def test_knowledge_chat_draft(self):
+        # CAP-119 FR-20：对话转草稿——从自己的问答会话勾选消息转知识草稿，溯源
+        # （会话 ID + 所选消息 seq）写入修订且恒待核实；清单只列本人会话、他人 404 不可读；
+        # 清单外/空选 seq 400。fake runner 回显落库即证明问答流水可回溯。
+        from support import Api
+        go_chat = bool(os.environ.get("E2E_GO_RUNNER"))
+        node_id = self._cap104_start_runner("e2e-kchatdr-" + uuid.uuid4().hex[:8],
+                                            go_chat=go_chat)
+
+        token = uuid.uuid4().hex[:8]
+        message = f"E2E 对话转草稿提问 {token}"
+        chat = self.api.request("POST", "/chats", {"message": message, "agentNodeId": node_id})
+        chat_id = chat["id"]
+
+        def cleanup_chat():
+            for method, path in (("POST", f"/chats/{chat_id}/kill"),
+                                 ("DELETE", f"/chats/{chat_id}")):
+                try:
+                    self.api.request(method, path)
+                except AssertionError:
+                    pass  # 已终态/已删：清理尽力而为
+        self.addCleanup(cleanup_chat)
+
+        # 等 runner 回显落库：流水出现本人提问 + 至少一条 assistant 回复
+        deadline = time.monotonic() + 60
+        while True:
+            transcript = self.api.request(
+                "GET", f"/knowledge-ingest/chat-transcripts/{chat_id}")
+            messages = transcript["messages"]
+            user_msg = next((m for m in messages
+                             if m["type"] == "user" and m["content"] == message), None)
+            assistant_msg = next((m for m in messages if m["type"] == "assistant"), None)
+            if user_msg and assistant_msg:
+                break
+            self.assertLess(time.monotonic(), deadline,
+                            "问答流水 60s 内未出现回显（user/assistant 消息）")
+            time.sleep(1)
+        if not go_chat:
+            self.assertIn(token, assistant_msg["content"])  # fake 回显「收到：<msg>」
+
+        # 清单只列本人会话；他人（新建 DEVELOPER 用户）读不到 → 404，清单也不含
+        summaries = self.api.request("GET", "/knowledge-ingest/chat-transcripts")
+        self.assertIn(chat_id, {s["id"] for s in summaries})
+        username = "e2e-kchat-" + uuid.uuid4().hex[:10]
+        password = "e2e-" + uuid.uuid4().hex
+        user = self.api.request("POST", "/auth/users", {"username": username,
+                                                        "password": password,
+                                                        "role": "DEVELOPER"})
+        self.addCleanup(self.api.request, "DELETE", "/auth/users/" + user["id"])
+        other = Api(self.api.base)
+        other.login(username, password)
+        other.request("GET", f"/knowledge-ingest/chat-transcripts/{chat_id}", expected=404)
+        other_summaries = other.request("GET", "/knowledge-ingest/chat-transcripts")
+        self.assertNotIn(chat_id, {s["id"] for s in other_summaries})
+
+        # 勾选消息转草稿：溯源写入修订、恒待核实、主领域/主类型随请求固化
+        seqs = sorted([user_msg["seq"], assistant_msg["seq"]])
+        title = f"E2E 对话草稿 {token}"
+        detail = self.api.request("POST", "/knowledge-ingest/chat-drafts", {
+            "chatId": chat_id, "seqs": seqs, "title": title,
+            "conclusion": f"确认结论 {token}",
+            "applicabilitySummary": "仅 E2E 环境",
+            "businessDomains": ["TECH"], "primaryBusinessDomain": "TECH",
+            "contentTypes": ["GUIDE"], "primaryContentType": "GUIDE"})
+        revision = next(r for r in detail["revisions"]
+                        if r["revisionNo"] == detail["item"]["latestRevisionNo"])
+        self.assertEqual(title, revision["title"])
+        self.assertEqual("DRAFT", revision["status"])
+        self.assertTrue(revision["needsVerification"])
+        self.assertEqual(chat_id, revision["upstreamChatId"])
+        self.assertEqual(seqs, revision["upstreamChatSeqs"])
+        self.assertEqual("TECH", revision["primaryBusinessDomain"])
+        self.assertEqual("GUIDE", revision["primaryContentType"])
+
+        # 清单外 seq / 空选 / 缺失标题 → 400，不产生草稿
+        base = {"chatId": chat_id, "title": title, "conclusion": "x"}
+        self.api.request("POST", "/knowledge-ingest/chat-drafts",
+                         {**base, "seqs": [max(seqs) + 1000]}, expected=400)
+        self.api.request("POST", "/knowledge-ingest/chat-drafts",
+                         {**base, "seqs": []}, expected=400)
+        self.api.request("POST", "/knowledge-ingest/chat-drafts",
+                         {"chatId": chat_id, "seqs": seqs, "conclusion": "x"}, expected=400)
+
 
 class CopilotContract(unittest.TestCase):
     """Migrated from cap76_tools_contract.py; GET-only, requires admin."""

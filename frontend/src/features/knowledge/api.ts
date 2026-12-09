@@ -16,6 +16,9 @@ import type {
   AnalysisTrialView,
   AnomalyView,
   ArtifactView,
+  ChatDraftRequest,
+  ChatTranscript,
+  ChatTranscriptSummary,
   Classifications,
   ItemDetail,
   ItemDraftRequest,
@@ -328,6 +331,19 @@ export const flowBackAnalysisDrafts = (runId: string, candidateIndexes?: number[
 
 export const getAnalysisResult = (runId: string) =>
   api.get<AnalysisResultView>(`${BASE}/analysis-runs/${encodeURIComponent(runId)}/result`)
+
+// ---------------- FR-20 对话转草稿 ----------------
+
+/** 列出当前用户自己的问答会话（至多 50 条，倒序）。 */
+export const listChatTranscripts = () => api.get<ChatTranscriptSummary[]>(`${BASE}/chat-transcripts`)
+
+/** 取会话消息流水（仅本人或管理员可读，否则 404）。 */
+export const getChatTranscript = (chatId: string) =>
+  api.get<ChatTranscript>(`${BASE}/chat-transcripts/${encodeURIComponent(chatId)}`)
+
+/** 选择消息与已确认结论转知识草稿（恒待核实，溯源写入修订）。 */
+export const createChatDraft = (body: ChatDraftRequest) =>
+  api.post<ItemDetail>(`${BASE}/chat-drafts`, body)
 
 // ---------------- FR-19 批量分析 ----------------
 

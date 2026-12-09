@@ -70,6 +70,14 @@ public class KnowledgeItemRevisionEntity {
     @Column(name = "upstream_input_revision_ids_json", length = 2_000_000)
     private String upstreamInputRevisionIdsJson;
 
+    /** FR-20：对话转草稿的来源问答会话（回溯原消息用，可空）。 */
+    @Column(name = "upstream_chat_id", length = 32)
+    private String upstreamChatId;
+
+    /** FR-20：对话转草稿选中的消息 seq 清单（JSON 数组，可空）。 */
+    @Column(name = "upstream_chat_seqs_json", length = 2000)
+    private String upstreamChatSeqsJson;
+
     private Instant createdAt;
     private Instant submittedAt;
 
@@ -109,6 +117,10 @@ public class KnowledgeItemRevisionEntity {
     public void setUpstreamAnalysisRunId(String upstreamAnalysisRunId) { this.upstreamAnalysisRunId = upstreamAnalysisRunId; }
     public String getUpstreamInputRevisionIdsJson() { return upstreamInputRevisionIdsJson; }
     public void setUpstreamInputRevisionIdsJson(String upstreamInputRevisionIdsJson) { this.upstreamInputRevisionIdsJson = upstreamInputRevisionIdsJson; }
+    public String getUpstreamChatId() { return upstreamChatId; }
+    public void setUpstreamChatId(String upstreamChatId) { this.upstreamChatId = upstreamChatId; }
+    public String getUpstreamChatSeqsJson() { return upstreamChatSeqsJson; }
+    public void setUpstreamChatSeqsJson(String upstreamChatSeqsJson) { this.upstreamChatSeqsJson = upstreamChatSeqsJson; }
     public Instant getCreatedAt() { return createdAt; }
     public void setCreatedAt(Instant createdAt) { this.createdAt = createdAt; }
     public Instant getSubmittedAt() { return submittedAt; }

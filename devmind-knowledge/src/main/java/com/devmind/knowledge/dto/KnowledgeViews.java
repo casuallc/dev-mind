@@ -178,7 +178,8 @@ public final class KnowledgeViews {
                                    String createdBy, Instant createdAt, Instant submittedAt,
                                    String reviewedBy, Instant reviewedAt, String reviewComment,
                                    Instant publishedAt, String upstreamAnalysisRunId,
-                                   List<String> upstreamInputRevisionIds) {
+                                   List<String> upstreamInputRevisionIds,
+                                   String upstreamChatId, List<Long> upstreamChatSeqs) {
     }
 
     public record ItemGrantView(Long id, String itemRevisionId, String subjectType, String subjectId,

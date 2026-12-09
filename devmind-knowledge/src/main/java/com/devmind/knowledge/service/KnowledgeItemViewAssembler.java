@@ -108,7 +108,8 @@ public class KnowledgeItemViewAssembler {
                 revision.getCreatedBy(), revision.getCreatedAt(), revision.getSubmittedAt(),
                 revision.getReviewedBy(), revision.getReviewedAt(), revision.getReviewComment(),
                 revision.getPublishedAt(), revision.getUpstreamAnalysisRunId(),
-                readRevisionIds(revision.getUpstreamInputRevisionIdsJson()));
+                readRevisionIds(revision.getUpstreamInputRevisionIdsJson()),
+                revision.getUpstreamChatId(), readChatSeqs(revision.getUpstreamChatSeqsJson()));
     }
 
     private List<String> readRevisionIds(String json) {
@@ -120,6 +121,19 @@ public class KnowledgeItemViewAssembler {
             });
         } catch (RuntimeException e) {
             log.warn("上游输入修订清单解析失败: {}", e.getMessage());
+            return List.of();
+        }
+    }
+
+    private List<Long> readChatSeqs(String json) {
+        if (json == null || json.isBlank()) {
+            return List.of();
+        }
+        try {
+            return mapper.readValue(json, new TypeReference<List<Long>>() {
+            });
+        } catch (RuntimeException e) {
+            log.warn("对话溯源消息序号清单解析失败: {}", e.getMessage());
             return List.of();
         }
     }

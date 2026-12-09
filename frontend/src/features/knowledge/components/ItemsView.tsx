@@ -34,6 +34,8 @@ export interface ItemsViewHandle {
   reload: () => void
   /** 打开新建知识草稿编辑器（页面 extra「新建知识草稿」调用） */
   create: () => void
+  /** 打开指定条目详情（对话转草稿保存成功后自动打开） */
+  openItem: (id: string) => void
 }
 
 export default function ItemsView({ ref }: { ref?: Ref<ItemsViewHandle> }) {
@@ -75,7 +77,11 @@ export default function ItemsView({ ref }: { ref?: Ref<ItemsViewHandle> }) {
     setDetailOpen(true)
   }, [])
 
-  useImperativeHandle(ref, () => ({ reload: load, create: () => { setEditing(null); setEditorOpen(true) } }), [load])
+  useImperativeHandle(ref, () => ({
+    reload: load,
+    create: () => { setEditing(null); setEditorOpen(true) },
+    openItem: (id) => { setDetailItemId(id); setDetailKey((k) => k + 1); setDetailOpen(true) },
+  }), [load])
 
   const onSaved = (rev: ItemRevisionView | null) => {
     load()

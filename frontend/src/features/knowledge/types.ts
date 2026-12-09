@@ -278,6 +278,10 @@ export interface ItemRevisionView {
   publishedAt: string | null
   upstreamAnalysisRunId: string | null
   upstreamInputRevisionIds: string[]
+  /** FR-20：对话转草稿溯源——来源问答会话 ID（回溯原消息用） */
+  upstreamChatId: string | null
+  /** FR-20：所选消息 seq 清单 */
+  upstreamChatSeqs: number[]
 }
 
 export interface ItemDetail {
@@ -350,6 +354,51 @@ export interface ItemDraftRequest {
   upstreamInputRevisionIds?: string[]
   /** FR-15：显式待核实标记（空=按证据是否为空推导） */
   needsVerification?: boolean
+  /** FR-20：对话转草稿溯源——来源问答会话 ID */
+  upstreamChatId?: string
+  /** FR-20：所选消息 seq 清单 */
+  upstreamChatSeqs?: number[]
+}
+
+// ---------------- 对话转草稿（FR-20） ----------------
+
+/** 问答会话摘要（按创建时间倒序） */
+export interface ChatTranscriptSummary {
+  id: string
+  title: string
+  status: string
+  owner: string
+  createdAt: string
+  updatedAt: string
+}
+
+/** 可读消息（user/assistant 非空正文）；seq 为会话内单调递增序号 */
+export interface ChatTranscriptMessage {
+  seq: number
+  type: string
+  content: string
+  createdAt: string
+}
+
+/** 完整流水（会话头 + 按 seq 升序消息） */
+export interface ChatTranscript {
+  id: string
+  title: string
+  status: string
+  owner: string
+  messages: ChatTranscriptMessage[]
+}
+
+export interface ChatDraftRequest {
+  chatId: string
+  seqs: number[]
+  title: string
+  conclusion: string
+  applicabilitySummary?: string
+  businessDomains: string[]
+  primaryBusinessDomain?: string
+  contentTypes: string[]
+  primaryContentType?: string
 }
 
 export interface MaterialSubmitRequest {

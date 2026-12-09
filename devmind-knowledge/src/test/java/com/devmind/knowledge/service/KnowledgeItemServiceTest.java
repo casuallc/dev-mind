@@ -621,6 +621,6 @@ class KnowledgeItemServiceTest {
                 List.<ItemEvidenceView>of(), List.<ApplicabilityView>of(),
                 List.of(), List.of(), null, null, r.getCreatedBy(), r.getCreatedAt(),
                 r.getSubmittedAt(), r.getReviewedBy(), r.getReviewedAt(), r.getReviewComment(),
-                r.getPublishedAt(), r.getUpstreamAnalysisRunId(), List.of());
+                r.getPublishedAt(), r.getUpstreamAnalysisRunId(), List.of(), null, null);
     }
 }
