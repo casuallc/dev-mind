@@ -1,6 +1,6 @@
 # CAP-119 知识收集与分析底座
 
-> 能力 ID CAP-119 ｜ 分类 底座 ｜ 状态 **部分交付（M0 FR-01～06、M1 FR-07/08、M2 FR-10～12 已交付，2026-12-09；FR-09 顺延 M1.1）** ｜ 日期 2026-12-07
+> 能力 ID CAP-119 ｜ 分类 底座 ｜ 状态 **部分交付（M0 FR-01～06、M1 FR-07/08、M2 FR-10～13 已交付，2026-12-09；FR-09 顺延 M1.1）** ｜ 日期 2026-12-07
 >
 > 决策记录。
 > - **知识线重建**：CAP-04/44/45/46/84/85/86/92/94 的知识库实现已于 2026-12-07 随 `devmind-knowledge` 整体删除（de3b8ea6），本能力是重建立项并取代上述知识能力；旧 `kb_*` 表、附件与源文件只读留档，数据迁移与接口兼容另行立项。
@@ -14,6 +14,7 @@
 > - **M2 FR-10 交付（2026-12-09）**：分析插件 SPI（`KnowledgeAnalysisPlugin`：类型/配置定义/输入产出/插件依赖）与注册表（启动期重复与非法类型快速失败），内置 `structure-basic`（规则结构整理）与 `ai-summary`（AI 摘要/分类建议/候选知识）插件；分析模板与版本表 `knowledge_analysis_template(_version)`（版本唯一 `(template_key, version)`），按已注册插件配置有序线性步骤（必填/超时/重试/AI 路由与端点）；草稿创建即校验插件注册、配置键、输入类型与插件依赖，发布时再校验结构并校验 AI 步骤可解析到可用对话端点（M2 仅 MODEL，Runner 留 M3；端点缺失/停用不静默降级）；已发布版本重复发布幂等，启动校验禁止升级后缺失被发布模板引用的插件版本。REST `/api/knowledge-ingest/analysis-plugins`、`/analysis-templates`、`/analysis-template-versions/{id}/publish`，写接口挂 `admin.knowledge.action.manage-analysis`；前端分析任务页提供模板列表、步骤编辑（插件/配置 JSON/超时重试/AI 端点）、版本发布与插件目录。登记用例 `knowledge-analysis-templates`。
 > - **M2 FR-11 交付（2026-12-09）**：录入选链与任务固化——推荐接口仅返回与分类兼容的已发布版本，按内容类型命中数、业务领域命中数、发布时间倒序排序；提交可显式 `analysisTemplateVersionId`（草稿版本、分类不匹配即 400），手工提交未选链默认基础解析，自动收集仅在唯一最佳匹配时自动选链、歧义或未知类型回落基础解析；实际选链固化到 `knowledge_material_revision` 与 `knowledge_submission`，模板任务快照 `knowledge_analysis_run` + `knowledge_analysis_step_run`（分类、模板版本、插件配置、输入修订清单、步骤顺序/超时/重试），基础解析只记选链不建运行；`POST /material-revisions/{id}/analysis-runs` 重新选链新建运行、切换修订指针并保留历史，写审计 `RESELECT_ANALYSIS`。前端提交抽屉展示推荐链与命中维度，资料详情新增「分析链」页签（当前选链、运行历史、步骤快照、重新选链）。混合内容按章节选择专项步骤留待样本取得后（见 §10）。登记用例 `knowledge-analysis-selection`。
 > - **M2 FR-12 交付（2026-12-09）**：顺序执行、失败恢复与产物——`KnowledgeAnalysisExecutionService` 作为编排器按 `step_order` 顺序执行，逐步落状态、尝试次数、输入指纹（内容摘要 + 插件 ID@版本 + 规范化配置的 SHA-256）、产物与失败原因；必要步骤失败即中断、余下步骤记 SKIPPED 并写明理由，非必要步骤失败记「非必要步骤执行失败」后继续后续步骤；运行级重试 `POST /analysis-runs/{id}/retry` 仅复位未成功步骤（保留累计尝试次数），已成功步骤按产物复用，重试预算按 `maxAttempts` 每次执行重新给满；异步调度复用 `devmind-task`（type=`knowledge.analysis`，任务级超时按步骤超时×尝试次数累加），提交后另起线程派发避免 afterCommit 阶段写库丢失；分析产物以 `artifact_type=ANALYSIS_STEP` + `step_run_id` 单独存储，基础解析读取与重试只认 `PARSED_TEXT` 不被污染。前端资料详情「分析链」页签对 FAILED/SKIPPED 运行提供重试按钮并保留成功步骤提示。登记用例 `knowledge-analysis-execution`。
+> - **M2 FR-13 交付（2026-12-09）**：`ai-summary` 插件落地模型直连执行——经 `ModelEndpointProvider` 解析 CHAT 端点（步骤 `modelEndpointId` 优先且不回落到默认，否则平台默认；缺失/停用/非对话/mock 端点一律步骤失败），一次 `OpenAiCompatToolChat` 调用完成正文与结构化输出（工具 `emit_analysis` 优先，模型不支持工具时回落正文 JSON；不使用会截断的 `OpenAiCompatChat`）；步骤支持 `sectionRefs` 按基础解析 start/end 精确取章节（并以其为证据存在性白名单）与 `maxInputTokens` 预算，CJK 感知粗估，超预算直接失败并提示缩小章节/提高预算，正文不截断；结构化结果校验形状（summary/classification/candidates/pendingReview）、证据授权范围（修订必须等于本任务授权修订）与引用存在性（locator ∈ 目录 ref）；`knowledge_analysis_step_run` 新增 `ai_endpoint_id`/`ai_model`/`ai_params_json`（可空，`ddl-auto` 可直接加列），记录端点、模型、温度、预算、所选章节、输入字符/估算 Token、实际 usage 与结构化来源，视图与前端步骤表展示模型。登记用例 `knowledge-analysis-model`（success/章节选择/越权证据/无效引用/超预算/端点删除六场景）+ `AiSummaryPluginTest` 单测。
 
 ## 1. 目的
 
@@ -175,7 +176,7 @@ frontend/knowledge ──> REST /api/knowledge-ingest/**
 | `knowledge_business_domain` / `knowledge_content_type` | 编码唯一、名称、启停状态；平台维护的稳定分类 |
 | `knowledge_analysis_template` / `knowledge_analysis_template_version` | 模板标识；版本 FK、支持的内容类型/业务领域、有序步骤、插件版本、配置、发布状态、发布人/时间。唯一 `(template_key, version)` |
 | `knowledge_analysis_run` | `id` PK；资料修订 FK、授权输入修订清单、模板快照、状态、创建人、起止时间、错误 |
-| `knowledge_analysis_step_run` | `id` PK；运行 FK、步骤序号、插件 ID/版本、配置快照、AI 路由、输入指纹、状态、尝试次数、产物 FK、错误、起止时间 |
+| `knowledge_analysis_step_run` | `id` PK；运行 FK、步骤序号、插件 ID/版本、配置快照、AI 路由/指定端点、实际调用端点/模型/参数快照、输入指纹、状态、尝试次数、产物 FK、错误、起止时间 |
 | `knowledge_product` / `knowledge_product_version` | 产品、别名及产品下唯一的版本标识；`(product_id, version_label)` 唯一，保留归一化排序键 |
 | `knowledge_item` | `id` PK；主业务领域、主知识内容类型、产品 FK（可空）、状态、当前发布修订 FK、创建人、时间 |
 | `knowledge_item_revision` | `id` PK；条目 FK、修订号、结构化结论、适用性摘要、生效范围快照、敏感级、审核状态/人/时间、发布时间、上游分析运行 FK。唯一 `(item_id, revision_no)` |
