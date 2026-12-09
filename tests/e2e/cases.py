@@ -4727,6 +4727,85 @@ exit 1
         self.assertEqual("RETRY", run4["triggerMode"])
         self.assertEqual(0, run4["totalCount"])
 
+    def test_knowledge_dir_collect(self):
+        # CAP-119 FR-20：dir/1 目录采集——相对路径游标、格式白名单、递归、
+        # 超 maxFileSizeMb 逐项预失败（PARTIAL + 原因可定位）、删除后重试 SUCCESS、
+        # 重放幂等不产生重复修订。
+        dir_src = self.workspace / ("dir-src-" + uuid.uuid4().hex[:8])
+        (dir_src / "sub").mkdir(parents=True)
+        token = uuid.uuid4().hex[:8]
+        (dir_src / "a.md").write_text(f"# 目录文档 A {token}\n", encoding="utf-8")
+        (dir_src / "b.txt").write_text(f"目录文本 B {token}\n", encoding="utf-8")
+        (dir_src / "sub" / "c.md").write_text(f"# 目录文档 C {token}\n", encoding="utf-8")
+        # 1MB+64 字节：maxFileSizeMb=1 下必超限
+        (dir_src / "big.txt").write_bytes(b"x" * (1024 * 1024 + 64))
+
+        plugins = self.api.request("GET", "/knowledge-ingest/plugins")
+        dir_plugin = next(p for p in plugins if p["pluginId"] == "dir")
+        self.assertTrue(dir_plugin["supportsCollect"])
+        self.assertIn("rootDir", {f["key"] for f in dir_plugin["configSchema"]})
+
+        source_key = "E2E-DIR-" + uuid.uuid4().hex[:8]
+        config = {"rootDir": str(dir_src), "maxFileSizeMb": "1"}
+        created = self.api.request("POST", "/knowledge-ingest/sources", {
+            "pluginId": "dir", "pluginVersion": "1", "sourceKey": source_key,
+            "name": "E2E 目录来源", "maintainer": "admin",
+            "mapping": {"businessDomains": ["TECH"], "contentTypes": ["GUIDE"]},
+            "config": config})
+        source_id = created["id"]
+
+        test = self.api.request("POST", f"/knowledge-ingest/sources/{source_id}/test")
+        self.assertTrue(test["ok"], test.get("message"))
+        self.assertIn("4 个文件", test["message"])
+        preview = self.api.request(
+            "POST", f"/knowledge-ingest/sources/{source_id}/preview?limit=2")
+        self.assertEqual(2, len(preview["items"]))
+        self.assertTrue(preview["limited"])
+        self.assertEqual("a.md", preview["items"][0]["sourceRecordId"])
+
+        # 首次同步：big.txt 超限逐项预失败 → PARTIAL，游标停在连续确认位置 b.txt
+        run1 = self._kn_wait_run(
+            source_id,
+            self.api.request("POST", f"/knowledge-ingest/sources/{source_id}/runs")["id"])
+        self.assertEqual("PARTIAL", run1["status"])
+        self.assertEqual(3, run1["receivedCount"])
+        self.assertEqual(1, run1["failedCount"])
+        self.assertEqual("b.txt", run1["cursorAfter"])
+        statuses = {i["sourceRecordId"]: i["status"] for i in run1["items"]}
+        self.assertEqual("RECEIVED", statuses["a.md"])
+        self.assertEqual("FAILED", statuses["big.txt"])
+        self.assertIn("上限", next(i["error"] for i in run1["items"]
+                                   if i["sourceRecordId"] == "big.txt"))
+        instance = self.api.request("GET", f"/knowledge-ingest/sources/{source_id}")
+        self.assertEqual("b.txt", instance["syncCursor"])
+        revision = self.api.request(
+            "GET", "/knowledge-ingest/material-revisions/"
+                   + next(i["revisionId"] for i in run1["items"]
+                          if i["sourceRecordId"] == "a.md"))
+        self.assertEqual("a.md", revision["title"])
+        self.assertEqual("MD", revision["format"])
+
+        # 移除超限文件后重试：sub/c.md 已登记过 → REPLAY，不产生重复修订
+        (dir_src / "big.txt").unlink()
+        run2 = self._kn_wait_run(
+            source_id,
+            self.api.request(
+                "POST",
+                f"/knowledge-ingest/sources/{source_id}/runs/{run1['id']}/retry")["id"])
+        self.assertEqual("SUCCESS", run2["status"])
+        self.assertEqual(0, run2["receivedCount"])
+        self.assertEqual(1, run2["replayCount"])
+        self.assertEqual("sub/c.md", run2["cursorAfter"])
+        instance = self.api.request("GET", f"/knowledge-ingest/sources/{source_id}")
+        self.assertEqual("sub/c.md", instance["syncCursor"])
+
+        # 再次同步：游标在末位 → 空跑 SUCCESS
+        run3 = self._kn_wait_run(
+            source_id,
+            self.api.request("POST", f"/knowledge-ingest/sources/{source_id}/runs")["id"])
+        self.assertEqual("SUCCESS", run3["status"])
+        self.assertEqual(0, run3["totalCount"])
+
 
 class CopilotContract(unittest.TestCase):
     """Migrated from cap76_tools_contract.py; GET-only, requires admin."""
