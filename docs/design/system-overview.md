@@ -83,7 +83,9 @@ agent-runner 节点（瘦 jar 无 Spring，可 Windows 服务托管）
 
 **M2 FR-11 已交付（2026-12-09）**：选链推荐（仅兼容的已发布版本，按内容类型命中优先、业务领域其次、发布时间倒序）+ 提交显式选链（草稿/不兼容分类 400）+ 手工默认基础解析、自动收集唯一最佳才自动选链；选链固化到资料修订与提交记录，模板任务快照 `knowledge_analysis_run`/`knowledge_analysis_step_run`（分类、模板版本、插件配置、输入修订清单、步骤顺序/超时/重试），基础解析不建运行；重新选链新建运行留史并切换修订指针；前端提交抽屉推荐链 + 资料详情「分析链」页签；E2E `knowledge-analysis-selection`。
 
-M1.1 首个业务增量来源、M2 其余分析链（FR-12～15）按 CAP-119 规划推进；问答与场景的知识注入尚未恢复。
+**M2 FR-12 已交付（2026-12-09）**：`KnowledgeAnalysisExecutionService` 按 `step_order` 顺序编排，逐步落状态/尝试次数/输入指纹（SHA-256）/产物/失败原因；必要步骤失败暂停余下步骤（SKIPPED 带理由），非必要步骤失败记理由后继续；运行级重试仅复位未成功步骤并复用成功步骤产物（尝试次数累计、每次执行重新给满 `maxAttempts` 预算）；异步调度复用 `devmind-task`（type=`knowledge.analysis`，提交后另起线程派发避免 afterCommit 写库丢失）；分析产物 `artifact_type=ANALYSIS_STEP` + `step_run_id` 单独存储，基础解析读取/重试只认 `PARSED_TEXT`；前端「分析链」页签提供失败运行重试；E2E `knowledge-analysis-execution`。
+
+M1.1 首个业务增量来源、M2 其余分析链（FR-13～15）按 CAP-119 规划推进；问答与场景的知识注入尚未恢复。
 
 ### 3.5 工作日志
 

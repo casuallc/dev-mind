@@ -1,6 +1,6 @@
 # CAP-119 知识收集与分析底座
 
-> 能力 ID CAP-119 ｜ 分类 底座 ｜ 状态 **部分交付（M0 FR-01～06、M1 FR-07/08、M2 FR-10/11 已交付，2026-12-09；FR-09 顺延 M1.1）** ｜ 日期 2026-12-07
+> 能力 ID CAP-119 ｜ 分类 底座 ｜ 状态 **部分交付（M0 FR-01～06、M1 FR-07/08、M2 FR-10～12 已交付，2026-12-09；FR-09 顺延 M1.1）** ｜ 日期 2026-12-07
 >
 > 决策记录。
 > - **知识线重建**：CAP-04/44/45/46/84/85/86/92/94 的知识库实现已于 2026-12-07 随 `devmind-knowledge` 整体删除（de3b8ea6），本能力是重建立项并取代上述知识能力；旧 `kb_*` 表、附件与源文件只读留档，数据迁移与接口兼容另行立项。
@@ -13,6 +13,7 @@
 > - **M1 交付（2026-12-07）**：FR-07/08 落地——采集插件 SPI（`KnowledgeCollectionPlugin`：config-schema/连接测试/范围预览/拉取采集，实例钉住插件 ID+版本，启动校验）、来源实例管理（启停/分类映射/维护人/默认访问范围，配置或映射变化时显式 KEEP/RESET 游标策略，manual 内置来源保护）、凭据加密（`SecretCipher` 独立 domain `knowledge-source`，密文落库视图脱敏）、同步运行（devmind-task `knowledge.sync` 承载，`knowledge_source_run` 台账逐项结果，幂等键 `sync:<recordId>:<源修订|内容摘要>` 重放不重复，游标仅推进到最后连续确认条目，PARTIAL/FAILED 可重试）。O1 首个业务来源本轮暂不选定，FR-09 业务系统增量同步顺延 M1.1；E2E 由 `@Profile("e2e")` 配置驱动采集插件（`e2e-collect`，含 SECRET 凭据与失败模拟开关）验证全链路，登记用例 `knowledge-source-runs`。
 > - **M2 FR-10 交付（2026-12-09）**：分析插件 SPI（`KnowledgeAnalysisPlugin`：类型/配置定义/输入产出/插件依赖）与注册表（启动期重复与非法类型快速失败），内置 `structure-basic`（规则结构整理）与 `ai-summary`（AI 摘要/分类建议/候选知识）插件；分析模板与版本表 `knowledge_analysis_template(_version)`（版本唯一 `(template_key, version)`），按已注册插件配置有序线性步骤（必填/超时/重试/AI 路由与端点）；草稿创建即校验插件注册、配置键、输入类型与插件依赖，发布时再校验结构并校验 AI 步骤可解析到可用对话端点（M2 仅 MODEL，Runner 留 M3；端点缺失/停用不静默降级）；已发布版本重复发布幂等，启动校验禁止升级后缺失被发布模板引用的插件版本。REST `/api/knowledge-ingest/analysis-plugins`、`/analysis-templates`、`/analysis-template-versions/{id}/publish`，写接口挂 `admin.knowledge.action.manage-analysis`；前端分析任务页提供模板列表、步骤编辑（插件/配置 JSON/超时重试/AI 端点）、版本发布与插件目录。登记用例 `knowledge-analysis-templates`。
 > - **M2 FR-11 交付（2026-12-09）**：录入选链与任务固化——推荐接口仅返回与分类兼容的已发布版本，按内容类型命中数、业务领域命中数、发布时间倒序排序；提交可显式 `analysisTemplateVersionId`（草稿版本、分类不匹配即 400），手工提交未选链默认基础解析，自动收集仅在唯一最佳匹配时自动选链、歧义或未知类型回落基础解析；实际选链固化到 `knowledge_material_revision` 与 `knowledge_submission`，模板任务快照 `knowledge_analysis_run` + `knowledge_analysis_step_run`（分类、模板版本、插件配置、输入修订清单、步骤顺序/超时/重试），基础解析只记选链不建运行；`POST /material-revisions/{id}/analysis-runs` 重新选链新建运行、切换修订指针并保留历史，写审计 `RESELECT_ANALYSIS`。前端提交抽屉展示推荐链与命中维度，资料详情新增「分析链」页签（当前选链、运行历史、步骤快照、重新选链）。混合内容按章节选择专项步骤留待样本取得后（见 §10）。登记用例 `knowledge-analysis-selection`。
+> - **M2 FR-12 交付（2026-12-09）**：顺序执行、失败恢复与产物——`KnowledgeAnalysisExecutionService` 作为编排器按 `step_order` 顺序执行，逐步落状态、尝试次数、输入指纹（内容摘要 + 插件 ID@版本 + 规范化配置的 SHA-256）、产物与失败原因；必要步骤失败即中断、余下步骤记 SKIPPED 并写明理由，非必要步骤失败记「非必要步骤执行失败」后继续后续步骤；运行级重试 `POST /analysis-runs/{id}/retry` 仅复位未成功步骤（保留累计尝试次数），已成功步骤按产物复用，重试预算按 `maxAttempts` 每次执行重新给满；异步调度复用 `devmind-task`（type=`knowledge.analysis`，任务级超时按步骤超时×尝试次数累加），提交后另起线程派发避免 afterCommit 阶段写库丢失；分析产物以 `artifact_type=ANALYSIS_STEP` + `step_run_id` 单独存储，基础解析读取与重试只认 `PARSED_TEXT` 不被污染。前端资料详情「分析链」页签对 FAILED/SKIPPED 运行提供重试按钮并保留成功步骤提示。登记用例 `knowledge-analysis-execution`。
 
 ## 1. 目的
 
