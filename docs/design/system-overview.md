@@ -99,6 +99,8 @@ agent-runner 节点（瘦 jar 无 Spring，可 Windows 服务托管）
 
 **M3 FR-19 已交付（2026-12-09）**：批量分析任务——`knowledge_analysis_batch`/`knowledge_analysis_batch_item` 台账，按资料（各自最新修订）或指定修订多选，一次发起同一已发布模板版本的分析；发起前逐项预校验，不可读/不存在/无可用修订/分类不兼容直接记 SKIPPED 并写原因，其余入 PENDING 经 devmind-task（type=`knowledge.analysis.batch`，超时钳制 60s～2h）以可配并发（默认 2、上限 8）有界虚拟线程执行，单任务额度默认 50 可配；逐项记录分析运行、尝试次数与原因，批次状态 QUEUED/RUNNING/SUCCEEDED/PARTIAL/FAILED——部分成功即 PARTIAL 并写明成功/失败/跳过计数，零成功 FAILED，绝不包装成全量成功，全部预跳过时直接 FAILED 不派发；失败/跳过条目支持逐项（`itemIds`）或整体重试，仅复位未成功条目、保留尝试累计，排队/执行中 409；创建人或管理员可见，他人 404；前端分析任务页新增「批量分析」抽屉（任务列表进度/说明/可重试状态 + 明细逐项清单 + 逐项/整体重试 + 执行中 4s 轮询）；E2E `knowledge-analysis-batch`。
 
+**M4 FR-20 已交付（2026-12-09）**：扩展采集渠道——`link/1` 链接采集插件（HTML 转 Markdown 登记、ETag 作源修订号、`allowedHosts` 清单校验重定向与实际目标、跳清单外主机逐项预失败、凭据走 FR-07 SECRET 受控配置）与 `dir/1` 目录采集插件（相对路径游标、格式白名单、递归、单文件大小上限逐项预失败、删除后重试续跑、重放幂等不产重复修订），统一复用 FR-08 原件/修订/游标/失败语义，配置界面提供连接测试、范围预览与运行状态。对话转草稿：common 新增 `ChatTranscriptProvider` SPI（chat 模块实现，仅暴露 user/assistant 非空正文），知识模块新增 `GET /chat-transcripts`（仅本人清单）/`GET /chat-transcripts/{chatId}`（本人或管理员，他人 404）/`POST /chat-drafts`；勾选消息+已确认结论转草稿，草稿恒待核实，溯源列 `upstream_chat_id` + `upstream_chat_seqs_json`（可空加列）写入修订并随复制继承，seq 必须是会话流水子集（清单外/空选 400、上限 200 条）；前端审核发布页「对话转草稿」抽屉 + 详情页来源会话展示。来源撤回/撤权信号接入 FR-09 收敛复核随 FR-09 顺延；Wiki/订阅渠道与 FR-21 组合检索待交付。E2E `knowledge-link-collect`、`knowledge-dir-collect`、`knowledge-chat-draft`。
+
 M1.1 首个业务增量来源按 CAP-119 规划推进；问答与场景的知识注入尚未恢复。
 
 ### 3.5 工作日志
