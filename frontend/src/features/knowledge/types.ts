@@ -669,7 +669,7 @@ export interface AnalysisStepView {
   required: boolean
   timeoutSeconds: number
   maxAttempts: number
-  aiRoute: string | null // MODEL（M2 唯一）
+  aiRoute: string | null // MODEL / RUNNER（FR-17）
   modelEndpointId: number | null
 }
 
@@ -796,6 +796,8 @@ export interface AnalysisStepRunView {
   aiEndpointId: number | null
   aiModel: string | null
   aiParams: string | null
+  /** FR-17 Runner 后端 one-shot 会话 ID（模型直连/结构化步骤为空） */
+  aiSessionId: string | null
   status: string // PENDING / RUNNING / SUCCEEDED / FAILED / SKIPPED
   attempts: number
   error: string | null
@@ -835,6 +837,10 @@ export interface AnalysisStepResultView {
   pluginId: string
   pluginVersion: string
   status: string
+  /** FR-17 步骤实际执行路由（MODEL / RUNNER；结构化步骤为空） */
+  aiRoute: string | null
+  /** FR-17 Runner 后端的 one-shot 会话 ID */
+  aiSessionId: string | null
   result: Record<string, unknown> | null
 }
 

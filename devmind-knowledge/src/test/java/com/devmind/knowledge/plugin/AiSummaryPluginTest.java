@@ -1,5 +1,6 @@
 package com.devmind.knowledge.plugin;
 
+import com.devmind.common.agent.OneShotAgentRunner;
 import com.devmind.common.agent.tool.ToolCall;
 import com.devmind.common.model.ModelEndpointProvider;
 import com.devmind.common.model.ModelEndpointView;
@@ -21,9 +22,11 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.when;
 
 /**
@@ -294,6 +297,86 @@ class AiSummaryPluginTest {
         assertEquals("同条件下参数冲突", map(conflicts.get(0)).get("description"));
     }
 
+    // ---------------- FR-17 Runner 后端 ----------------
+
+    @Test
+    void runnerRouteWithoutRunnerCapabilityFailsWithoutFallback() {
+        AiSummaryPlugin plugin = plugin(providerWith(chatEndpoint(1L)), null);
+        IllegalStateException error = assertThrows(IllegalStateException.class,
+                () -> plugin.execute(runnerInput(Map.of())));
+        assertTrue(error.getMessage().contains("未装配 Agent Runner 执行能力"));
+    }
+
+    @Test
+    void runnerRouteRecordsSessionAndParsesJsonBody() {
+        OneShotAgentRunner runner = mock(OneShotAgentRunner.class);
+        String json = "说明文字\n```json\n" + mapper.writeValueAsString(reply("L5")) + "\n```";
+        when(runner.run(any(), anyInt()))
+                .thenReturn(new OneShotAgentRunner.Result("sess-1", json));
+        try (MockedStatic<OpenAiCompatToolChat> mocked = mockStatic(OpenAiCompatToolChat.class)) {
+            AnalysisStepResult result = plugin(providerWith(chatEndpoint(1L)), runner)
+                    .execute(runnerInput(Map.of("sectionRefs", "L5", "maxTokens", "800")));
+
+            assertEquals("sess-1", result.aiSessionId());
+            assertEquals(null, result.aiEndpointId());
+            assertEquals(null, result.aiModel());
+            Map<String, Object> params = mapper.readValue(result.aiParams(), new TypeReference<>() {
+            });
+            assertEquals(AnalysisContracts.AI_ROUTE_RUNNER, params.get("route"));
+            assertEquals("sess-1", params.get("sessionId"));
+            assertEquals(300, ((Number) params.get("timeoutSeconds")).intValue());
+            assertEquals("runner-content", params.get("structuredVia"));
+            assertEquals(List.of("L5"), params.get("sectionRefs"));
+            assertEquals("资料摘要", result.outputs().get(AnalysisContracts.OUTPUT_SUMMARY));
+            assertTrue(result.body().contains("\"summary\":\"资料摘要\""));
+            mocked.verify(() -> OpenAiCompatToolChat.complete(any(), anyList(), anyList()), never());
+        }
+    }
+
+    @Test
+    void runnerFailureFailsStepInsteadOfFallingBackToModel() {
+        OneShotAgentRunner runner = mock(OneShotAgentRunner.class);
+        when(runner.run(any(), anyInt()))
+                .thenThrow(new IllegalStateException("节点离线"));
+        try (MockedStatic<OpenAiCompatToolChat> mocked = mockStatic(OpenAiCompatToolChat.class)) {
+            IllegalStateException error = assertThrows(IllegalStateException.class,
+                    () -> plugin(providerWith(chatEndpoint(1L)), runner)
+                            .execute(runnerInput(Map.of())));
+            assertTrue(error.getMessage().contains("不自动切回模型直连"));
+            assertTrue(error.getMessage().contains("节点离线"));
+            mocked.verify(() -> OpenAiCompatToolChat.complete(any(), anyList(), anyList()), never());
+        }
+    }
+
+    @Test
+    void runnerOutputIsValidatedAgainstAuthorizedRevisions() {
+        OneShotAgentRunner runner = mock(OneShotAgentRunner.class);
+        Map<String, Object> bad = reply("L1");
+        evidence(bad).put("revisionId", "rev-other");
+        when(runner.run(any(), anyInt()))
+                .thenReturn(new OneShotAgentRunner.Result("sess-2", mapper.writeValueAsString(bad)));
+        IllegalStateException error = assertThrows(IllegalStateException.class,
+                () -> plugin(providerWith(chatEndpoint(1L)), runner).execute(runnerInput(Map.of())));
+        assertTrue(error.getMessage().contains("超出本次任务授权范围"));
+    }
+
+    @Test
+    void runnerPromptIncludesAuthorizedMaterialsAndSchema() {
+        ArgumentCaptor<String> prompt = ArgumentCaptor.forClass(String.class);
+        OneShotAgentRunner runner = mock(OneShotAgentRunner.class);
+        when(runner.run(prompt.capture(), anyInt()))
+                .thenReturn(new OneShotAgentRunner.Result("sess-3",
+                        mapper.writeValueAsString(reply("L1"))));
+        plugin(providerWith(chatEndpoint(1L)), runner).execute(runnerInput(Map.of()));
+
+        String sent = prompt.getValue();
+        assertTrue(sent.contains("只读"));
+        assertTrue(sent.contains("JSON Schema"));
+        assertTrue(sent.contains("资料修订：rev-1"));
+        assertTrue(sent.contains("ALPHA 正文。"));
+        assertTrue(sent.contains("- L1 总览"));
+    }
+
     @Test
     void blankResultFailsWithActionableMessage() {
         OpenAiCompatToolChat.Completion completion = new OpenAiCompatToolChat.Completion(
@@ -325,10 +408,17 @@ class AiSummaryPluginTest {
     }
 
     private AiSummaryPlugin plugin(ModelEndpointProvider spi) {
+        return plugin(spi, null);
+    }
+
+    private AiSummaryPlugin plugin(ModelEndpointProvider spi, OneShotAgentRunner runner) {
         @SuppressWarnings("unchecked")
         ObjectProvider<ModelEndpointProvider> provider = mock(ObjectProvider.class);
         when(provider.getIfAvailable()).thenReturn(spi);
-        return new AiSummaryPlugin(provider, mapper);
+        @SuppressWarnings("unchecked")
+        ObjectProvider<OneShotAgentRunner> runnerProvider = mock(ObjectProvider.class);
+        when(runnerProvider.getIfAvailable()).thenReturn(runner);
+        return new AiSummaryPlugin(provider, runnerProvider, mapper);
     }
 
     private static ModelEndpointProvider providerWith(ModelEndpointView endpoint) {
@@ -342,6 +432,12 @@ class AiSummaryPluginTest {
         return new ModelEndpointView(id, ModelEndpointView.KIND_CHAT,
                 ModelEndpointView.PROVIDER_OPENAI, "e2e 对话端点", "http://127.0.0.1:9", null,
                 "fake-chat", null, 5, 0, null, null);
+    }
+
+    private static AnalysisStepInput runnerInput(Map<String, String> config) {
+        return new AnalysisStepInput("rev-1", "mat-1", "标题", "MD", TEXT, outline(),
+                Map.of("source", "manual"), AnalysisContracts.AI_ROUTE_RUNNER, null, config,
+                Map.of());
     }
 
     private static AnalysisStepInput input(Long endpointId, Map<String, String> config) {

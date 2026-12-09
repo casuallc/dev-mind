@@ -100,13 +100,25 @@ function assistantMsg(blocks) {
 // 假进程只能产固定文案，「AI 产物契约解析」类链路无法端到端）。仅 fake 识别。
 let eofResultOverride = null;
 const EOF_RESULT_MARK = '__FAKE_EOF_RESULT__=';
+// CAP-119 FR-17 E2E 钩子：EOF 结果里的 `{{revisionId}}` / `{{firstRef}}` 按本次 stdin
+// 收到的提示词解析——知识分析的证据必须引用服务端生成的修订 ID 与目录 ref，而指令随
+// 资料正文上传时这两者未知。仅 fake 识别；真实 claude 无此替换。
+let promptText = '';
+function resolveEofResult(template) {
+  if (!template || !template.includes('{{')) return template;
+  const revision = /资料修订：(\S+)/.exec(promptText);
+  const ref = /^- (\S+) /m.exec(promptText);
+  return template
+    .split('{{revisionId}}').join(revision ? revision[1] : '')
+    .split('{{firstRef}}').join(ref ? ref[1] : '');
+}
 
 // stdin EOF = 优雅结束（与真实 claude -p 一致）：发 result 后退出；
 // 管道写是异步的，必须等 flush 回调再 exit，否则 Windows 下末行可能被截断
 rl.on('close', () => {
   // 也走闸门：真实 CLI 是「把手头这一回合吐完再读 EOF 退出」，不会把 result 塞进正文中间
   serial(() => process.stdout.write(
-    JSON.stringify(resultFrame(eofResultOverride ?? '任务完成（fake，stdin EOF）。')) + '\n',
+    JSON.stringify(resultFrame(resolveEofResult(eofResultOverride) ?? '任务完成（fake，stdin EOF）。')) + '\n',
     () => process.exit(0)));
 });
 
@@ -121,6 +133,7 @@ rl.on('line', async line => {
   } else if (msg.type === 'input') {
     text = msg.text || '';
   }
+  if (msg.type === 'input' || msg.type === 'user') promptText += text + '\n';
   for (const ln of text.split('\n')) {
     if (ln.startsWith(EOF_RESULT_MARK)) eofResultOverride = ln.slice(EOF_RESULT_MARK.length);
   }

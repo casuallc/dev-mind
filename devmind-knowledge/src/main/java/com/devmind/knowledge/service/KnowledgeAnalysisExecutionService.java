@@ -261,7 +261,8 @@ public class KnowledgeAnalysisExecutionService {
         AnalysisStepInput input = new AnalysisStepInput(revision.getId(), revision.getMaterialId(),
                 revision.getTitle(), revision.getFormat(), base.getBody(), outline,
                 staticFields(revision), step.getAiRoute(), step.getModelEndpointId(),
-                readMap(step.getConfigJson()), inputs.materials(), new LinkedHashMap<>(outputs));
+                step.getTimeoutSeconds(), readMap(step.getConfigJson()), inputs.materials(),
+                new LinkedHashMap<>(outputs));
         String fingerprint = fingerprint(inputs, step);
 
         step.setStatus(KnowledgeAnalysisStepRunEntity.STATUS_RUNNING);
@@ -295,6 +296,8 @@ public class KnowledgeAnalysisExecutionService {
                 step.setAiEndpointId(result.aiEndpointId());
                 step.setAiModel(result.aiModel());
                 step.setAiParamsJson(result.aiParams());
+                // FR-17：Runner 后端的 one-shot 会话 ID 落步骤快照（模型直连为空）
+                step.setAiSessionId(result.aiSessionId());
                 step.setStatus(KnowledgeAnalysisStepRunEntity.STATUS_SUCCEEDED);
                 step.setError(null);
                 step.setFinishedAt(Instant.now());

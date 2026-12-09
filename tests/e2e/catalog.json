@@ -292,6 +292,13 @@
       "cap": "CAP-119"
     },
     {
+      "id": "regression.knowledge-analysis-runner",
+      "test": "Regression.test_knowledge_analysis_runner",
+      "suite": "regression",
+      "owner": "knowledge",
+      "cap": "CAP-119"
+    },
+    {
       "id": "regression.knowledge-analysis-flowback",
       "test": "Regression.test_knowledge_analysis_flowback",
       "suite": "regression",

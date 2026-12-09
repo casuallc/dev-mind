@@ -532,10 +532,30 @@ export default function MaterialDetailDrawer({ materialId, open, onClose, initia
       ),
     },
     {
-      title: '模型',
-      dataIndex: 'aiModel',
-      width: 130,
-      render: (v: string | null) => v ?? '-',
+      title: '路由',
+      dataIndex: 'aiRoute',
+      width: 90,
+      render: (v: string | null) =>
+        v ? (
+          <Tag color={v === 'RUNNER' ? 'purple' : 'default'}>
+            {v === 'RUNNER' ? 'Runner' : '模型直连'}
+          </Tag>
+        ) : (
+          '-'
+        ),
+    },
+    {
+      title: '执行端',
+      key: 'endpoint',
+      width: 220,
+      render: (_, s) =>
+        s.aiSessionId ? (
+          <Typography.Text copyable style={{ fontSize: 12 }} ellipsis>
+            会话 {s.aiSessionId}
+          </Typography.Text>
+        ) : (
+          (s.aiModel ?? '-')
+        ),
     },
     {
       title: '状态',

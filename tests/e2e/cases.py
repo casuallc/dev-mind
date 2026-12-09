@@ -3552,6 +3552,93 @@ exit 1
         self.api.request("POST", "/knowledge-ingest/analysis-runs", {
             "templateVersionId": version_id, "revisionIds": [rev1]}, expected=400)
 
+    def test_knowledge_analysis_runner(self):
+        """CAP-119 FR-17：AI 步骤改走 Agent Runner——发布前校验平台默认节点在线；one-shot
+        只读执行、记录会话 ID，结果仍按 FR-13 校验；Runner 不可用即失败，不回落模型直连。"""
+        token = "E2E-KN-RUNNER-" + uuid.uuid4().hex[:8].upper()
+        key = token.lower()
+        # 证据必须引用服务端生成的修订 ID 与目录 ref，随资料正文上传时未知：fake 在 EOF
+        # 产出阶段按提示词替换 {{revisionId}} / {{firstRef}}（CAP-119 FR-17 E2E 钩子）
+        directive = "__FAKE_EOF_RESULT__=" + json.dumps({
+            "summary": token + " Runner 摘要",
+            "classification": {"businessDomains": ["TECH"], "contentTypes": ["GUIDE"]},
+            "candidates": [{
+                "title": token + " Runner 候选", "conclusion": token + " Runner 结论",
+                "evidence": [{"revisionId": "{{revisionId}}", "locatorType": "SECTION",
+                              "locator": "{{firstRef}}",
+                              "quote": token + " 第一段 ALPHA。"}]}],
+            "pendingReview": []}, ensure_ascii=False)
+        text = (f"# 总览\n\n{token} 第一段 ALPHA。\n\n{directive}\n\n"
+                f"# 配置\n\n{token} 第二段 BETA。\n")
+
+        def create_template(suffix, **step_overrides):
+            step = {"stepKey": "ai", "name": "AI 摘要", "pluginId": "ai-summary",
+                    "pluginVersion": "1", "aiRoute": "RUNNER", "config": {},
+                    "timeoutSeconds": 60, "maxAttempts": 1}
+            step.update(step_overrides)
+            tpl = self.api.request("POST", "/knowledge-ingest/analysis-templates", {
+                "templateKey": key + suffix, "name": token + suffix,
+                "businessDomains": ["TECH"], "contentTypes": ["GUIDE"], "steps": [step]})
+            return tpl["versions"][0]["id"]
+
+        def publish(version_id, expected=200):
+            return self.api.request(
+                "POST", f"/knowledge-ingest/analysis-template-versions/{version_id}/publish",
+                expected=expected)
+
+        # 路由互斥：Runner 路由不能同时钉模型端点
+        self.api.request("POST", "/knowledge-ingest/analysis-templates", {
+            "templateKey": key + "-mix", "name": token + "-mix",
+            "businessDomains": ["TECH"], "contentTypes": ["GUIDE"],
+            "steps": [{"stepKey": "ai", "name": "AI 摘要", "pluginId": "ai-summary",
+                       "pluginVersion": "1", "aiRoute": "RUNNER", "config": {},
+                       "modelEndpointId": 1, "timeoutSeconds": 60, "maxAttempts": 1}]},
+            expected=400)
+
+        # 清零平台默认节点：未配置默认节点发布即失败（不静默切模型直连）
+        for node in self.api.request("GET", "/agent-nodes"):
+            self.api.request("POST", f"/agent-nodes/{node['id']}/unset-default")
+        publish(create_template("-no-node"), expected=400)
+        # 离线节点做默认：同样拒绝发布
+        offline = self._cap104_create_node("e2e-kn-offline-" + uuid.uuid4().hex[:8])
+        self.api.request("POST", f"/agent-nodes/{offline}/default")
+        publish(create_template("-offline"), expected=400)
+
+        # 起 fake runner 并设为平台默认：发布通过
+        node_id = self._cap104_start_runner("e2e-kn-runner-" + uuid.uuid4().hex[:8])
+        self.api.request("POST", f"/agent-nodes/{node_id}/default")
+        self.addCleanup(self.api.request, "POST", f"/agent-nodes/{node_id}/unset-default")
+        version_id = create_template("-ok")
+        publish(version_id)
+
+        receipt = self._kn_submit(token + "-ok", token + " Runner 资料", text,
+                                  analysis_template_version_id=version_id)
+        run = self._kn_wait_analysis_run(receipt["analysisRunId"])
+        self.assertEqual("SUCCEEDED", run["status"])
+        step = run["steps"][0]
+        self.assertEqual("SUCCEEDED", step["status"])
+        self.assertEqual("RUNNER", step["aiRoute"])
+        self.assertTrue(step["aiSessionId"], "Runner 步骤必须记录 one-shot 会话 ID")
+        self.assertIsNone(step["aiEndpointId"])
+        self.assertIsNone(step["aiModel"])
+        params = json.loads(step["aiParams"])
+        self.assertEqual("RUNNER", params["route"])
+        self.assertEqual(step["aiSessionId"], params["sessionId"])
+        self.assertEqual(60, params["timeoutSeconds"])
+        self.assertEqual([], params["sectionRefs"])
+        self.assertEqual("runner-content", params["structuredVia"])
+        self.assertEqual(receipt["revisionId"], params["inputRevisionId"])
+        # 执行痕迹可回溯：one-shot 会话在会话域里查得到
+        session = self.api.request("GET", "/sessions/" + step["aiSessionId"])
+        self.assertEqual(step["aiSessionId"], session["id"])
+        # 结果仍按 FR-13 校验：占位符已替换为真实修订与章节 ref
+        result = self.api.request(
+            "GET", f"/knowledge-ingest/analysis-runs/{receipt['analysisRunId']}/result")
+        self.assertEqual(token + " Runner 摘要", result["summary"])
+        evidence = result["candidates"][0]["evidence"][0]
+        self.assertEqual(receipt["revisionId"], evidence["revisionId"])
+        self.assertEqual("L1", evidence["locator"])
+
     def test_knowledge_analysis_flowback(self):
         """CAP-119 FR-15：分析成果回流——选中候选生成新草稿并保留上游任务、证据与授权
         输入清单；AI 分类只落建议值，草稿仍走 FR-05 审核发布；重跑只新增草稿不改历史。"""

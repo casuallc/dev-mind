@@ -85,6 +85,10 @@ public class KnowledgeAnalysisStepRunEntity {
     @Column(name = "ai_params_json", length = 16_777_216)
     private String aiParamsJson;
 
+    /** FR-17 Runner 后端执行痕迹：one-shot 会话 ID（模型直连/结构化步骤为空）。 */
+    @Column(name = "ai_session_id", length = 64)
+    private String aiSessionId;
+
     @Column(name = "input_fingerprint", length = 64)
     private String inputFingerprint;
 
@@ -140,6 +144,8 @@ public class KnowledgeAnalysisStepRunEntity {
     public void setAiModel(String aiModel) { this.aiModel = aiModel; }
     public String getAiParamsJson() { return aiParamsJson; }
     public void setAiParamsJson(String aiParamsJson) { this.aiParamsJson = aiParamsJson; }
+    public String getAiSessionId() { return aiSessionId; }
+    public void setAiSessionId(String aiSessionId) { this.aiSessionId = aiSessionId; }
     public String getInputFingerprint() { return inputFingerprint; }
     public void setInputFingerprint(String inputFingerprint) { this.inputFingerprint = inputFingerprint; }
     public String getArtifactId() { return artifactId; }

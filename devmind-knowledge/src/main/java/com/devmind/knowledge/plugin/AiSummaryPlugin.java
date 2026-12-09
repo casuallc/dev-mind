@@ -1,5 +1,6 @@
 package com.devmind.knowledge.plugin;
 
+import com.devmind.common.agent.OneShotAgentRunner;
 import com.devmind.common.agent.tool.ToolCall;
 import com.devmind.common.model.ModelEndpointProvider;
 import com.devmind.common.model.ModelEndpointView;
@@ -21,11 +22,19 @@ import java.util.Set;
 /**
  * CAP-119 FR-10/FR-13/FR-14 内置 AI 分析插件：统一的输入、提示词与结构化输出定义。
  *
- * <p>M2 执行端仅模型直连（{@link AnalysisContracts#AI_ROUTE_MODEL}）：通过
- * {@link ModelEndpointProvider} 定位 CHAT 端点（步骤指定端点优先，否则平台默认），缺失/停用/
- * 非对话/假端点一律步骤失败，不静默降级。正文与结构化结果经
- * {@link OpenAiCompatToolChat} 一次调用取得（function calling），模型不支持工具时回落
- * 正文 JSON；不使用会截断正文的 {@code OpenAiCompatChat}。</p>
+ * <p>执行端两条后端，由步骤快照的 {@code aiRoute} 显式选择，不自动切换：</p>
+ * <ul>
+ *   <li>{@link AnalysisContracts#AI_ROUTE_MODEL} 模型直连（M2）：通过
+ *       {@link ModelEndpointProvider} 定位 CHAT 端点（步骤指定端点优先，否则平台默认），缺失/
+ *       停用/非对话/假端点一律步骤失败，不静默降级。正文与结构化结果经
+ *       {@link OpenAiCompatToolChat} 一次调用取得（function calling），模型不支持工具时回落
+ *       正文 JSON；不使用会截断正文的 {@code OpenAiCompatChat}。</li>
+ *   <li>{@link AnalysisContracts#AI_ROUTE_RUNNER} Agent Runner（FR-17）：服务端把授权材料
+ *       内联进 prompt（同样的章节选择与输入预算，超预算报错不截断），经
+ *       {@link OneShotAgentRunner} 在只读（plan）一次性会话中执行；Runner 未装配/启动失败/
+ *       超时即步骤失败，<b>不自动切回模型直连</b>。结果按正文 JSON 解析并走与模型直连相同的
+ *       FR-13 校验（形状、引用存在性、授权范围），会话 ID 落步骤快照。</li>
+ * </ul>
  *
  * <p>输入预算：步骤可用 {@code sectionRefs} 选择主资料目录中的章节（按基础解析的 start/end
  * 精确取文，不做静默截断）；多资料任务下其余授权资料按全文参与，预算按全部正文合计。
@@ -45,10 +54,14 @@ public class AiSummaryPlugin implements KnowledgeAnalysisPlugin, KnowledgeAnalys
     private static final int MAX_QUOTE_CHARS = 100_000;
 
     private final ObjectProvider<ModelEndpointProvider> endpointProvider;
+    private final ObjectProvider<OneShotAgentRunner> runnerProvider;
     private final ObjectMapper mapper;
 
-    public AiSummaryPlugin(ObjectProvider<ModelEndpointProvider> endpointProvider, ObjectMapper mapper) {
+    public AiSummaryPlugin(ObjectProvider<ModelEndpointProvider> endpointProvider,
+                           ObjectProvider<OneShotAgentRunner> runnerProvider,
+                           ObjectMapper mapper) {
         this.endpointProvider = endpointProvider;
+        this.runnerProvider = runnerProvider;
         this.mapper = mapper;
     }
 
@@ -136,13 +149,24 @@ public class AiSummaryPlugin implements KnowledgeAnalysisPlugin, KnowledgeAnalys
 
     @Override
     public AnalysisStepResult execute(AnalysisStepInput input) {
-        if (input.aiRoute() != null && !AnalysisContracts.AI_ROUTE_MODEL.equals(input.aiRoute())) {
+        String route = input.aiRoute() == null ? AnalysisContracts.AI_ROUTE_MODEL
+                : input.aiRoute().trim().toUpperCase(Locale.ROOT);
+        if (!AnalysisContracts.AI_ROUTE_MODEL.equals(route)
+                && !AnalysisContracts.AI_ROUTE_RUNNER.equals(route)) {
             throw new IllegalStateException("AI 执行路由 " + input.aiRoute()
-                    + " 不受支持（M2 仅支持模型直连 MODEL）");
+                    + " 不受支持（仅支持模型直连 MODEL / Agent Runner RUNNER）");
         }
         Settings settings = settings(input.config());
-        ModelEndpointView endpoint = resolveEndpoint(input.modelEndpointId());
         Selection selection = selectMaterials(input, settings);
+        return AnalysisContracts.AI_ROUTE_RUNNER.equals(route)
+                ? runnerExecute(input, settings, selection)
+                : modelExecute(input, settings, selection);
+    }
+
+    /** 模型直连（FR-13）：function calling 一次取结构化结果，端点不可用即失败。 */
+    private AnalysisStepResult modelExecute(AnalysisStepInput input, Settings settings,
+                                            Selection selection) {
+        ModelEndpointView endpoint = resolveEndpoint(input.modelEndpointId());
 
         String system = systemPrompt(input, settings);
         String user = userPrompt(input, selection, settings);
@@ -169,16 +193,8 @@ public class AiSummaryPlugin implements KnowledgeAnalysisPlugin, KnowledgeAnalys
         StructuredResult structured = structured(completion);
         Map<String, Object> body = validate(structured.body(), selection);
 
-        Map<String, Object> outputs = new LinkedHashMap<>();
-        outputs.put(AnalysisContracts.OUTPUT_SUMMARY, body.get("summary"));
-        outputs.put(AnalysisContracts.OUTPUT_CLASSIFICATION, body.get("classification"));
-        outputs.put(AnalysisContracts.OUTPUT_CANDIDATES, body.get("candidates"));
-        outputs.put(AnalysisContracts.OUTPUT_DIFFERENCES, body.get("differences"));
-        outputs.put(AnalysisContracts.OUTPUT_CONFLICTS, body.get("conflicts"));
-        outputs.put(AnalysisContracts.OUTPUT_EVIDENCE_GAPS, body.get("evidenceGaps"));
-        outputs.put(AnalysisContracts.OUTPUT_ANALYSIS, body);
-
         Map<String, Object> params = new LinkedHashMap<>();
+        params.put("route", AnalysisContracts.AI_ROUTE_MODEL);
         params.put("endpointId", endpoint.id());
         params.put("model", endpoint.model());
         params.put("temperature", settings.temperature);
@@ -194,8 +210,67 @@ public class AiSummaryPlugin implements KnowledgeAnalysisPlugin, KnowledgeAnalys
         params.put("finishReason", completion.finishReason());
         params.put("structuredVia", structured.via());
 
-        return new AnalysisStepResult(mapper.writeValueAsString(body), outputs,
-                endpoint.id(), endpoint.model(), mapper.writeValueAsString(params));
+        return new AnalysisStepResult(mapper.writeValueAsString(body), outputs(body),
+                endpoint.id(), endpoint.model(), mapper.writeValueAsString(params), null);
+    }
+
+    /**
+     * Agent Runner（FR-17）：授权材料内联 prompt，只读一次性会话执行；Runner 未装配/启动失败/
+     * 超时即步骤失败，不自动切回模型直连。结果按正文 JSON 解析并走同一套 FR-13 校验。
+     */
+    private AnalysisStepResult runnerExecute(AnalysisStepInput input, Settings settings,
+                                             Selection selection) {
+        OneShotAgentRunner runner = runnerProvider.getIfAvailable();
+        if (runner == null) {
+            throw new IllegalStateException("平台未装配 Agent Runner 执行能力，RUNNER 步骤无法执行"
+                    + "（不自动切回模型直连）");
+        }
+        String prompt = runnerPrompt(input, selection, settings);
+        int estimatedInput = estimateTokens(prompt);
+        if (estimatedInput > settings.maxInputTokens) {
+            throw new IllegalStateException("Runner 输入约 " + estimatedInput + " tokens（已选正文 "
+                    + selection.totalChars() + " 字符），超过步骤预算 "
+                    + settings.maxInputTokens + " tokens；请用 sectionRefs 缩小章节范围或提高"
+                    + " maxInputTokens（正文未截断）");
+        }
+        int timeout = Math.max(10, input.timeoutSeconds());
+        OneShotAgentRunner.Result result;
+        try {
+            result = runner.run(prompt, timeout);
+        } catch (RuntimeException e) {
+            String reason = e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage();
+            throw new IllegalStateException("Agent Runner 执行失败（节点不可用或超时 "
+                    + timeout + "s，不自动切回模型直连）: " + reason, e);
+        }
+        StructuredResult structured = structuredFromRunner(result.summary());
+        Map<String, Object> body = validate(structured.body(), selection);
+
+        Map<String, Object> params = new LinkedHashMap<>();
+        params.put("route", AnalysisContracts.AI_ROUTE_RUNNER);
+        params.put("sessionId", result.sessionId());
+        params.put("timeoutSeconds", timeout);
+        params.put("maxInputTokens", settings.maxInputTokens);
+        params.put("sectionRefs", selection.primary().selected().requestedRefs());
+        params.put("inputRevisionId", input.revisionId());
+        params.put("inputRevisionIds", selection.revisionIds());
+        params.put("inputChars", selection.totalChars());
+        params.put("estimatedInputTokens", estimatedInput);
+        params.put("structuredVia", structured.via());
+
+        return new AnalysisStepResult(mapper.writeValueAsString(body), outputs(body),
+                null, null, mapper.writeValueAsString(params), result.sessionId());
+    }
+
+    private static Map<String, Object> outputs(Map<String, Object> body) {
+        Map<String, Object> outputs = new LinkedHashMap<>();
+        outputs.put(AnalysisContracts.OUTPUT_SUMMARY, body.get("summary"));
+        outputs.put(AnalysisContracts.OUTPUT_CLASSIFICATION, body.get("classification"));
+        outputs.put(AnalysisContracts.OUTPUT_CANDIDATES, body.get("candidates"));
+        outputs.put(AnalysisContracts.OUTPUT_DIFFERENCES, body.get("differences"));
+        outputs.put(AnalysisContracts.OUTPUT_CONFLICTS, body.get("conflicts"));
+        outputs.put(AnalysisContracts.OUTPUT_EVIDENCE_GAPS, body.get("evidenceGaps"));
+        outputs.put(AnalysisContracts.OUTPUT_ANALYSIS, body);
+        return outputs;
     }
 
     /** 端点解析：步骤指定 ID 优先（不回落到默认），否则取平台默认对话端点；不可用即失败。 */
@@ -392,7 +467,73 @@ public class AiSummaryPlugin implements KnowledgeAnalysisPlugin, KnowledgeAnalys
         return prompt.toString();
     }
 
+    /**
+     * Runner 提示词：会话端只读（plan），不假设可调用工具，因此把输出 Schema 与规则直接写进
+     * prompt，要求正文只输出一个 JSON 对象；资料部分复用模型直连的用户提示词（同样的章节选择
+     * 与预算口径）。
+     */
+    private String runnerPrompt(AnalysisStepInput input, Selection selection, Settings settings) {
+        StringBuilder prompt = new StringBuilder();
+        prompt.append("你是知识分析助手，以只读方式一次性执行（plan）：不要读写任何文件、不要调用工具，")
+                .append("只依据下方给定资料完成分析。\n")
+                .append("只输出一个 JSON 对象（不要使用代码围栏，不要输出 JSON 之外的任何说明）。\n")
+                .append("输出必须严格符合以下 JSON Schema：\n")
+                .append(outputSchema()).append('\n')
+                .append("要求：\n")
+                .append("1. summary 为资料摘要；多资料时说明各自主题与关系。\n")
+                .append("2. classification 给出 businessDomains 与 contentTypes 建议（字符串数组）。\n")
+                .append("3. candidates 为候选知识条目，每项含 title、conclusion、evidence（至少一条）；"
+                        + "能确定适用条件时给出 applicability（dimension/operator/value/startValue/"
+                        + "endValue/unit，operator 取 EQ/IN/RANGE/ALL/UNKNOWN），不确定置 needsVerification=true。\n")
+                .append("4. differences 汇总版本或环境差异（type 取 VERSION/ENVIRONMENT/OTHER）；"
+                        + "conflicts 汇总同一条件下的冲突（不要与版本/环境差异混淆）。\n")
+                .append("5. evidenceGaps 列出缺证、解析失败或版本未知的点；这些内容同时放入 pendingReview，"
+                        + "不要编造证据。\n")
+                .append("6. 每条 evidence：revisionId 只能取自下方授权的资料修订（")
+                .append(String.join(", ", input.materials().stream()
+                        .map(AnalysisStepInput.MaterialInput::revisionId).toList()))
+                .append("）；revisionId 只填修订 ID 本身（不含角色等说明）；"
+                        + "locator 必须取自该资料列出的目录引用；quote 为正文原文片段，不得改写。\n")
+                .append("7. 输出必须可被 JSON.parse 直接解析，字符串使用双引号，不得含注释。\n");
+        if (settings.maxTokens != null) {
+            prompt.append("8. 输出 JSON 控制在约 ").append(settings.maxTokens).append(" tokens 以内。\n");
+        }
+        prompt.append('\n').append(userPrompt(input, selection, settings));
+        return prompt.toString();
+    }
+
     // ---------------- 结构化结果 ----------------
+
+    /** Runner 正文：剥离围栏后取 JSON 对象（容忍前后少量说明文字）。 */
+    private StructuredResult structuredFromRunner(String summary) {
+        String content = stripFences(summary);
+        if (content.isBlank()) {
+            throw new IllegalStateException("Agent Runner 未返回分析结果正文");
+        }
+        String json = jsonObject(content);
+        try {
+            Map<String, Object> parsed = mapper.readValue(json, new TypeReference<>() {
+            });
+            if (parsed == null) {
+                throw new IllegalStateException("Agent Runner 返回的结构化结果不是 JSON 对象");
+            }
+            return new StructuredResult(parsed, "runner-content");
+        } catch (RuntimeException e) {
+            if (e instanceof IllegalStateException) {
+                throw e;
+            }
+            throw new IllegalStateException("Agent Runner 返回正文不是合法 JSON 对象: " + clip(content));
+        }
+    }
+
+    private static String jsonObject(String content) {
+        if (content.startsWith("{") && content.endsWith("}")) {
+            return content;
+        }
+        int start = content.indexOf('{');
+        int end = content.lastIndexOf('}');
+        return start >= 0 && end > start ? content.substring(start, end + 1) : content;
+    }
 
     /** 优先取工具调用参数；模型不支持工具时回落正文 JSON（剥离代码围栏）。 */
     private StructuredResult structured(OpenAiCompatToolChat.Completion completion) {

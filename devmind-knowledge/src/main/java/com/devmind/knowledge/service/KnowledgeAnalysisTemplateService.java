@@ -1,5 +1,7 @@
 package com.devmind.knowledge.service;
 
+import com.devmind.common.agent.AgentNodeConnector;
+import com.devmind.common.agent.OneShotAgentRunner;
 import com.devmind.common.exception.DevMindException;
 import com.devmind.common.exception.ErrorCode;
 import com.devmind.common.model.ModelEndpointProvider;
@@ -54,8 +56,9 @@ import java.util.regex.Pattern;
  * <p>M2 提供创建、追加版本、发布；FR-16 补齐停用/回退/删除与试跑差异。版本内容一经创建
  * 不可变：回退以历史版本内容生成新的已发布版本，停用只改状态不改内容，被启用（已发布）
  * 或运行中任务引用的版本禁止删除。发布校验步骤依赖（插件注册、前序插件、输入类型）与 AI
- * 执行端能力（默认对话端点或步骤指定端点可用）；结构化问题在创建草稿时即校验，执行端
- * 能力只在发布时校验——允许先起草模板，待模型端点就绪后再发布。</p>
+ * 执行端能力（MODEL 路由要求默认/指定对话端点可用；FR-17 起 RUNNER 路由要求 Runner 能力已
+ * 装配且平台默认 Agent 节点在线）；结构化问题在创建草稿时即校验，执行端能力只在发布时
+ * 校验——允许先起草模板，待模型端点/Agent 节点就绪后再发布。</p>
  */
 @Service
 public class KnowledgeAnalysisTemplateService {
@@ -79,6 +82,8 @@ public class KnowledgeAnalysisTemplateService {
     private final KnowledgeContentTypeRepository contentTypes;
     private final KnowledgeAnalysisPluginRegistry registry;
     private final ObjectProvider<ModelEndpointProvider> endpointProvider;
+    private final ObjectProvider<OneShotAgentRunner> runnerProvider;
+    private final ObjectProvider<AgentNodeConnector> nodeConnector;
     private final ObjectMapper mapper;
 
     private final Object[] locks = new Object[64];
@@ -90,6 +95,8 @@ public class KnowledgeAnalysisTemplateService {
                                             KnowledgeContentTypeRepository contentTypes,
                                             KnowledgeAnalysisPluginRegistry registry,
                                             ObjectProvider<ModelEndpointProvider> endpointProvider,
+                                            ObjectProvider<OneShotAgentRunner> runnerProvider,
+                                            ObjectProvider<AgentNodeConnector> nodeConnector,
                                             ObjectMapper mapper) {
         this.templates = templates;
         this.versions = versions;
@@ -98,6 +105,8 @@ public class KnowledgeAnalysisTemplateService {
         this.contentTypes = contentTypes;
         this.registry = registry;
         this.endpointProvider = endpointProvider;
+        this.runnerProvider = runnerProvider;
+        this.nodeConnector = nodeConnector;
         this.mapper = mapper;
         for (int i = 0; i < locks.length; i++) {
             locks[i] = new Object();
@@ -474,6 +483,9 @@ public class KnowledgeAnalysisTemplateService {
                 throw bad("步骤 " + stepKey + " 最大尝试次数须在 1~5");
             }
             String aiRoute = normalizeAiRoute(plugin, req.aiRoute(), stepKey);
+            if (AnalysisContracts.AI_ROUTE_RUNNER.equals(aiRoute) && req.modelEndpointId() != null) {
+                throw bad("步骤 " + stepKey + " 使用 Agent Runner 路由，不能同时指定模型端点");
+            }
 
             for (String input : plugin.requiredInputs()) {
                 if (!available.contains(input)) {
@@ -531,29 +543,59 @@ public class KnowledgeAnalysisTemplateService {
         }
     }
 
-    /** AI 步骤发布时必须能解析到可用的对话端点；端点缺失/停用即发布失败，不静默降级。 */
+    /**
+     * AI 步骤发布时必须准备好对应执行端：MODEL 路由要能解析到可用的对话端点，RUNNER 路由要
+     * 有 Runner 能力且平台默认 Agent 节点在线；缺失即发布失败，不静默降级。
+     */
     private void validateExecutionEndpoints(List<StepDefinition> steps) {
-        ModelEndpointProvider provider = endpointProvider.getIfAvailable();
         for (StepDefinition step : steps) {
             KnowledgeAnalysisPlugin plugin = resolvePlugin(step.pluginId(), step.pluginVersion(), step.stepKey());
             if (!AnalysisContracts.TYPE_AI.equals(plugin.type())) {
                 continue;
             }
-            if (provider == null) {
-                throw bad("步骤 " + step.stepKey() + " 为 AI 步骤，但平台未装配模型端点能力");
+            if (AnalysisContracts.AI_ROUTE_RUNNER.equals(step.aiRoute())) {
+                validateRunnerAvailable(step);
+            } else {
+                validateModelEndpoint(step);
             }
-            Optional<ModelEndpointView> endpoint = step.modelEndpointId() != null
-                    ? provider.activeEndpoint(step.modelEndpointId())
-                    : provider.defaultEndpoint(ModelEndpointView.KIND_CHAT);
-            if (endpoint.isEmpty()) {
-                throw bad(step.modelEndpointId() != null
-                        ? "步骤 " + step.stepKey() + " 指定的模型端点不存在或已停用: " + step.modelEndpointId()
-                        : "步骤 " + step.stepKey() + " 为 AI 步骤，但平台未配置默认对话模型端点");
-            }
-            if (!endpoint.get().chat()) {
-                throw bad("步骤 " + step.stepKey() + " 指定的模型端点不是对话端点: "
-                        + endpoint.get().id());
-            }
+        }
+    }
+
+    private void validateModelEndpoint(StepDefinition step) {
+        ModelEndpointProvider provider = endpointProvider.getIfAvailable();
+        if (provider == null) {
+            throw bad("步骤 " + step.stepKey() + " 为 AI 步骤，但平台未装配模型端点能力");
+        }
+        Optional<ModelEndpointView> endpoint = step.modelEndpointId() != null
+                ? provider.activeEndpoint(step.modelEndpointId())
+                : provider.defaultEndpoint(ModelEndpointView.KIND_CHAT);
+        if (endpoint.isEmpty()) {
+            throw bad(step.modelEndpointId() != null
+                    ? "步骤 " + step.stepKey() + " 指定的模型端点不存在或已停用: " + step.modelEndpointId()
+                    : "步骤 " + step.stepKey() + " 为 AI 步骤，但平台未配置默认对话模型端点");
+        }
+        if (!endpoint.get().chat()) {
+            throw bad("步骤 " + step.stepKey() + " 指定的模型端点不是对话端点: "
+                    + endpoint.get().id());
+        }
+    }
+
+    /** FR-17：Runner 路由发布前校验执行能力装配与平台默认节点在线（one-shot 无项目路由）。 */
+    private void validateRunnerAvailable(StepDefinition step) {
+        if (runnerProvider.getIfAvailable() == null) {
+            throw bad("步骤 " + step.stepKey() + " 使用 Agent Runner 路由，但平台未装配 Runner 执行能力");
+        }
+        AgentNodeConnector connector = nodeConnector.getIfAvailable();
+        if (connector == null) {
+            throw bad("步骤 " + step.stepKey() + " 使用 Agent Runner 路由，但平台未装配 Agent 节点能力");
+        }
+        String nodeId = connector.defaultNodeId();
+        if (nodeId == null || nodeId.isBlank()) {
+            throw bad("步骤 " + step.stepKey() + " 使用 Agent Runner 路由，但平台未配置默认 Agent 节点");
+        }
+        if (!connector.isOnline(nodeId)) {
+            throw bad("步骤 " + step.stepKey() + " 使用 Agent Runner 路由，但默认 Agent 节点不在线: "
+                    + nodeId);
         }
     }
 
@@ -616,8 +658,10 @@ public class KnowledgeAnalysisTemplateService {
         }
         String route = trimToNull(raw);
         route = route == null ? AnalysisContracts.AI_ROUTE_MODEL : route.toUpperCase();
-        if (!AnalysisContracts.AI_ROUTE_MODEL.equals(route)) {
-            throw bad("步骤 " + stepKey + " 的 AI 执行路由 " + route + " 不受支持（M2 仅支持模型直连 MODEL）");
+        if (!AnalysisContracts.AI_ROUTE_MODEL.equals(route)
+                && !AnalysisContracts.AI_ROUTE_RUNNER.equals(route)) {
+            throw bad("步骤 " + stepKey + " 的 AI 执行路由 " + route
+                    + " 不受支持（仅支持模型直连 MODEL / Agent Runner RUNNER）");
         }
         return route;
     }

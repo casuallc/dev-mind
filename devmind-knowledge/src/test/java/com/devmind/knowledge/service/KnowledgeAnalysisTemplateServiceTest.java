@@ -1,5 +1,7 @@
 package com.devmind.knowledge.service;
 
+import com.devmind.common.agent.AgentNodeConnector;
+import com.devmind.common.agent.OneShotAgentRunner;
 import com.devmind.common.exception.DevMindException;
 import com.devmind.common.model.ModelEndpointProvider;
 import com.devmind.common.model.ModelEndpointView;
@@ -57,11 +59,14 @@ class KnowledgeAnalysisTemplateServiceTest {
     @Mock KnowledgeBusinessDomainRepository domains;
     @Mock KnowledgeContentTypeRepository contentTypes;
     @Mock ObjectProvider<ModelEndpointProvider> endpointProvider;
+    @Mock ObjectProvider<OneShotAgentRunner> runnerProvider;
+    @Mock ObjectProvider<AgentNodeConnector> nodeConnectorProvider;
 
     private final List<KnowledgeAnalysisTemplateEntity> templateStore = new ArrayList<>();
     private final List<KnowledgeAnalysisTemplateVersionEntity> versionStore = new ArrayList<>();
     private KnowledgeAnalysisTemplateService service;
     private ModelEndpointProvider provider;
+    private AgentNodeConnector connector;
 
     private static final KnowledgeAnalysisPlugin STRUCTURED = plugin("demo-structured", "1",
             AnalysisContracts.TYPE_STRUCTURED, List.of(AnalysisContracts.INPUT_TEXT),
@@ -134,10 +139,16 @@ class KnowledgeAnalysisTemplateServiceTest {
         lenient().when(provider.activeEndpoint(9L)).thenReturn(Optional.empty());
         lenient().when(endpointProvider.getIfAvailable()).thenReturn(provider);
 
+        connector = org.mockito.Mockito.mock(AgentNodeConnector.class);
+        lenient().when(connector.defaultNodeId()).thenReturn("node-1");
+        lenient().when(connector.isOnline("node-1")).thenReturn(true);
+        lenient().when(nodeConnectorProvider.getIfAvailable()).thenReturn(connector);
+        lenient().when(runnerProvider.getIfAvailable()).thenReturn(null);
+
         service = new KnowledgeAnalysisTemplateService(templates, versions, runs, domains, contentTypes,
                 new KnowledgeAnalysisPluginRegistry(List.of(STRUCTURED, AI, DEPENDENT, IMPOSSIBLE_INPUT,
                         missingDep())),
-                endpointProvider, JsonMapper.shared());
+                endpointProvider, runnerProvider, nodeConnectorProvider, JsonMapper.shared());
     }
 
     // ---------------- 创建 / 版本化 ----------------
@@ -303,13 +314,54 @@ class KnowledgeAnalysisTemplateServiceTest {
                 .hasMessageContaining("指定的模型端点不存在或已停用");
     }
 
+    // ---------------- FR-17 Runner 路由 ----------------
+
     @Test
-    void runnerRouteRejectedForM2() {
+    void runnerRouteRejectsPinnedModelEndpoint() {
+        AnalysisStepRequest ai = new AnalysisStepRequest("s1", "AI", "demo-ai", "1", Map.of(),
+                null, null, null, "RUNNER", 1L);
+        assertThatThrownBy(() -> service.create(createRequest("tpl-runner-pin", List.of(ai)), "admin"))
+                .isInstanceOf(DevMindException.class)
+                .hasMessageContaining("不能同时指定模型端点");
+    }
+
+    @Test
+    void publishRunnerTemplateFailsWithoutRunnerCapability() {
         AnalysisStepRequest ai = new AnalysisStepRequest("s1", "AI", "demo-ai", "1", Map.of(),
                 null, null, null, "RUNNER", null);
-        assertThatThrownBy(() -> service.create(createRequest("tpl-runner", List.of(ai)), "admin"))
+        AnalysisTemplateDetailView detail = service.create(
+                createRequest("tpl-runner-nocap", List.of(ai)), "admin");
+        assertThatThrownBy(() -> service.publish(detail.versions().get(0).id(), null, "admin"))
                 .isInstanceOf(DevMindException.class)
-                .hasMessageContaining("仅支持模型直连");
+                .hasMessageContaining("未装配 Runner 执行能力");
+    }
+
+    @Test
+    void publishRunnerTemplateFailsWhenDefaultNodeOffline() {
+        when(runnerProvider.getIfAvailable())
+                .thenReturn(org.mockito.Mockito.mock(OneShotAgentRunner.class));
+        when(connector.isOnline("node-1")).thenReturn(false);
+        AnalysisStepRequest ai = new AnalysisStepRequest("s1", "AI", "demo-ai", "1", Map.of(),
+                null, null, null, "RUNNER", null);
+        AnalysisTemplateDetailView detail = service.create(
+                createRequest("tpl-runner-offline", List.of(ai)), "admin");
+        assertThatThrownBy(() -> service.publish(detail.versions().get(0).id(), null, "admin"))
+                .isInstanceOf(DevMindException.class)
+                .hasMessageContaining("默认 Agent 节点不在线");
+    }
+
+    @Test
+    void publishRunnerTemplateSucceedsWhenRunnerReadyAndNodeOnline() {
+        when(runnerProvider.getIfAvailable())
+                .thenReturn(org.mockito.Mockito.mock(OneShotAgentRunner.class));
+        AnalysisStepRequest ai = new AnalysisStepRequest("s1", "AI", "demo-ai", "1", Map.of(),
+                null, null, null, "RUNNER", null);
+        AnalysisTemplateDetailView detail = service.create(
+                createRequest("tpl-runner-ok", List.of(ai)), "admin");
+        AnalysisTemplateVersionView published = service.publish(detail.versions().get(0).id(), null, "admin");
+        assertThat(published.status()).isEqualTo(KnowledgeAnalysisTemplateVersionEntity.STATUS_PUBLISHED);
+        assertThat(published.steps().get(0).aiRoute()).isEqualTo(AnalysisContracts.AI_ROUTE_RUNNER);
+        assertThat(published.steps().get(0).modelEndpointId()).isNull();
     }
 
     // ---------------- FR-16 停用 / 回退 / 删除 / 试跑差异 ----------------

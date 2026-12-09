@@ -442,7 +442,11 @@ function TemplateEditorDrawer({
           timeoutSeconds: s.timeoutSeconds ?? 300,
           maxAttempts: s.maxAttempts ?? 1,
           aiRoute: plugin.type === 'AI' ? s.aiRoute ?? 'MODEL' : null,
-          modelEndpointId: plugin.type === 'AI' ? s.modelEndpointId ?? null : null,
+          // RUNNER 路由不接受模型端点（后端显式校验），切换后旧值不随请求提交
+          modelEndpointId:
+            plugin.type === 'AI' && (s.aiRoute ?? 'MODEL') === 'MODEL'
+              ? s.modelEndpointId ?? null
+              : null,
         }
       })
 
@@ -606,6 +610,7 @@ function StepEditor({
   const step = Form.useWatch(['steps', index], form) as EditorStep | undefined
   const selected = options.find((o) => o.value === step?.pluginRef)?.plugin
   const isAi = selected?.type === 'AI'
+  const isRunner = isAi && step?.aiRoute === 'RUNNER'
 
   return (
     <Card
@@ -670,7 +675,7 @@ function StepEditor({
             <InputNumber min={1} max={5} style={{ width: '100%' }} placeholder="1" />
           </Form.Item>
         </Col>
-        {isAi && (
+        {isAi && !isRunner && (
           <Col span={6}>
             <Form.Item name={[index, 'modelEndpointId']} label="模型端点 ID（空=平台默认）">
               <InputNumber min={1} style={{ width: '100%' }} placeholder="默认对话端点" />
@@ -682,12 +687,19 @@ function StepEditor({
         <Row gutter={12}>
           <Col span={6}>
             <Form.Item name={[index, 'aiRoute']} label="AI 执行路由">
-              <Select options={[{ value: 'MODEL', label: '模型直连（M2）' }]} />
+              <Select
+                options={[
+                  { value: 'MODEL', label: '模型直连' },
+                  { value: 'RUNNER', label: 'Agent Runner（只读）' },
+                ]}
+              />
             </Form.Item>
           </Col>
           <Col span={18}>
             <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-              发布时要求默认对话端点或指定端点可用；端点缺失/停用即发布失败，不会静默降级。
+              {isRunner
+                ? '发布时要求 Runner 能力已装配且平台默认 Agent 节点在线；Runner 不可用或超时即步骤失败，不自动切回模型直连。'
+                : '发布时要求默认对话端点或指定端点可用；端点缺失/停用即发布失败，不会静默降级。'}
             </Typography.Text>
           </Col>
         </Row>
@@ -1365,6 +1377,26 @@ function TrialResult({ trial }: { trial: AnalysisTrialView }) {
             key: 'plugin',
             width: 200,
             render: (_: unknown, s) => `${s.pluginId}@${s.pluginVersion}`,
+          },
+          {
+            title: '路由',
+            dataIndex: 'aiRoute',
+            width: 100,
+            render: (v: string | null) =>
+              v ? <Tag color={v === 'RUNNER' ? 'purple' : 'default'}>{v === 'RUNNER' ? 'Runner' : '模型直连'}</Tag> : '—',
+          },
+          {
+            title: 'Runner 会话',
+            dataIndex: 'aiSessionId',
+            width: 180,
+            render: (v: string | null) =>
+              v ? (
+                <Typography.Text copyable style={{ fontSize: 12 }} ellipsis>
+                  {v}
+                </Typography.Text>
+              ) : (
+                '—'
+              ),
           },
           {
             title: '状态',
