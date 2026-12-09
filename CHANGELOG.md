@@ -11,6 +11,25 @@
 
 <!-- 可选：在此人工起草下一版公告，打包时优先转正并清空；留空则按提交记录自动生成。 -->
 
+## [0.1.0-20261209+ea60a04] - 2026-12-09
+
+- 提交：ea60a04
+- 关联：CAP-119
+
+### 新增
+
+- **knowledge**：CAP-119 M3 FR-19 批量分析任务与逐项清单（ea60a04）
+- **knowledge**：CAP-119 M3 FR-18 输入指纹复用与受影响重算（f44b9ec）
+- **knowledge**：CAP-119 M3 FR-17 Agent Runner 后端（ac37e17）
+- **knowledge**：CAP-119 M3 FR-16 模板版本治理（22ab181）
+- **knowledge**：CAP-119 M2 FR-15 分析成果回流审核（8b0970a）
+- **knowledge**：CAP-119 M2 FR-14 内容理解与多资料分析（d6ad795）
+- **knowledge**：CAP-119 M2 FR-13 模型直连与结构化结果（e2b568a）
+- **knowledge**：CAP-119 M2 FR-12 顺序执行、失败恢复与产物（0f038ca）
+- **knowledge**：CAP-119 M2 FR-11 录入选链与任务固化（a139c70）
+- **knowledge**：CAP-119 M2 FR-10 分析插件与线性模板发布（ea42bde）
+- **knowledge**：CAP-119 M1 来源同步全链路 E2E 用例（ad8befa）
+
 ## [0.1.0-20261208+89f5ae0] - 2026-12-08
 
 - 提交：89f5ae0
