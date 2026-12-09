@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import {
   Button,
+  Collapse,
   Drawer,
   Form,
   Input,
@@ -229,8 +230,8 @@ export default function SubmitMaterialDrawer({ open, onClose, onSubmitted }: Pro
       }
     >
       <Typography.Paragraph type="secondary">
-        手工资料经统一接收网关登记为受管原件与资料修订：同来源同记录重提按源修订/内容摘要判重，
-        同幂等键重复请求返回既有修订。分类留空时标记待确认，稍后可在审核流程中补充。
+        填标题、选文件（或粘贴文本）即可提交，其余都有默认值；分类留空会标记待确认，可稍后补充。
+        提交后自动解析，下一步在资料详情页发起 AI 分析。
       </Typography.Paragraph>
       <Form
         form={form}
@@ -294,20 +295,7 @@ export default function SubmitMaterialDrawer({ open, onClose, onSubmitted }: Pro
           </>
         )}
 
-        <Form.Item name="sourceRecordId" label="来源记录 ID" extra="留空由网关分配；同来源同记录 ID 后续提交视为同一资料的修订。">
-          <Input placeholder="留空自动分配" />
-        </Form.Item>
-        <Form.Item name="sourceRevision" label="来源修订号" extra="同一资料下源修订号唯一；内容与源修订冲突会登记接收异常。">
-          <Input placeholder="如 v2.3 / 2026-11-30" />
-        </Form.Item>
-        <Form.Item name="sourceUrl" label="原始链接">
-          <Input placeholder="https://…" />
-        </Form.Item>
-        <Form.Item name="sourceLocation" label="来源位置">
-          <Input placeholder="如 /docs/runner-guide.md#L12" />
-        </Form.Item>
-
-        <Form.Item name="businessDomains" label="业务领域（可多选）">
+        <Form.Item name="businessDomains" label="业务领域（可多选，可留空）">
           <Select
             mode="multiple"
             allowClear
@@ -315,7 +303,7 @@ export default function SubmitMaterialDrawer({ open, onClose, onSubmitted }: Pro
             options={classifications.businessDomains.map((c) => ({ value: c.code, label: `${c.name}（${c.code}）` }))}
           />
         </Form.Item>
-        <Form.Item name="contentTypes" label="知识内容类型（可多选）">
+        <Form.Item name="contentTypes" label="知识内容类型（可多选，可留空）">
           <Select
             mode="multiple"
             allowClear
@@ -323,54 +311,81 @@ export default function SubmitMaterialDrawer({ open, onClose, onSubmitted }: Pro
             options={classifications.contentTypes.map((c) => ({ value: c.code, label: `${c.name}（${c.code}）` }))}
           />
         </Form.Item>
-        <Form.Item
-          name="analysisTemplateVersionId"
-          label="分析链"
-          extra="不选 = 基础解析（仅结构解析）；推荐按内容类型优先、业务领域其次排序，混合内容按模板发布的步骤顺序执行。"
-        >
-          <Select
-            allowClear
-            loading={recommendLoading}
-            placeholder="基础解析（仅解析结构与章节）"
-            options={recommendations.map((r) => ({
-              value: r.templateVersionId,
-              label: `${r.templateName} v${r.templateVersion}（内容类型命中 ${r.contentTypeMatches} 项）`,
-            }))}
-          />
-        </Form.Item>
-        {selectedRecommendation && (
-          <Typography.Paragraph type="secondary" style={{ marginTop: -12 }}>
-            流程：{selectedRecommendation.description || '按模板步骤顺序执行'}
-            {selectedRecommendation.matchedContentTypes.length > 0
-              ? `；命中内容类型 ${selectedRecommendation.matchedContentTypes.join('、')}`
-              : ''}
-            {selectedRecommendation.matchedBusinessDomains.length > 0
-              ? `；命中业务领域 ${selectedRecommendation.matchedBusinessDomains.join('、')}`
-              : ''}
-          </Typography.Paragraph>
-        )}
-        <Form.Item name="tags" label="标签">
-          <Select mode="tags" tokenSeparators={[',']} placeholder="回车添加标签" />
-        </Form.Item>
 
-        <Form.Item name="accessMode" label="访问范围">
-          <Radio.Group options={ACCESS_MODE_OPTIONS} />
-        </Form.Item>
-        {accessMode === 'PROJECT' && (
-          <Form.Item
-            name="projectId"
-            label="所属项目"
-            rules={[{ required: true, message: '项目范围资料必须选择项目' }]}
-          >
-            <Select showSearch optionFilterProp="label" options={projectOptions} placeholder="选择项目" />
-          </Form.Item>
-        )}
-        <Form.Item name="sensitivity" label="敏感级" extra="采纳接收来源的最高敏感级；未声明默认严格受限。">
-          <Select options={SENSITIVITY_OPTIONS} />
-        </Form.Item>
-        <Form.Item name="maintainer" label="维护人" extra="留空默认当前登录人；维护人恒可读可管理。">
-          <Input placeholder="留空默认当前用户" />
-        </Form.Item>
+        {/* CAP-120 FR-04 高级选项默认折叠：来源信息 / 分析链 / 权限类字段按需展开 */}
+        <Collapse
+          ghost
+          items={[
+            {
+              key: 'advanced',
+              label: '高级选项（来源信息、分析链、访问范围）',
+              children: (
+                <>
+                  <Form.Item name="sourceRecordId" label="来源记录 ID" extra="留空由网关分配；同来源同记录 ID 后续提交视为同一资料的修订。">
+                    <Input placeholder="留空自动分配" />
+                  </Form.Item>
+                  <Form.Item name="sourceRevision" label="来源修订号" extra="同一资料下源修订号唯一；内容与源修订冲突会登记接收异常。">
+                    <Input placeholder="如 v2.3 / 2026-11-30" />
+                  </Form.Item>
+                  <Form.Item name="sourceUrl" label="原始链接">
+                    <Input placeholder="https://…" />
+                  </Form.Item>
+                  <Form.Item name="sourceLocation" label="来源位置">
+                    <Input placeholder="如 /docs/runner-guide.md#L12" />
+                  </Form.Item>
+                  <Form.Item
+                    name="analysisTemplateVersionId"
+                    label="分析链"
+                    extra="不选 = 基础解析（仅结构解析）；推荐按内容类型优先、业务领域其次排序，混合内容按模板发布的步骤顺序执行。"
+                  >
+                    <Select
+                      allowClear
+                      loading={recommendLoading}
+                      placeholder="基础解析（仅解析结构与章节）"
+                      options={recommendations.map((r) => ({
+                        value: r.templateVersionId,
+                        label: `${r.templateName} v${r.templateVersion}（内容类型命中 ${r.contentTypeMatches} 项）`,
+                      }))}
+                    />
+                  </Form.Item>
+                  {selectedRecommendation && (
+                    <Typography.Paragraph type="secondary" style={{ marginTop: -12 }}>
+                      流程：{selectedRecommendation.description || '按模板步骤顺序执行'}
+                      {selectedRecommendation.matchedContentTypes.length > 0
+                        ? `；命中内容类型 ${selectedRecommendation.matchedContentTypes.join('、')}`
+                        : ''}
+                      {selectedRecommendation.matchedBusinessDomains.length > 0
+                        ? `；命中业务领域 ${selectedRecommendation.matchedBusinessDomains.join('、')}`
+                        : ''}
+                    </Typography.Paragraph>
+                  )}
+                  <Form.Item name="tags" label="标签">
+                    <Select mode="tags" tokenSeparators={[',']} placeholder="回车添加标签" />
+                  </Form.Item>
+
+                  <Form.Item name="accessMode" label="访问范围">
+                    <Radio.Group options={ACCESS_MODE_OPTIONS} />
+                  </Form.Item>
+                  {accessMode === 'PROJECT' && (
+                    <Form.Item
+                      name="projectId"
+                      label="所属项目"
+                      rules={[{ required: true, message: '项目范围资料必须选择项目' }]}
+                    >
+                      <Select showSearch optionFilterProp="label" options={projectOptions} placeholder="选择项目" />
+                    </Form.Item>
+                  )}
+                  <Form.Item name="sensitivity" label="敏感级" extra="采纳接收来源的最高敏感级；未声明默认严格受限。">
+                    <Select options={SENSITIVITY_OPTIONS} />
+                  </Form.Item>
+                  <Form.Item name="maintainer" label="维护人" extra="留空默认当前登录人；维护人恒可读可管理。">
+                    <Input placeholder="留空默认当前用户" />
+                  </Form.Item>
+                </>
+              ),
+            },
+          ]}
+        />
       </Form>
     </Drawer>
   )

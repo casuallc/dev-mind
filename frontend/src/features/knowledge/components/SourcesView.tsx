@@ -14,6 +14,7 @@ import {
   Radio,
   Select,
   Space,
+  Steps,
   Switch,
   Table,
   Tag,
@@ -266,6 +267,10 @@ function SourceEditorDrawer({
   const [testing, setTesting] = useState(false)
   const [previewing, setPreviewing] = useState(false)
   const editing = record != null
+  // CAP-120 FR-04 新建态三步向导：选插件 → 连接配置 → 保存后在本页测试与预览；编辑态保持单表单
+  const [step, setStep] = useState(0)
+  const [created, setCreated] = useState<SourceInstanceView | null>(null)
+  const liveRecord = record ?? created
 
   const pluginId = Form.useWatch('pluginId', form) as string | undefined
   const accessMode = Form.useWatch('defaultAccessMode', form) as string | undefined
@@ -275,6 +280,8 @@ function SourceEditorDrawer({
     if (!open) return
     setTestResult(null)
     setPreview(null)
+    setStep(0)
+    setCreated(null)
     if (record) {
       const config = parseJsonObject(record.configJson)
       const mapping = parseJsonObject(record.mappingJson)
@@ -340,11 +347,12 @@ function SourceEditorDrawer({
       if (editing) {
         await updateSource(record.id, body)
         message.success('来源已更新')
+        onSaved()
       } else {
-        await createSource(body)
-        message.success('来源已创建')
+        const createdRecord = await createSource(body)
+        message.success('来源已创建，可在下方连接测试与预览')
+        setCreated(createdRecord)
       }
-      onSaved()
     } catch (e) {
       message.error(`保存失败：${(e as Error).message}`)
     } finally {
@@ -353,10 +361,10 @@ function SourceEditorDrawer({
   }
 
   const onTest = async () => {
-    if (!record) return
+    if (!liveRecord) return
     setTesting(true)
     try {
-      setTestResult(await testSource(record.id))
+      setTestResult(await testSource(liveRecord.id))
     } catch (e) {
       setTestResult({ ok: false, message: (e as Error).message })
     } finally {
@@ -365,10 +373,10 @@ function SourceEditorDrawer({
   }
 
   const onPreview = async () => {
-    if (!record) return
+    if (!liveRecord) return
     setPreviewing(true)
     try {
-      setPreview(await previewSource(record.id, 20))
+      setPreview(await previewSource(liveRecord.id, 20))
     } catch (e) {
       message.error(`预览失败：${(e as Error).message}`)
     } finally {
@@ -376,52 +384,109 @@ function SourceEditorDrawer({
     }
   }
 
+  // 向导已创建来源后关闭 = 完成，需走 onSaved 刷新列表
+  const close = () => {
+    if (created) onSaved()
+    else onClose()
+  }
+
+  // 向导「下一步」只校验当前步字段；配置项是嵌套名路径
+  const next = async () => {
+    if (step === 0) {
+      await form.validateFields(['pluginId', 'sourceKey', 'name'])
+    } else if (step === 1) {
+      const names: (string | string[])[] = (plugin?.configSchema ?? [])
+        .filter((f) => f.required)
+        .map((f) => ['config', f.key])
+      if (accessMode === 'PROJECT') names.push('projectId')
+      if (names.length > 0) await form.validateFields(names)
+    }
+    setStep((s) => s + 1)
+  }
+
   return (
     <Drawer
       title={editing ? `编辑来源：${record.name}` : '新建来源'}
       width={DRAWER_DEFAULT}
       open={open}
-      onClose={onClose}
+      onClose={close}
       destroyOnHidden
       footer={
-        <Space style={{ display: 'flex', justifyContent: 'flex-end' }}>
-          <Button onClick={onClose}>取消</Button>
-          <Button type="primary" loading={saving} onClick={() => void onSave()}>
-            保存
-          </Button>
-        </Space>
+        editing ? (
+          <Space style={{ display: 'flex', justifyContent: 'flex-end' }}>
+            <Button onClick={close}>取消</Button>
+            <Button type="primary" loading={saving} onClick={() => void onSave()}>
+              保存
+            </Button>
+          </Space>
+        ) : created ? (
+          <Space style={{ display: 'flex', justifyContent: 'flex-end' }}>
+            <Button type="primary" onClick={close}>
+              完成
+            </Button>
+          </Space>
+        ) : (
+          <Space style={{ display: 'flex', justifyContent: 'flex-end' }}>
+            {step === 0 ? (
+              <Button onClick={close}>取消</Button>
+            ) : (
+              <Button onClick={() => setStep(step - 1)}>上一步</Button>
+            )}
+            {step < 2 ? (
+              <Button type="primary" onClick={() => void next().catch(() => undefined)}>
+                下一步
+              </Button>
+            ) : (
+              <Button type="primary" loading={saving} onClick={() => void onSave().catch(() => undefined)}>
+                创建来源
+              </Button>
+            )}
+          </Space>
+        )
       }
     >
+      {!editing && (
+        <Steps
+          size="small"
+          current={step}
+          items={[{ title: '选插件' }, { title: '连接配置' }, { title: '测试与预览' }]}
+          style={{ marginBottom: 16 }}
+        />
+      )}
       <Form form={form} layout="vertical" preserve={false}>
-        <Form.Item
-          name="pluginId"
-          label="采集插件"
-          rules={[{ required: true, message: '请选择采集插件' }]}
-        >
-          <Select
-            disabled={editing}
-            options={plugins.map((p) => ({
-              value: p.pluginId,
-              label: `${p.pluginId}@${p.version}${p.supportsCollect ? '' : '（不支持拉取）'}`,
-            }))}
-            placeholder="选择采集插件"
-          />
-        </Form.Item>
-        <Form.Item
-          name="sourceKey"
-          label="来源标识（sourceKey）"
-          rules={[{ required: true, message: '请输入来源标识' }]}
-          extra="同一插件下唯一，创建后不可改"
-        >
-          <Input disabled={editing} placeholder="如 GITLAB-WIKI-MAIN" />
-        </Form.Item>
-        <Form.Item name="name" label="名称" rules={[{ required: true, message: '请输入名称' }]}>
-          <Input />
-        </Form.Item>
-        <Form.Item name="maintainer" label="维护人">
-          <Input placeholder="同步运行以维护人身份登记条目" />
-        </Form.Item>
-        <Form.Item name="triggerMode" label="触发方式">
+        {/* 向导按步显隐分组（display:none 保持字段挂载，已填值不丢） */}
+        <div style={!editing && step !== 0 ? { display: 'none' } : undefined}>
+          <Form.Item
+            name="pluginId"
+            label="采集插件"
+            rules={[{ required: true, message: '请选择采集插件' }]}
+          >
+            <Select
+              disabled={editing}
+              options={plugins.map((p) => ({
+                value: p.pluginId,
+                label: `${p.pluginId}@${p.version}${p.supportsCollect ? '' : '（不支持拉取）'}`,
+              }))}
+              placeholder="选择采集插件"
+            />
+          </Form.Item>
+          <Form.Item
+            name="sourceKey"
+            label="来源标识（sourceKey）"
+            rules={[{ required: true, message: '请输入来源标识' }]}
+            extra="同一插件下唯一，创建后不可改"
+          >
+            <Input disabled={editing} placeholder="如 GITLAB-WIKI-MAIN" />
+          </Form.Item>
+          <Form.Item name="name" label="名称" rules={[{ required: true, message: '请输入名称' }]}>
+            <Input />
+          </Form.Item>
+          <Form.Item name="maintainer" label="维护人">
+            <Input placeholder="同步运行以维护人身份登记条目" />
+          </Form.Item>
+        </div>
+        <div style={!editing && step !== 1 ? { display: 'none' } : undefined}>
+          <Form.Item name="triggerMode" label="触发方式">
           <Radio.Group
             options={[
               { value: 'MANUAL', label: '手动触发' },
@@ -479,9 +544,29 @@ function SourceEditorDrawer({
             />
           </Form.Item>
         )}
+        </div>
       </Form>
 
-      {editing && plugin?.supportsCollect && (
+      {!editing && step === 2 && !created && (
+        <Alert
+          style={{ marginBottom: 12 }}
+          type="info"
+          showIcon
+          message="确认后点「创建来源」"
+          description="创建成功后可直接在本页做连接测试与预览，确认无误再离开。"
+        />
+      )}
+      {!editing && step === 2 && created && (
+        <Alert
+          style={{ marginBottom: 12 }}
+          type="success"
+          showIcon
+          message={`来源「${created.name}」已创建`}
+          description="可在下方做连接测试与预览；也可稍后在列表点「编辑」调整。"
+        />
+      )}
+
+      {(editing || created != null) && plugin?.supportsCollect && (
         <>
           <Space style={{ marginBottom: 12 }}>
             <Button loading={testing} onClick={() => void onTest()}>
