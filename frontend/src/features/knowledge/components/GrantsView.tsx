@@ -149,7 +149,11 @@ export default function GrantsView({ ref }: { ref?: Ref<GrantsViewHandle> }) {
           emptyText: (
             <Empty
               image={Empty.PRESENTED_IMAGE_SIMPLE}
-              description={canManageGrant ? '暂无资料' : '无权管理资料授权'}
+              description={
+                canManageGrant
+                  ? '暂无资料；先在「资料」页签提交资料，再回这里按资料管理授权'
+                  : '无权管理资料授权'
+              }
             />
           ),
         }}

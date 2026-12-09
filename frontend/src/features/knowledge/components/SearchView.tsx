@@ -29,12 +29,13 @@ import MaterialDetailDrawer from './MaterialDetailDrawer'
 import ItemDetailDrawer from './ItemDetailDrawer'
 import ItemEditorDrawer from './ItemEditorDrawer'
 
+// CAP-120 FR-05 状态选项中文 label，不出现裸枚举
 const STATUS_OPTIONS = [
-  { value: 'ACTIVE', label: 'ACTIVE（资料有效）' },
-  { value: 'ARCHIVED', label: 'ARCHIVED（归档）' },
-  { value: 'DRAFT', label: 'DRAFT（草稿）' },
-  { value: 'PENDING_REVIEW', label: 'PENDING_REVIEW（待审核）' },
-  { value: 'PUBLISHED', label: 'PUBLISHED（已发布）' },
+  { value: 'ACTIVE', label: '资料有效' },
+  { value: 'ARCHIVED', label: '已归档' },
+  { value: 'DRAFT', label: '草稿' },
+  { value: 'PENDING_REVIEW', label: '待审核' },
+  { value: 'PUBLISHED', label: '已发布' },
 ]
 
 interface FilterState {
