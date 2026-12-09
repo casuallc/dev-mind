@@ -60,4 +60,17 @@ public final class KnowledgeAnalysisCommands {
     /** FR-16 版本回退：note 可选，缺省记「回退自 vN」。 */
     public record RollbackRequest(String note) {
     }
+
+    /**
+     * FR-19 批量分析：revisionIds 与 materialIds 至少给一项（materialIds 取各资料最新修订）；
+     * concurrency 缺省取服务端默认值（1~上限）。
+     */
+    public record AnalysisBatchCreateRequest(String templateVersionId, List<String> revisionIds,
+                                             List<String> materialIds, String name,
+                                             Integer concurrency) {
+    }
+
+    /** FR-19 条目重试：itemIds 为空=重试批次内全部失败/跳过条目。 */
+    public record AnalysisBatchRetryRequest(List<String> itemIds) {
+    }
 }

@@ -45,6 +45,7 @@ import {
   rollbackAnalysisTemplateVersion,
   trialAnalysisTemplateVersion,
 } from '../api'
+import BatchAnalysisDrawer from './BatchAnalysisDrawer'
 import type {
   AnalysisPluginView,
   AnalysisStepRequest,
@@ -75,6 +76,7 @@ import {
 export interface AnalysisViewHandle {
   reload: () => void
   create: () => void
+  batch: () => void
 }
 
 interface EditorState {
@@ -111,6 +113,7 @@ const AnalysisView = forwardRef<AnalysisViewHandle>(function AnalysisView(_props
   const [editor, setEditor] = useState<EditorState>({ open: false, template: null, base: null })
   const [detailId, setDetailId] = useState<string | null>(null)
   const [pluginCatalogOpen, setPluginCatalogOpen] = useState(false)
+  const [batchOpen, setBatchOpen] = useState(false)
 
   const load = useCallback(async () => {
     setLoading(true)
@@ -138,7 +141,11 @@ const AnalysisView = forwardRef<AnalysisViewHandle>(function AnalysisView(_props
     setEditor({ open: true, template: null, base: null })
   }, [])
 
-  useImperativeHandle(ref, () => ({ reload: () => void load(), create: openCreate }), [load, openCreate])
+  useImperativeHandle(
+    ref,
+    () => ({ reload: () => void load(), create: openCreate, batch: () => setBatchOpen(true) }),
+    [load, openCreate],
+  )
 
   const openNewVersion = async (template: AnalysisTemplateView) => {
     try {
@@ -303,6 +310,8 @@ const AnalysisView = forwardRef<AnalysisViewHandle>(function AnalysisView(_props
           setEditor({ open: true, template, base })
         }}
       />
+
+      <BatchAnalysisDrawer open={batchOpen} onClose={() => setBatchOpen(false)} />
 
       <Drawer
         title="分析插件目录"

@@ -962,6 +962,76 @@ export const ANALYSIS_TRIAL_DIFF_COLOR: Record<string, string> = {
   CHANGED: 'orange',
   UNCHANGED: 'default',
 }
+// ---------------- M3 批量与多资料任务（FR-19） ----------------
+
+/** 批次汇总：进度计数 + 可重试状态；PARTIAL=部分失败，绝不代表全量成功。 */
+export interface AnalysisBatchSummaryView {
+  id: string
+  name: string
+  templateId: string
+  templateKey: string
+  templateVersion: number
+  templateVersionId: string
+  status: string // QUEUED / RUNNING / SUCCEEDED / PARTIAL / FAILED
+  concurrency: number
+  total: number
+  pending: number
+  running: number
+  succeeded: number
+  failed: number
+  skipped: number
+  retryable: boolean
+  createdBy: string | null
+  createdAt: string
+  startedAt: string | null
+  finishedAt: string | null
+  error: string | null
+}
+
+/** 批次逐项记录：读取/执行结果、失败或跳过原因、对应分析运行。 */
+export interface AnalysisBatchItemView {
+  id: string
+  position: number
+  revisionId: string | null
+  materialId: string | null
+  title: string | null
+  status: string // PENDING / RUNNING / SUCCEEDED / FAILED / SKIPPED
+  reason: string | null
+  runId: string | null
+  runStatus: string | null
+  attempts: number
+  startedAt: string | null
+  finishedAt: string | null
+}
+
+export interface AnalysisBatchDetailView {
+  batch: AnalysisBatchSummaryView
+  items: AnalysisBatchItemView[]
+}
+
+export interface AnalysisBatchCreateRequest {
+  templateVersionId: string
+  revisionIds?: string[]
+  materialIds?: string[]
+  name?: string
+  concurrency?: number
+}
+
+export const ANALYSIS_BATCH_STATUS_LABEL: Record<string, string> = {
+  QUEUED: '排队中',
+  RUNNING: '执行中',
+  SUCCEEDED: '全部成功',
+  PARTIAL: '部分失败',
+  FAILED: '失败',
+}
+export const ANALYSIS_BATCH_STATUS_COLOR: Record<string, string> = {
+  QUEUED: 'default',
+  RUNNING: 'processing',
+  SUCCEEDED: 'green',
+  PARTIAL: 'orange',
+  FAILED: 'red',
+}
+
 export const ANALYSIS_STEP_FIELD_LABEL: Record<string, string> = {
   name: '名称',
   order: '顺序',

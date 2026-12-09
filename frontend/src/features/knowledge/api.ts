@@ -1,6 +1,9 @@
 // CAP-119 M0 知识收集/分析 REST 客户端：网关 /api/knowledge-ingest。
 import { api } from '../../shared/api/client'
 import type {
+  AnalysisBatchCreateRequest,
+  AnalysisBatchDetailView,
+  AnalysisBatchSummaryView,
   AnalysisPluginView,
   AnalysisRecommendationView,
   AnalysisResultView,
@@ -325,3 +328,21 @@ export const flowBackAnalysisDrafts = (runId: string, candidateIndexes?: number[
 
 export const getAnalysisResult = (runId: string) =>
   api.get<AnalysisResultView>(`${BASE}/analysis-runs/${encodeURIComponent(runId)}/result`)
+
+// ---------------- FR-19 批量分析 ----------------
+
+export const listAnalysisBatches = () =>
+  api.get<AnalysisBatchSummaryView[]>(`${BASE}/analysis-batches`)
+
+export const getAnalysisBatch = (batchId: string) =>
+  api.get<AnalysisBatchDetailView>(`${BASE}/analysis-batches/${encodeURIComponent(batchId)}`)
+
+export const createAnalysisBatch = (body: AnalysisBatchCreateRequest) =>
+  api.post<AnalysisBatchDetailView>(`${BASE}/analysis-batches`, body)
+
+/** itemIds 为空=重试该批次全部失败/跳过条目。 */
+export const retryAnalysisBatch = (batchId: string, itemIds?: string[]) =>
+  api.post<AnalysisBatchDetailView>(
+    `${BASE}/analysis-batches/${encodeURIComponent(batchId)}/retry`,
+    { itemIds: itemIds ?? [] },
+  )

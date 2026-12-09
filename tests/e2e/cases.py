@@ -3360,6 +3360,126 @@ exit 1
                             downstream["inputFingerprint"])
         self.assertEqual(["SUCCEEDED", "SUCCEEDED"], [s["status"] for s in third["steps"]])
 
+    def test_knowledge_analysis_batch(self):
+        """CAP-119 FR-19：批量发起按资料最新修订去重、发起前逐项记跳过原因；部分失败落
+        PARTIAL 不包装成全量成功；逐项/整体重试只复位失败与跳过条目。"""
+        token = "E2E-KN-BATCH-" + uuid.uuid4().hex[:8].upper()
+        key = token.lower()
+        text = (f"# 第一节\n\n{token} 内容一。\n\n"
+                f"# 第二节\n\n{token} 内容二。\n")
+        step = {"stepKey": "structure", "name": "结构整理",
+                "pluginId": "structure-basic", "pluginVersion": "1",
+                "config": {"maxSections": "2"}}
+        tpl = self.api.request("POST", "/knowledge-ingest/analysis-templates", {
+            "templateKey": key + "-batch", "name": token + " 批量模板",
+            "businessDomains": ["TECH"], "contentTypes": ["GUIDE"], "steps": [step]})
+        version_id = tpl["versions"][0]["id"]
+        self.api.request(
+            "POST", f"/knowledge-ingest/analysis-template-versions/{version_id}/publish")
+
+        def submit(suffix, types=("GUIDE",), with_template=True):
+            receipt = self._kn_submit(
+                token + suffix, token + " " + suffix, text, types=types,
+                analysis_template_version_id=version_id if with_template else None)
+            if with_template:
+                run = self._kn_wait_analysis_run(receipt["analysisRunId"])
+                self.assertEqual("SUCCEEDED", run["status"])
+            return receipt
+
+        first = submit("-甲")
+        second = submit("-乙")
+        mismatch = submit("-丙", types=("PARAM",), with_template=False)
+
+        def wait_batch(batch_id, timeout=120):
+            deadline = time.monotonic() + timeout
+            while True:
+                detail = self.api.request(
+                    "GET", f"/knowledge-ingest/analysis-batches/{batch_id}")
+                if detail["batch"]["status"] not in ("QUEUED", "RUNNING"):
+                    return detail
+                self.assertLess(time.monotonic(), deadline,
+                                f"批量分析 {batch_id} 未在 {timeout}s 内结束")
+                time.sleep(1)
+
+        # 发起：重复目标去重（materialIds 与 revisionIds 指向同一修订只留一条），
+        # 不存在的修订/资料与分类不兼容条目直接记 SKIPPED，不阻断整批
+        created = self.api.request("POST", "/knowledge-ingest/analysis-batches", {
+            "templateVersionId": version_id,
+            "materialIds": [first["materialId"], second["materialId"],
+                            first["materialId"], mismatch["materialId"], "mat-missing"],
+            "revisionIds": [first["revisionId"], second["revisionId"], "rev-missing"],
+            "name": token + " 批量分析",
+            "concurrency": 2,
+        })
+        batch = created["batch"]
+        batch_id = batch["id"]
+        self.assertEqual("QUEUED", batch["status"])
+        self.assertEqual(2, batch["concurrency"])
+        self.assertEqual(5, batch["total"])
+        self.assertEqual(2, batch["pending"])
+        self.assertEqual(3, batch["skipped"])
+        by_revision = {i["revisionId"]: i for i in created["items"] if i["revisionId"]}
+        self.assertEqual("PENDING", by_revision[first["revisionId"]]["status"])
+        self.assertEqual("PENDING", by_revision[second["revisionId"]]["status"])
+        self.assertEqual("SKIPPED", by_revision["rev-missing"]["status"])
+        self.assertIn("无权读取", by_revision["rev-missing"]["reason"])
+        mismatch_item = next(i for i in created["items"]
+                             if i["materialId"] == mismatch["materialId"])
+        self.assertEqual("SKIPPED", mismatch_item["status"])
+        self.assertIn("不匹配", mismatch_item["reason"])
+        missing_material = next(i for i in created["items"] if i["materialId"] == "mat-missing")
+        self.assertEqual("SKIPPED", missing_material["status"])
+
+        # 执行结束：2 成功 3 跳过 → PARTIAL，绝不包装为全量成功；成功条目有运行与产物
+        detail = wait_batch(batch_id)
+        batch = detail["batch"]
+        self.assertEqual("PARTIAL", batch["status"])
+        self.assertNotEqual("SUCCEEDED", batch["status"])
+        self.assertEqual(2, batch["succeeded"])
+        self.assertEqual(0, batch["failed"])
+        self.assertEqual(3, batch["skipped"])
+        self.assertEqual(0, batch["pending"] + batch["running"])
+        self.assertTrue(batch["retryable"])
+        self.assertIn("部分失败", batch["error"])
+        self.assertIn("成功 2/5", batch["error"])
+        succeeded_items = [i for i in detail["items"] if i["status"] == "SUCCEEDED"]
+        skipped_items = [i for i in detail["items"] if i["status"] == "SKIPPED"]
+        self.assertEqual(2, len(succeeded_items))
+        self.assertEqual(3, len(skipped_items))
+        for item in succeeded_items:
+            self.assertTrue(item["runId"])
+            self.assertEqual("SUCCEEDED", item["runStatus"])
+            self.assertGreaterEqual(item["attempts"], 1)
+        for item in skipped_items:
+            self.assertIsNone(item["runId"])
+            self.assertTrue(item["reason"])
+
+        listed = self.api.request("GET", "/knowledge-ingest/analysis-batches")
+        self.assertIn(batch_id, [b["id"] for b in listed])
+
+        # 成功条目不可重试；失败/跳过条目可逐项重试，批次重新排队
+        self.api.request("POST", f"/knowledge-ingest/analysis-batches/{batch_id}/retry",
+                         {"itemIds": [succeeded_items[0]["id"]]}, expected=409)
+        retried = self.api.request(
+            "POST", f"/knowledge-ingest/analysis-batches/{batch_id}/retry",
+            {"itemIds": [i["id"] for i in skipped_items]})
+        self.assertEqual("QUEUED", retried["batch"]["status"])
+        self.assertEqual(3, retried["batch"]["pending"])
+        self.assertEqual(2, retried["batch"]["succeeded"])
+        again = wait_batch(batch_id)
+        self.assertEqual("PARTIAL", again["batch"]["status"])
+        self.assertEqual(2, again["batch"]["succeeded"])
+        self.assertEqual(3, again["batch"]["skipped"])
+
+        # 整体重试（空 itemIds = 全部失败/跳过条目）同样只影响可重试条目
+        retry_all = self.api.request(
+            "POST", f"/knowledge-ingest/analysis-batches/{batch_id}/retry")
+        self.assertEqual("QUEUED", retry_all["batch"]["status"])
+        final = wait_batch(batch_id)
+        self.assertEqual("PARTIAL", final["batch"]["status"])
+        self.assertEqual(2, final["batch"]["succeeded"])
+        self.assertEqual(3, final["batch"]["skipped"])
+
     def _start_chat_mock(self):
         """起 fixtures/chat-mock.py（随机空端口），就绪后返回其 Api 客户端；随用例清理杀进程树。"""
         from support import Api

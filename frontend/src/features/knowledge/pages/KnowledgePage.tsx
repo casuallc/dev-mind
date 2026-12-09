@@ -4,7 +4,12 @@
 import { useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import { Button, Card, Segmented, Space } from 'antd'
-import { PlusOutlined, ReloadOutlined, UploadOutlined } from '@ant-design/icons'
+import {
+  AppstoreOutlined,
+  PlusOutlined,
+  ReloadOutlined,
+  UploadOutlined,
+} from '@ant-design/icons'
 import { useSearchParams } from 'react-router-dom'
 import ScrollRow from '../../../shared/components/ScrollRow'
 import { pageCardBodyFlexStyle, pageCardStyle } from '../../../shared/utils/pageLayout'
@@ -85,6 +90,11 @@ export default function KnowledgePage() {
         <Button icon={<ReloadOutlined />} onClick={reload}>
           刷新
         </Button>
+        {canContribute && (
+          <Button icon={<AppstoreOutlined />} onClick={() => analysisRef.current?.batch()}>
+            批量分析
+          </Button>
+        )}
         {canManageAnalysis && (
           <Button type="primary" icon={<PlusOutlined />} onClick={() => analysisRef.current?.create()}>
             新建模板

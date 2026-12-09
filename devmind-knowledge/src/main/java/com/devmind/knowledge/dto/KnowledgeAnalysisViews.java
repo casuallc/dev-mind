@@ -137,4 +137,30 @@ public final class KnowledgeAnalysisViews {
                                      String error,
                                      List<AnalysisStepResultView> steps) {
     }
+
+    /**
+     * FR-19 批量分析任务汇总：逐项计数 + 总体状态。只有全部条目成功才是 SUCCEEDED；
+     * 有成功也有失败/跳过为 PARTIAL；全部未成功为 FAILED。retryable 表示存在可重试条目。
+     */
+    public record AnalysisBatchSummaryView(String id, String name, String templateId,
+                                           String templateKey, int templateVersion,
+                                           String templateVersionId, String status,
+                                           int concurrency, int total, int pending, int running,
+                                           int succeeded, int failed, int skipped,
+                                           boolean retryable, String createdBy,
+                                           Instant createdAt, Instant startedAt,
+                                           Instant finishedAt, String error) {
+    }
+
+    /** FR-19 批量分析条目：状态、原因、分析运行与运行状态、尝试次数。 */
+    public record AnalysisBatchItemView(String id, int position, String revisionId,
+                                        String materialId, String title, String status,
+                                        String reason, String runId, String runStatus,
+                                        int attempts, Instant startedAt, Instant finishedAt) {
+    }
+
+    /** FR-19 批次明细：汇总 + 逐项清单（汇总页必须显示清单）。 */
+    public record AnalysisBatchDetailView(AnalysisBatchSummaryView batch,
+                                          List<AnalysisBatchItemView> items) {
+    }
 }

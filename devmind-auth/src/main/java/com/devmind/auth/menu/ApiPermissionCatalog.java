@@ -113,6 +113,11 @@ public final class ApiPermissionCatalog {
                     "admin.knowledge.action.contribute"),
             rule("POST", "/api/knowledge-ingest/material-revisions/*/analysis-runs",
                     "admin.knowledge.action.contribute"),
+            // FR-19 批量分析：发起与重试都需要贡献权限；查询按创建人过滤（服务层），不额外收紧
+            rule("POST", "/api/knowledge-ingest/analysis-batches",
+                    "admin.knowledge.action.contribute"),
+            rule("POST", "/api/knowledge-ingest/analysis-batches/*/retry",
+                    "admin.knowledge.action.contribute"),
             rule("POST", "/api/knowledge-ingest/materials/*/grants", "admin.knowledge.action.manage-grant"),
             rule("DELETE", "/api/knowledge-ingest/materials/*/grants/*", "admin.knowledge.action.manage-grant"),
             rule("POST", "/api/knowledge-ingest/anomalies/*/resolve", "admin.knowledge.action.manage-source"),

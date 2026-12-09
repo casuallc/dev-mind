@@ -28,6 +28,12 @@ public class KnowledgeProperties {
     private int previewLimit = 50;
     /** 单次 collect 拉取批量上限。 */
     private int collectBatchSize = 200;
+    /** FR-19 批量分析单批次条目上限（按资料/修订计）。 */
+    private int analysisBatchMaxItems = 50;
+    /** FR-19 批量分析默认并发数（发起时可覆盖）。 */
+    private int analysisBatchDefaultConcurrency = 2;
+    /** FR-19 批量分析允许的最大并发数。 */
+    private int analysisBatchMaxConcurrency = 8;
 
     public int getMaxContentMb() { return maxContentMb; }
     public void setMaxContentMb(int maxContentMb) { this.maxContentMb = maxContentMb; }
@@ -49,4 +55,14 @@ public class KnowledgeProperties {
     public void setPreviewLimit(int previewLimit) { this.previewLimit = previewLimit; }
     public int getCollectBatchSize() { return collectBatchSize; }
     public void setCollectBatchSize(int collectBatchSize) { this.collectBatchSize = collectBatchSize; }
+    public int getAnalysisBatchMaxItems() { return analysisBatchMaxItems; }
+    public void setAnalysisBatchMaxItems(int analysisBatchMaxItems) { this.analysisBatchMaxItems = analysisBatchMaxItems; }
+    public int getAnalysisBatchDefaultConcurrency() { return analysisBatchDefaultConcurrency; }
+    public void setAnalysisBatchDefaultConcurrency(int analysisBatchDefaultConcurrency) {
+        this.analysisBatchDefaultConcurrency = analysisBatchDefaultConcurrency;
+    }
+    public int getAnalysisBatchMaxConcurrency() { return analysisBatchMaxConcurrency; }
+    public void setAnalysisBatchMaxConcurrency(int analysisBatchMaxConcurrency) {
+        this.analysisBatchMaxConcurrency = analysisBatchMaxConcurrency;
+    }
 }

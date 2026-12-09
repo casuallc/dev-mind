@@ -178,6 +178,56 @@ public class KnowledgeAnalysisRunService {
                 templateService.stepsOf(version), source);
     }
 
+    /** FR-19 批量发起前置校验：模板版本必须存在且已发布（未通过则整批 400/404）。 */
+    public KnowledgeAnalysisTemplateVersionEntity requirePublishedVersion(String templateVersionId) {
+        String id = trimToNull(templateVersionId);
+        if (id == null) {
+            throw bad("请选择要执行的分析模板版本");
+        }
+        KnowledgeAnalysisTemplateVersionEntity version = versions.findById(id)
+                .orElseThrow(() -> new DevMindException(ErrorCode.NOT_FOUND, "分析模板版本不存在: " + id));
+        if (!KnowledgeAnalysisTemplateVersionEntity.STATUS_PUBLISHED.equals(version.getStatus())) {
+            throw bad("分析模板版本尚未发布，不能执行: " + version.getTemplateKey()
+                    + " v" + version.getVersion());
+        }
+        return version;
+    }
+
+    /** 按修订实际分类解析选链（批量发起前置兼容性校验用，不创建任务）。 */
+    public Selection resolveForRevision(String revisionId, String templateVersionId, String source) {
+        KnowledgeMaterialRevisionEntity revision = revisions.findById(revisionId)
+                .orElseThrow(() -> new DevMindException(ErrorCode.NOT_FOUND,
+                        "资料修订不存在: " + revisionId));
+        List<String> domains = codesFor(revisionDomains.findByRevisionId(revisionId).stream()
+                .map(d -> d.getCode()).toList());
+        List<String> types = codesFor(revisionContentTypes.findByRevisionId(revisionId).stream()
+                .map(c -> c.getCode()).toList());
+        return resolve(templateVersionId, domains, types, source);
+    }
+
+    /**
+     * FR-19 批量条目创建运行：按批次发起人复原权限与 created_by（异步线程没有请求上下文），
+     * 只登记不派发——由批次执行体串行/并发调度步骤执行。
+     */
+    @Transactional
+    public KnowledgeAnalysisRunEntity createRunForBatch(String revisionId, String templateVersionId,
+                                                        String actor) {
+        KnowledgeMaterialRevisionEntity revision = revisions.findById(revisionId)
+                .orElseThrow(() -> new DevMindException(ErrorCode.NOT_FOUND,
+                        "资料修订不存在: " + revisionId));
+        Selection selection = resolveForRevision(revisionId, templateVersionId,
+                KnowledgeAnalysisRunEntity.SOURCE_BATCH);
+        String owner = trimToNull(actor) == null ? IdentityService.LOCAL_USER : actor;
+        KnowledgeAnalysisRunEntity run = persistRun(revision, null, selection, owner,
+                List.of(revisionId), false);
+        recordSelection(revision, null, selection, run.getId());
+        revisions.save(revision);
+        audit.record(owner, "material-revision", revisionId, "BATCH_ANALYSIS", true,
+                "runId=" + run.getId() + " template=" + selection.template().getTemplateKey()
+                        + "@" + selection.version().getVersion());
+        return run;
+    }
+
     /**
      * 自动收集选链：仅当内容类型有命中且唯一最佳候选时自动执行，否则回落 BASIC。
      * 类型未知/匹配不明确时修订保留待确认标记，进入待选队列。

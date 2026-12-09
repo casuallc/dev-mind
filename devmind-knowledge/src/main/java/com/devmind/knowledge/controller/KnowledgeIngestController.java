@@ -4,9 +4,13 @@ import com.devmind.common.exception.DevMindException;
 import com.devmind.common.exception.ErrorCode;
 import com.devmind.knowledge.config.KnowledgeProperties;
 import com.devmind.knowledge.dto.IngestCommand;
+import com.devmind.knowledge.dto.KnowledgeAnalysisCommands.AnalysisBatchCreateRequest;
+import com.devmind.knowledge.dto.KnowledgeAnalysisCommands.AnalysisBatchRetryRequest;
 import com.devmind.knowledge.dto.KnowledgeAnalysisCommands.AnalysisRunRequest;
 import com.devmind.knowledge.dto.KnowledgeAnalysisCommands.FlowBackRequest;
 import com.devmind.knowledge.dto.KnowledgeAnalysisCommands.MultiMaterialRunRequest;
+import com.devmind.knowledge.dto.KnowledgeAnalysisViews.AnalysisBatchDetailView;
+import com.devmind.knowledge.dto.KnowledgeAnalysisViews.AnalysisBatchSummaryView;
 import com.devmind.knowledge.dto.KnowledgeAnalysisViews.AnalysisRecommendationView;
 import com.devmind.knowledge.dto.KnowledgeAnalysisViews.AnalysisResultView;
 import com.devmind.knowledge.dto.KnowledgeAnalysisViews.AnalysisRunView;
@@ -26,6 +30,7 @@ import com.devmind.knowledge.dto.KnowledgeViews.SectionView;
 import com.devmind.knowledge.dto.KnowledgeViews.SubmissionView;
 import com.devmind.knowledge.dto.SubmitRequest;
 import com.devmind.knowledge.service.KnowledgeAccessGateway;
+import com.devmind.knowledge.service.KnowledgeAnalysisBatchService;
 import com.devmind.knowledge.service.KnowledgeAnalysisFlowBackService;
 import com.devmind.knowledge.service.KnowledgeAnalysisRunService;
 import com.devmind.knowledge.service.KnowledgeIngestService;
@@ -60,17 +65,20 @@ public class KnowledgeIngestController {
     private final KnowledgeIngestService ingest;
     private final KnowledgeAccessGateway gateway;
     private final KnowledgeAnalysisRunService analysisRuns;
+    private final KnowledgeAnalysisBatchService analysisBatches;
     private final KnowledgeAnalysisFlowBackService flowBack;
     private final KnowledgeProperties props;
 
     public KnowledgeIngestController(KnowledgeIngestService ingest,
                                      KnowledgeAccessGateway gateway,
                                      KnowledgeAnalysisRunService analysisRuns,
+                                     KnowledgeAnalysisBatchService analysisBatches,
                                      KnowledgeAnalysisFlowBackService flowBack,
                                      KnowledgeProperties props) {
         this.ingest = ingest;
         this.gateway = gateway;
         this.analysisRuns = analysisRuns;
+        this.analysisBatches = analysisBatches;
         this.flowBack = flowBack;
         this.props = props;
     }
@@ -242,6 +250,39 @@ public class KnowledgeIngestController {
     @PostMapping("/analysis-runs/{id}/retry")
     public AnalysisRunView retryAnalysisRun(@PathVariable String id) {
         return analysisRuns.retry(id);
+    }
+
+    // ---------------- FR-19 批量分析 ----------------
+
+    /** 发起批量分析：逐项记录读取/成功/失败/跳过，部分失败以 PARTIAL 返回。 */
+    @PostMapping("/analysis-batches")
+    public AnalysisBatchDetailView createAnalysisBatch(
+            @RequestBody AnalysisBatchCreateRequest req) {
+        if (req == null) {
+            throw new DevMindException(ErrorCode.BAD_REQUEST, "批量分析请求不能为空");
+        }
+        return analysisBatches.create(req.templateVersionId(), req.revisionIds(),
+                req.materialIds(), req.name(), req.concurrency());
+    }
+
+    /** 批次列表：只返回当前用户可见批次（管理员可见全部）。 */
+    @GetMapping("/analysis-batches")
+    public List<AnalysisBatchSummaryView> analysisBatches() {
+        return analysisBatches.list();
+    }
+
+    /** 批次明细：汇总计数 + 逐项清单（失败/跳过原因、运行状态、可重试状态）。 */
+    @GetMapping("/analysis-batches/{id}")
+    public AnalysisBatchDetailView analysisBatch(@PathVariable String id) {
+        return analysisBatches.detail(id);
+    }
+
+    /** 失败/跳过条目重试：可指定 itemIds 单独重试，空则全部可重试条目。 */
+    @PostMapping("/analysis-batches/{id}/retry")
+    public AnalysisBatchDetailView retryAnalysisBatch(
+            @PathVariable String id,
+            @RequestBody(required = false) AnalysisBatchRetryRequest req) {
+        return analysisBatches.retry(id, req == null ? null : req.itemIds());
     }
 
     // ---------------- 检索 / 异常 / 授权 ----------------

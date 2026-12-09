@@ -285,6 +285,13 @@
       "cap": "CAP-119"
     },
     {
+      "id": "regression.knowledge-analysis-batch",
+      "test": "Regression.test_knowledge_analysis_batch",
+      "suite": "regression",
+      "owner": "knowledge",
+      "cap": "CAP-119"
+    },
+    {
       "id": "regression.knowledge-analysis-model",
       "test": "Regression.test_knowledge_analysis_model",
       "suite": "regression",
