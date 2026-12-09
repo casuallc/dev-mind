@@ -15,11 +15,12 @@ import {
 } from 'antd'
 import { InboxOutlined } from '@ant-design/icons'
 import type { UploadFile } from 'antd'
-import { getClassifications, submitMaterialFile, submitMaterialJson } from '../api'
+import { getClassifications, listAnalysisRecommendations, submitMaterialFile, submitMaterialJson } from '../api'
 import {
   ACCESS_MODE_OPTIONS,
   SENSITIVITY_OPTIONS,
   newSubmissionKey,
+  type AnalysisRecommendationView,
   type Classifications,
 } from '../types'
 import { showError } from '../../../shared/utils/showError'
@@ -43,6 +44,7 @@ interface FormValues {
   contentTypes?: string[]
   tags?: string[]
   maintainer?: string
+  analysisTemplateVersionId?: string
 }
 
 interface Props {
@@ -64,9 +66,19 @@ export default function SubmitMaterialDrawer({ open, onClose, onSubmitted }: Pro
   const [fileList, setFileList] = useState<UploadFile[]>([])
   const [submissionKey, setSubmissionKey] = useState('')
   const [submitting, setSubmitting] = useState(false)
+  const [recommendations, setRecommendations] = useState<AnalysisRecommendationView[]>([])
+  const [recommendLoading, setRecommendLoading] = useState(false)
 
   const mode = Form.useWatch('mode', form) ?? 'file'
   const accessMode = Form.useWatch('accessMode', form) ?? 'PRIVATE'
+  const businessDomains = Form.useWatch('businessDomains', form) as string[] | undefined
+  const contentTypes = Form.useWatch('contentTypes', form) as string[] | undefined
+  const domainsKey = (businessDomains ?? []).join(',')
+  const typesKey = (contentTypes ?? []).join(',')
+  const selectedTemplateVersionId = Form.useWatch('analysisTemplateVersionId', form)
+  const selectedRecommendation = recommendations.find(
+    (r) => r.templateVersionId === selectedTemplateVersionId,
+  )
 
   useEffect(() => {
     if (!open) return
@@ -80,6 +92,26 @@ export default function SubmitMaterialDrawer({ open, onClose, onSubmitted }: Pro
       .then((list) => setProjects(list.filter((p) => p.status !== 'ARCHIVED')))
       .catch(() => undefined)
   }, [open, form])
+
+  // 选链推荐随分类变化刷新：内容类型优先、业务领域其次，未声明类型的模板作通用兜底。
+  useEffect(() => {
+    if (!open) return
+    let alive = true
+    setRecommendLoading(true)
+    listAnalysisRecommendations(domainsKey ? domainsKey.split(',') : [], typesKey ? typesKey.split(',') : [])
+      .then((list) => {
+        if (alive) setRecommendations(list)
+      })
+      .catch(() => {
+        if (alive) setRecommendations([])
+      })
+      .finally(() => {
+        if (alive) setRecommendLoading(false)
+      })
+    return () => {
+      alive = false
+    }
+  }, [open, domainsKey, typesKey])
 
   const projectOptions = useMemo(
     () => projects.map((p) => ({ value: p.id, label: `${p.name}（${p.id}）` })),
@@ -119,6 +151,7 @@ export default function SubmitMaterialDrawer({ open, onClose, onSubmitted }: Pro
         sensitivity: v.sensitivity ?? SENSITIVITY_DEFAULT,
         projectId: v.accessMode === 'PROJECT' ? v.projectId : undefined,
         maintainer: v.maintainer?.trim() || undefined,
+        analysisTemplateVersionId: v.analysisTemplateVersionId || undefined,
       }
       let receipt
       if (v.mode === 'file') {
@@ -145,6 +178,7 @@ export default function SubmitMaterialDrawer({ open, onClose, onSubmitted }: Pro
           ['businessDomains', v.businessDomains?.join(',')],
           ['contentTypes', v.contentTypes?.join(',')],
           ['tags', v.tags?.join(',')],
+          ['analysisTemplateVersionId', common.analysisTemplateVersionId],
         ]
         optional.forEach(([k, val]) => {
           if (val) fd.append(k, val)
@@ -289,6 +323,32 @@ export default function SubmitMaterialDrawer({ open, onClose, onSubmitted }: Pro
             options={classifications.contentTypes.map((c) => ({ value: c.code, label: `${c.name}（${c.code}）` }))}
           />
         </Form.Item>
+        <Form.Item
+          name="analysisTemplateVersionId"
+          label="分析链"
+          extra="不选 = 基础解析（仅结构解析）；推荐按内容类型优先、业务领域其次排序，混合内容按模板发布的步骤顺序执行。"
+        >
+          <Select
+            allowClear
+            loading={recommendLoading}
+            placeholder="基础解析（仅解析结构与章节）"
+            options={recommendations.map((r) => ({
+              value: r.templateVersionId,
+              label: `${r.templateName} v${r.templateVersion}（内容类型命中 ${r.contentTypeMatches} 项）`,
+            }))}
+          />
+        </Form.Item>
+        {selectedRecommendation && (
+          <Typography.Paragraph type="secondary" style={{ marginTop: -12 }}>
+            流程：{selectedRecommendation.description || '按模板步骤顺序执行'}
+            {selectedRecommendation.matchedContentTypes.length > 0
+              ? `；命中内容类型 ${selectedRecommendation.matchedContentTypes.join('、')}`
+              : ''}
+            {selectedRecommendation.matchedBusinessDomains.length > 0
+              ? `；命中业务领域 ${selectedRecommendation.matchedBusinessDomains.join('、')}`
+              : ''}
+          </Typography.Paragraph>
+        )}
         <Form.Item name="tags" label="标签">
           <Select mode="tags" tokenSeparators={[',']} placeholder="回车添加标签" />
         </Form.Item>

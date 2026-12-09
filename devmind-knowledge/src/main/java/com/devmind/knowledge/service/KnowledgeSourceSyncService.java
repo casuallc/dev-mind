@@ -380,7 +380,7 @@ public class KnowledgeSourceSyncService {
                         : GLOBAL_TIME.format(item.sourceUpdatedAt().atZone(ZoneId.systemDefault())),
                 null, domains, types, valueSource, item.tags(),
                 instance.getDefaultAccessMode(), instance.getDefaultSensitivity(),
-                instance.getProjectId(), item.sourceFields(), instance.getMaintainer());
+                instance.getProjectId(), item.sourceFields(), instance.getMaintainer(), null);
     }
 
     private static String contentDigest(CollectionContracts.CollectItem item) {

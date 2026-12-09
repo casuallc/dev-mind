@@ -27,11 +27,17 @@ import {
   getMaterial,
   getOutline,
   getSection,
+  listAnalysisRecommendations,
   listMaterialGrants,
+  listRevisionAnalysisRuns,
   removeMaterialGrant,
+  reselectAnalysisChain,
   retryParse,
 } from '../api'
 import type {
+  AnalysisRecommendationView,
+  AnalysisRunView,
+  AnalysisStepRunView,
   MaterialDetail,
   MaterialGrant,
   OutlineView,
@@ -39,6 +45,15 @@ import type {
   SectionRef,
 } from '../types'
 import {
+  ANALYSIS_MODE_COLOR,
+  ANALYSIS_MODE_LABEL,
+  ANALYSIS_PLUGIN_TYPE_COLOR,
+  ANALYSIS_PLUGIN_TYPE_LABEL,
+  ANALYSIS_RUN_STATUS_COLOR,
+  ANALYSIS_RUN_STATUS_LABEL,
+  ANALYSIS_SELECTION_SOURCE_LABEL,
+  ANALYSIS_STEP_STATUS_COLOR,
+  ANALYSIS_STEP_STATUS_LABEL,
   MATERIAL_PERMISSION_OPTIONS,
   MATERIAL_SUBJECT_TYPE_OPTIONS,
   SENSITIVITY_LABEL,
@@ -80,6 +95,13 @@ export default function MaterialDetailDrawer({ materialId, open, onClose, initia
   const [grantsLoading, setGrantsLoading] = useState(false)
   const [grantForm] = Form.useForm<{ subjectType: string; subjectId: string; permission: string }>()
   const [granting, setGranting] = useState(false)
+  const [analysisRuns, setAnalysisRuns] = useState<AnalysisRunView[]>([])
+  const [analysisLoading, setAnalysisLoading] = useState(false)
+  const [reselectOpen, setReselectOpen] = useState(false)
+  const [reselectOptions, setReselectOptions] = useState<AnalysisRecommendationView[]>([])
+  const [reselectLoading, setReselectLoading] = useState(false)
+  const [reselectValue, setReselectValue] = useState<string | undefined>()
+  const [reselection, setReselection] = useState(false)
 
   const load = useCallback(() => {
     if (!materialId) return
@@ -105,6 +127,8 @@ export default function MaterialDetailDrawer({ materialId, open, onClose, initia
       setSectionBody('')
       setSectionInfo(null)
       setGrants([])
+      setAnalysisRuns([])
+      setReselectOpen(false)
       return
     }
     load()
@@ -122,6 +146,54 @@ export default function MaterialDetailDrawer({ materialId, open, onClose, initia
   useEffect(() => {
     if (open && materialId && canManageGrant) loadGrants()
   }, [open, materialId, canManageGrant, loadGrants])
+
+  // 切换修订 → 重新拉该修订的分析运行历史（重新选链会新增运行，旧运行保留）
+  const loadAnalysisRuns = useCallback(() => {
+    if (!activeRevision) {
+      setAnalysisRuns([])
+      return
+    }
+    setAnalysisLoading(true)
+    listRevisionAnalysisRuns(activeRevision.id)
+      .then(setAnalysisRuns)
+      .catch((e) => showError(e, '加载分析运行失败'))
+      .finally(() => setAnalysisLoading(false))
+  }, [activeRevision])
+
+  useEffect(() => {
+    if (open) loadAnalysisRuns()
+  }, [open, loadAnalysisRuns])
+
+  const openReselect = () => {
+    if (!activeRevision) return
+    setReselectOpen(true)
+    setReselectValue(undefined)
+    setReselectLoading(true)
+    listAnalysisRecommendations(
+      activeRevision.businessDomains.map((d) => d.code),
+      activeRevision.contentTypes.map((c) => c.code),
+    )
+      .then(setReselectOptions)
+      .catch(() => setReselectOptions([]))
+      .finally(() => setReselectLoading(false))
+  }
+
+  const doReselect = async () => {
+    if (!activeRevision || !reselectValue) return
+    setReselection(true)
+    try {
+      const run = await reselectAnalysisChain(activeRevision.id, reselectValue)
+      message.success(`已按新分析链创建运行（${run.templateKey ?? run.mode}）`)
+      setReselectOpen(false)
+      loadAnalysisRuns()
+      load()
+      setActiveRevision({ ...activeRevision })
+    } catch (e) {
+      showError(e, '重新选链失败')
+    } finally {
+      setReselection(false)
+    }
+  }
 
   // 切换修订 → 重新拉目录并清空阅读区
   useEffect(() => {
@@ -290,8 +362,94 @@ export default function MaterialDetailDrawer({ materialId, open, onClose, initia
     },
   ]
 
+  const stepColumns: ColumnsType<AnalysisStepRunView> = [
+    { title: '顺序', dataIndex: 'order', width: 60 },
+    { title: '步骤', dataIndex: 'name' },
+    {
+      title: '插件',
+      key: 'plugin',
+      width: 190,
+      render: (_, s) => `${s.pluginId}@${s.pluginVersion}`,
+    },
+    {
+      title: '类型',
+      dataIndex: 'pluginType',
+      width: 90,
+      render: (v: string) => (
+        <Tag color={ANALYSIS_PLUGIN_TYPE_COLOR[v]}>{ANALYSIS_PLUGIN_TYPE_LABEL[v] ?? v}</Tag>
+      ),
+    },
+    {
+      title: '状态',
+      dataIndex: 'status',
+      width: 90,
+      render: (v: string) => (
+        <Tag color={ANALYSIS_STEP_STATUS_COLOR[v]}>{ANALYSIS_STEP_STATUS_LABEL[v] ?? v}</Tag>
+      ),
+    },
+    { title: '尝试', dataIndex: 'attempts', width: 60 },
+    {
+      title: '超时 / 重试',
+      key: 'policy',
+      width: 120,
+      render: (_, s) => `${s.timeoutSeconds}s / ${s.maxAttempts} 次`,
+    },
+    { title: '错误', dataIndex: 'error', render: (v: string | null) => v ?? '-' },
+  ]
+
+  const analysisColumns: ColumnsType<AnalysisRunView> = [
+    { title: '创建时间', dataIndex: 'createdAt', width: 170, render: (v: string) => fmtTime(v) },
+    {
+      title: '模式',
+      dataIndex: 'mode',
+      width: 100,
+      render: (v: string) => (
+        <Tag color={ANALYSIS_MODE_COLOR[v]}>{ANALYSIS_MODE_LABEL[v] ?? v}</Tag>
+      ),
+    },
+    {
+      title: '分析链',
+      key: 'chain',
+      render: (_, r) =>
+        r.mode === 'TEMPLATE' ? (
+          `${r.templateKey ?? r.templateId} v${r.templateVersion ?? '-'}`
+        ) : (
+          <Typography.Text type="secondary">仅结构解析</Typography.Text>
+        ),
+    },
+    {
+      title: '选链来源',
+      dataIndex: 'selectionSource',
+      width: 110,
+      render: (v: string) => ANALYSIS_SELECTION_SOURCE_LABEL[v] ?? v,
+    },
+    {
+      title: '状态',
+      dataIndex: 'status',
+      width: 100,
+      render: (v: string) => (
+        <Tag color={ANALYSIS_RUN_STATUS_COLOR[v]}>{ANALYSIS_RUN_STATUS_LABEL[v] ?? v}</Tag>
+      ),
+    },
+    {
+      title: '步骤',
+      key: 'steps',
+      width: 90,
+      render: (_, r) =>
+        `${r.steps.filter((s) => s.status === 'SUCCEEDED').length}/${r.steps.length}`,
+    },
+    { title: '创建人', dataIndex: 'createdBy', width: 110, render: (v: string | null) => v ?? '-' },
+    {
+      title: '结束时间',
+      dataIndex: 'finishedAt',
+      width: 170,
+      render: (v: string | null) => (v ? fmtTime(v) : '-'),
+    },
+  ]
+
   const sections = outline?.sections ?? []
   const material = detail?.material
+  const revisionAnalysisMode = activeRevision?.analysisMode ?? null
 
   const body = useMemo(() => {
     if (!material) return <Empty description="选择左侧资料查看详情" />
@@ -413,6 +571,72 @@ export default function MaterialDetailDrawer({ materialId, open, onClose, initia
               ),
             },
             {
+              key: 'analysis',
+              label: '分析链',
+              children: (
+                <>
+                  <Typography.Paragraph type="secondary">
+                    选链在提交时固化到修订与提交记录：分类、模板版本、插件配置与输入修订清单快照在分析任务上；
+                    同一修订重新选链会新建运行并保留历史，执行顺序以模板发布版本为准。
+                  </Typography.Paragraph>
+                  {!activeRevision ? (
+                    <Empty description="先选择修订查看分析链" />
+                  ) : (
+                    <>
+                      <Descriptions size="small" column={4} bordered style={{ marginBottom: 12 }}>
+                        <Descriptions.Item label="当前选链">
+                          {revisionAnalysisMode ? (
+                            <Tag color={ANALYSIS_MODE_COLOR[revisionAnalysisMode]}>
+                              {ANALYSIS_MODE_LABEL[revisionAnalysisMode] ?? revisionAnalysisMode}
+                            </Tag>
+                          ) : (
+                            <Typography.Text type="secondary">未记录</Typography.Text>
+                          )}
+                        </Descriptions.Item>
+                        <Descriptions.Item label="模板">
+                          {activeRevision.analysisTemplateKey
+                            ? `${activeRevision.analysisTemplateKey} v${activeRevision.analysisTemplateVersion ?? '-'}`
+                            : '-'}
+                        </Descriptions.Item>
+                        <Descriptions.Item label="运行">
+                          {activeRevision.analysisRunId ?? '-'}
+                        </Descriptions.Item>
+                        <Descriptions.Item label="操作">
+                          {canContribute && (
+                            <Button size="small" onClick={openReselect}>
+                              重新选链
+                            </Button>
+                          )}
+                        </Descriptions.Item>
+                      </Descriptions>
+                      <Table<AnalysisRunView>
+                        rowKey="id"
+                        size="small"
+                        pagination={false}
+                        loading={analysisLoading}
+                        columns={analysisColumns}
+                        dataSource={analysisRuns}
+                        expandable={{
+                          expandedRowRender: (r) => (
+                            <Table<AnalysisStepRunView>
+                              rowKey="id"
+                              size="small"
+                              pagination={false}
+                              columns={stepColumns}
+                              dataSource={r.steps}
+                            />
+                          ),
+                        }}
+                        locale={{
+                          emptyText: <Empty description="暂无分析运行（基础解析不创建运行）" />,
+                        }}
+                      />
+                    </>
+                  )}
+                </>
+              ),
+            },
+            {
               key: 'grants',
               label: '授权管理',
               children: (
@@ -467,11 +691,12 @@ export default function MaterialDetailDrawer({ materialId, open, onClose, initia
         />
       </>
     )
-  }, [material, detail, loading, activeRevision, outline, outlineLoading, sections, activeSection, sectionBody, sectionInfo, sectionLoading, grants, grantsLoading, canManageGrant, canContribute, granting])
+  }, [material, detail, loading, activeRevision, outline, outlineLoading, sections, activeSection, sectionBody, sectionInfo, sectionLoading, grants, grantsLoading, canManageGrant, canContribute, granting, analysisRuns, analysisLoading, revisionAnalysisMode])
 
   return (
-    <Drawer
-      title="资料详情"
+    <>
+      <Drawer
+        title="资料详情"
       width={DRAWER_SCREEN}
       open={open}
       onClose={onClose}
@@ -486,15 +711,40 @@ export default function MaterialDetailDrawer({ materialId, open, onClose, initia
         ) : null
       }
     >
-      <Spin spinning={loading && !detail}>{body}</Spin>
-      {detail && detail.revisions.some((r) => r.parseStatus === 'FAILED') && (
-        <Alert
-          style={{ marginTop: 12 }}
-          type="warning"
-          showIcon
-          message="存在解析失败的修订，可尝试重试解析；重试不改变修订内容摘要。"
+        <Spin spinning={loading && !detail}>{body}</Spin>
+        {detail && detail.revisions.some((r) => r.parseStatus === 'FAILED') && (
+          <Alert
+            style={{ marginTop: 12 }}
+            type="warning"
+            showIcon
+            message="存在解析失败的修订，可尝试重试解析；重试不改变修订内容摘要。"
+          />
+        )}
+      </Drawer>
+      <Modal
+        title="重新选链"
+        open={reselectOpen}
+        onCancel={() => setReselectOpen(false)}
+        onOk={doReselect}
+        confirmLoading={reselection}
+        okButtonProps={{ disabled: !reselectValue }}
+        okText="创建新运行"
+      >
+        <Typography.Paragraph type="secondary">
+          重新选链会基于该修订当前分类新建分析运行，旧运行历史保留；可选链已按内容类型优先、业务领域其次过滤。
+        </Typography.Paragraph>
+        <Select
+          style={{ width: '100%' }}
+          loading={reselectLoading}
+          value={reselectValue}
+          onChange={setReselectValue}
+          placeholder="选择兼容的分析链"
+          options={reselectOptions.map((r) => ({
+            value: r.templateVersionId,
+            label: `${r.templateName} v${r.templateVersion}（内容类型命中 ${r.contentTypeMatches} 项）`,
+          }))}
         />
-      )}
-    </Drawer>
+      </Modal>
+    </>
   )
 }

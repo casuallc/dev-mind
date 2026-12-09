@@ -521,6 +521,11 @@ public class KnowledgeAnalysisTemplateService {
         }
     }
 
+    /** FR-11 任务固化：读取模板版本的步骤定义（已发布版本内容在发布后不可变）。 */
+    public List<StepDefinition> stepsOf(KnowledgeAnalysisTemplateVersionEntity version) {
+        return readSteps(version);
+    }
+
     private List<StepDefinition> readSteps(KnowledgeAnalysisTemplateVersionEntity version) {
         String json = version.getStepsJson();
         if (json == null || json.isBlank()) {

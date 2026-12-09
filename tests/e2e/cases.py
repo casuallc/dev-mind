@@ -2476,7 +2476,8 @@ exit 1
 
     def _kn_submit(self, key, title, content, *, client=None, record=None, source_revision=None,
                    fmt="MD", domains=("TECH",), types=("GUIDE",), sensitivity="NORMAL",
-                   access_mode="PRIVATE", project_id=None, maintainer=None, expected=200):
+                   access_mode="PRIVATE", project_id=None, maintainer=None,
+                   analysis_template_version_id=None, expected=200):
         body = {"protocolVersion": "1", "submissionKey": key, "title": title, "format": fmt,
                 "content": content, "businessDomains": list(domains),
                 "contentTypes": list(types), "sensitivity": sensitivity,
@@ -2489,6 +2490,8 @@ exit 1
             body["projectId"] = project_id
         if maintainer is not None:
             body["maintainer"] = maintainer
+        if analysis_template_version_id is not None:
+            body["analysisTemplateVersionId"] = analysis_template_version_id
         return (client or self.api).request("POST", "/knowledge-ingest/submissions", body,
                                             expected=expected)
 
@@ -3065,6 +3068,125 @@ exit 1
         versions = self.api.request(
             "GET", f"/knowledge-ingest/analysis-templates/{template_id}/versions")
         self.assertEqual([3, 2, 1], [v["version"] for v in versions])
+
+    def test_knowledge_analysis_selection(self):
+        """CAP-119 FR-11：选链推荐（内容类型优先）、提交固化、重新选链留史、基础解析默认。"""
+        token = "E2E-KN-SEL-" + uuid.uuid4().hex[:8].upper()
+        key = token.lower()
+        structure_step = {"stepKey": "structure", "name": "结构整理",
+                          "pluginId": "structure-basic", "pluginVersion": "1",
+                          "config": {"maxSections": "50"}}
+
+        generic = self.api.request("POST", "/knowledge-ingest/analysis-templates", {
+            "templateKey": key + "-generic", "name": token + " 通用链",
+            "steps": [structure_step]})
+        generic_version_id = generic["versions"][0]["id"]
+        self.api.request(
+            "POST", f"/knowledge-ingest/analysis-template-versions/{generic_version_id}/publish")
+
+        guide = self.api.request("POST", "/knowledge-ingest/analysis-templates", {
+            "templateKey": key + "-guide", "name": token + " 指南链",
+            "businessDomains": ["TECH"], "contentTypes": ["GUIDE"],
+            "steps": [structure_step]})
+        guide_template_id = guide["template"]["id"]
+        guide_version_id = guide["versions"][0]["id"]
+        self.api.request(
+            "POST", f"/knowledge-ingest/analysis-template-versions/{guide_version_id}/publish")
+
+        # 推荐：内容类型命中优先于通用模板；分类不兼容的模板不出现
+        rec = self.api.request("GET", "/knowledge-ingest/analysis-recommendations"
+                                    "?businessDomains=TECH&contentTypes=GUIDE")
+        mine = [r for r in rec if r["templateKey"].startswith(key)]
+        self.assertEqual([key + "-guide", key + "-generic"],
+                         [r["templateKey"] for r in mine])
+        self.assertEqual(1, mine[0]["contentTypeMatches"])
+        self.assertEqual(1, mine[0]["businessDomainMatches"])
+        self.assertEqual(["GUIDE"], mine[0]["matchedContentTypes"])
+        rec_faq = self.api.request("GET", "/knowledge-ingest/analysis-recommendations"
+                                        "?businessDomains=TECH&contentTypes=FAQ")
+        self.assertNotIn(key + "-guide", {r["templateKey"] for r in rec_faq})
+
+        # 显式选链提交：修订与提交记录固化选链，分析任务快照步骤
+        receipt = self._kn_submit(token + "-src", token + " 指南资料",
+                                  f"# 安装\n\n{token} 指南正文。\n",
+                                  analysis_template_version_id=guide_version_id)
+        self.assertEqual("TEMPLATE", receipt["analysisMode"])
+        self.assertEqual(key + "-guide", receipt["analysisTemplateKey"])
+        self.assertEqual(1, receipt["analysisTemplateVersion"])
+        revision_id = receipt["revisionId"]
+        run_id = receipt["analysisRunId"]
+        self.assertTrue(run_id)
+
+        revision = self.api.request(
+            "GET", "/knowledge-ingest/material-revisions/" + revision_id)
+        self.assertEqual("TEMPLATE", revision["analysisMode"])
+        self.assertEqual(guide_template_id, revision["analysisTemplateId"])
+        self.assertEqual(guide_version_id, revision["analysisTemplateVersionId"])
+        self.assertEqual(run_id, revision["analysisRunId"])
+        submission = [s for s in self.api.request("GET", "/knowledge-ingest/submissions")
+                      if s["id"] == receipt["submissionId"]][0]
+        self.assertEqual("TEMPLATE", submission["analysisMode"])
+        self.assertEqual(run_id, submission["analysisRunId"])
+
+        runs = self.api.request(
+            "GET", f"/knowledge-ingest/material-revisions/{revision_id}/analysis-runs")
+        self.assertEqual([run_id], [r["id"] for r in runs])
+        run = self.api.request("GET", "/knowledge-ingest/analysis-runs/" + run_id)
+        self.assertEqual("TEMPLATE", run["mode"])
+        self.assertEqual("QUEUED", run["status"])
+        self.assertEqual("MANUAL", run["selectionSource"])
+        self.assertEqual([revision_id], run["inputRevisionIds"])
+        self.assertEqual("admin", run["createdBy"])
+        self.assertEqual(1, len(run["steps"]))
+        step = run["steps"][0]
+        self.assertEqual("structure", step["stepKey"])
+        self.assertEqual("structure-basic", step["pluginId"])
+        self.assertEqual("STRUCTURED", step["pluginType"])
+        self.assertEqual("PENDING", step["status"])
+        self.assertEqual("50", step["config"]["maxSections"])
+        self.assertEqual(300, step["timeoutSeconds"])
+
+        # 不兼容分类 / 未选类型 / 草稿版本选链 → 400
+        self._kn_submit(token + "-bad", token + " 坏选链", f"# x\n\n{token}\n",
+                        types=("FAQ",), analysis_template_version_id=guide_version_id,
+                        expected=400)
+        self._kn_submit(token + "-notype", token + " 未选类型", f"# x\n\n{token}\n",
+                        types=(), analysis_template_version_id=guide_version_id,
+                        expected=400)
+        draft_version = self.api.request(
+            "POST", f"/knowledge-ingest/analysis-templates/{guide_template_id}/versions",
+            {"steps": [structure_step]})
+        self._kn_submit(token + "-draft", token + " 草稿选链", f"# x\n\n{token}\n",
+                        analysis_template_version_id=draft_version["id"], expected=400)
+
+        # 重新选链：新建运行、修订指针切换、历史保留
+        reselected = self.api.request(
+            "POST", f"/knowledge-ingest/material-revisions/{revision_id}/analysis-runs",
+            {"templateVersionId": generic_version_id})
+        self.assertNotEqual(run_id, reselected["id"])
+        self.assertEqual("RESELECT", reselected["selectionSource"])
+        self.assertEqual(key + "-generic", reselected["templateKey"])
+        history = self.api.request(
+            "GET", f"/knowledge-ingest/material-revisions/{revision_id}/analysis-runs")
+        self.assertEqual(2, len(history))
+        self.assertIn(run_id, {r["id"] for r in history})
+        revision = self.api.request(
+            "GET", "/knowledge-ingest/material-revisions/" + revision_id)
+        self.assertEqual(reselected["id"], revision["analysisRunId"])
+        self.assertEqual(generic_version_id, revision["analysisTemplateVersionId"])
+
+        # 手工提交未显式选链 → 基础解析，不创建运行
+        basic = self._kn_submit(token + "-basic", token + " 基础资料",
+                                f"# 基础\n\n{token} 基础正文。\n")
+        self.assertEqual("BASIC", basic["analysisMode"])
+        self.assertIsNone(basic["analysisRunId"])
+        basic_revision = self.api.request(
+            "GET", "/knowledge-ingest/material-revisions/" + basic["revisionId"])
+        self.assertEqual("BASIC", basic_revision["analysisMode"])
+        self.assertIsNone(basic_revision["analysisTemplateKey"])
+        self.assertEqual([], self.api.request(
+            "GET",
+            f"/knowledge-ingest/material-revisions/{basic['revisionId']}/analysis-runs"))
 
     def test_knowledge_evidence_access(self):
         token = "E2E-KN-ACCESS-" + uuid.uuid4().hex[:8].upper()

@@ -4,6 +4,9 @@ import com.devmind.common.exception.DevMindException;
 import com.devmind.common.exception.ErrorCode;
 import com.devmind.knowledge.config.KnowledgeProperties;
 import com.devmind.knowledge.dto.IngestCommand;
+import com.devmind.knowledge.dto.KnowledgeAnalysisCommands.AnalysisRunRequest;
+import com.devmind.knowledge.dto.KnowledgeAnalysisViews.AnalysisRecommendationView;
+import com.devmind.knowledge.dto.KnowledgeAnalysisViews.AnalysisRunView;
 import com.devmind.knowledge.dto.KnowledgeViews.AnomalyView;
 import com.devmind.knowledge.dto.KnowledgeViews.ArtifactView;
 import com.devmind.knowledge.dto.KnowledgeViews.ClassificationsView;
@@ -19,6 +22,7 @@ import com.devmind.knowledge.dto.KnowledgeViews.SectionView;
 import com.devmind.knowledge.dto.KnowledgeViews.SubmissionView;
 import com.devmind.knowledge.dto.SubmitRequest;
 import com.devmind.knowledge.service.KnowledgeAccessGateway;
+import com.devmind.knowledge.service.KnowledgeAnalysisRunService;
 import com.devmind.knowledge.service.KnowledgeIngestService;
 import org.springframework.http.ContentDisposition;
 import org.springframework.http.HttpHeaders;
@@ -50,13 +54,16 @@ public class KnowledgeIngestController {
 
     private final KnowledgeIngestService ingest;
     private final KnowledgeAccessGateway gateway;
+    private final KnowledgeAnalysisRunService analysisRuns;
     private final KnowledgeProperties props;
 
     public KnowledgeIngestController(KnowledgeIngestService ingest,
                                      KnowledgeAccessGateway gateway,
+                                     KnowledgeAnalysisRunService analysisRuns,
                                      KnowledgeProperties props) {
         this.ingest = ingest;
         this.gateway = gateway;
+        this.analysisRuns = analysisRuns;
         this.props = props;
     }
 
@@ -65,6 +72,14 @@ public class KnowledgeIngestController {
     @GetMapping("/classifications")
     public ClassificationsView classifications() {
         return gateway.classifications();
+    }
+
+    /** FR-11 录入选链推荐：内容类型命中优先、业务领域其次；未声明类型的通用模板兜底。 */
+    @GetMapping("/analysis-recommendations")
+    public List<AnalysisRecommendationView> analysisRecommendations(
+            @RequestParam(required = false) String businessDomains,
+            @RequestParam(required = false) String contentTypes) {
+        return analysisRuns.recommend(split(businessDomains), split(contentTypes));
     }
 
     @PostMapping("/submissions")
@@ -93,7 +108,8 @@ public class KnowledgeIngestController {
                                   @RequestParam(required = false) String accessMode,
                                   @RequestParam(required = false) String sensitivity,
                                   @RequestParam(required = false) String projectId,
-                                  @RequestParam(required = false) String maintainer) {
+                                  @RequestParam(required = false) String maintainer,
+                                  @RequestParam(required = false) String analysisTemplateVersionId) {
         long maxBytes = (long) props.getMaxContentMb() * 1024 * 1024;
         if (file.getSize() > maxBytes) {
             throw new DevMindException(ErrorCode.BAD_REQUEST,
@@ -109,7 +125,8 @@ public class KnowledgeIngestController {
                 submissionKey, sourceRecordId, sourceRevision, title, null, null, bytes,
                 file.getOriginalFilename(), file.getContentType(), sourceUrl, sourceLocation,
                 sourceUpdatedAt, collectedAt, split(businessDomains), split(contentTypes),
-                valueSource, split(tags), accessMode, sensitivity, projectId, null, maintainer));
+                valueSource, split(tags), accessMode, sensitivity, projectId, null, maintainer,
+                analysisTemplateVersionId));
     }
 
     @GetMapping("/submissions")
@@ -176,6 +193,23 @@ public class KnowledgeIngestController {
         return gateway.retryParse(id);
     }
 
+    /** FR-11 重新选链：同一修订新建分析任务，历史任务与结果保留。 */
+    @PostMapping("/material-revisions/{id}/analysis-runs")
+    public AnalysisRunView reselectAnalysis(@PathVariable String id,
+                                            @RequestBody AnalysisRunRequest req) {
+        return analysisRuns.reselect(id, req == null ? null : req.templateVersionId());
+    }
+
+    @GetMapping("/material-revisions/{id}/analysis-runs")
+    public List<AnalysisRunView> analysisRuns(@PathVariable String id) {
+        return analysisRuns.runs(id);
+    }
+
+    @GetMapping("/analysis-runs/{id}")
+    public AnalysisRunView analysisRun(@PathVariable String id) {
+        return analysisRuns.run(id);
+    }
+
     // ---------------- 检索 / 异常 / 授权 ----------------
 
     @GetMapping("/search")
@@ -215,7 +249,7 @@ public class KnowledgeIngestController {
                 r.content(), null, null, null, r.sourceUrl(), r.sourceLocation(),
                 r.sourceUpdatedAt(), r.collectedAt(), r.businessDomains(), r.contentTypes(),
                 r.valueSource(), r.tags(), r.accessMode(), r.sensitivity(), r.projectId(),
-                r.sourceFields(), r.maintainer());
+                r.sourceFields(), r.maintainer(), r.analysisTemplateVersionId());
     }
 
     private static List<String> split(String csv) {

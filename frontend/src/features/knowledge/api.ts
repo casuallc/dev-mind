@@ -2,6 +2,8 @@
 import { api } from '../../shared/api/client'
 import type {
   AnalysisPluginView,
+  AnalysisRecommendationView,
+  AnalysisRunView,
   AnalysisTemplateCreateRequest,
   AnalysisTemplateDetail,
   AnalysisTemplateVersionRequest,
@@ -252,4 +254,28 @@ export const publishAnalysisTemplateVersion = (versionId: string, note?: string)
   api.post<AnalysisTemplateVersionView>(
     `${BASE}/analysis-template-versions/${encodeURIComponent(versionId)}/publish`,
     { note },
+  )
+
+// ---------------- M2 录入选链与任务固化（FR-11） ----------------
+
+export const listAnalysisRecommendations = (businessDomains: string[], contentTypes: string[]) =>
+  api.get<AnalysisRecommendationView[]>(
+    `${BASE}/analysis-recommendations${qs({
+      businessDomains: businessDomains.join(','),
+      contentTypes: contentTypes.join(','),
+    })}`,
+  )
+
+export const listRevisionAnalysisRuns = (revisionId: string) =>
+  api.get<AnalysisRunView[]>(
+    `${BASE}/material-revisions/${encodeURIComponent(revisionId)}/analysis-runs`,
+  )
+
+export const getAnalysisRun = (runId: string) =>
+  api.get<AnalysisRunView>(`${BASE}/analysis-runs/${encodeURIComponent(runId)}`)
+
+export const reselectAnalysisChain = (revisionId: string, templateVersionId: string) =>
+  api.post<AnalysisRunView>(
+    `${BASE}/material-revisions/${encodeURIComponent(revisionId)}/analysis-runs`,
+    { templateVersionId },
   )

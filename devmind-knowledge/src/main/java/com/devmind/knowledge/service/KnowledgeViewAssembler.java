@@ -39,7 +39,9 @@ public class KnowledgeViewAssembler {
                 r.getContentDigest(), r.getTitle(), r.getFormat(), r.getSourceLocation(),
                 r.getParseStatus(), r.isBusinessDomainPending(), r.isContentTypePending(),
                 r.getAttachmentId(), r.getSourceFieldsJson(), r.getCollectedAt(), r.getCreatedAt(),
-                domains(r.getId()), contentTypes(r.getId()));
+                domains(r.getId()), contentTypes(r.getId()), r.getAnalysisMode(),
+                r.getAnalysisTemplateId(), r.getAnalysisTemplateKey(), r.getAnalysisTemplateVersion(),
+                r.getAnalysisTemplateVersionId(), r.getAnalysisRunId());
     }
 
     public MaterialView material(KnowledgeMaterialEntity m) {

@@ -23,14 +23,17 @@ public final class KnowledgeViews {
     public record ReceiptView(String submissionId, String sourceInstanceId, String sourceRecordId,
                               String materialId, String revisionId, int revisionNo,
                               String sourceRevision, String status, String parseStatus,
-                              boolean replay) {
+                              boolean replay, String analysisMode, String analysisTemplateKey,
+                              Integer analysisTemplateVersion, String analysisRunId) {
     }
 
     public record SubmissionView(String id, String sourceInstanceId, String submissionKey,
                                  String protocolVersion, String sourceRecordId, String sourceRevision,
                                  String contentDigest, String submittedBy, String status,
                                  String materialId, String revisionId, String error,
-                                 Instant receivedAt, Instant decidedAt) {
+                                 Instant receivedAt, Instant decidedAt,
+                                 String analysisMode, String analysisTemplateKey,
+                                 Integer analysisTemplateVersion, String analysisRunId) {
     }
 
     public record RevisionView(String id, String materialId, int revisionNo, String sourceRevision,
@@ -40,7 +43,10 @@ public final class KnowledgeViews {
                                String attachmentId, String sourceFieldsJson,
                                Instant collectedAt, Instant createdAt,
                                List<ClassificationSelection> businessDomains,
-                               List<ClassificationSelection> contentTypes) {
+                               List<ClassificationSelection> contentTypes,
+                               String analysisMode, String analysisTemplateId,
+                               String analysisTemplateKey, Integer analysisTemplateVersion,
+                               String analysisTemplateVersionId, String analysisRunId) {
     }
 
     public record MaterialView(String id, String sourceInstanceId, String sourceRecordId,

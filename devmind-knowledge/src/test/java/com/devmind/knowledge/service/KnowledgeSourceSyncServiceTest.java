@@ -104,7 +104,8 @@ class KnowledgeSourceSyncServiceTest {
             IngestCommand cmd = inv.getArgument(0);
             ingested.add(cmd);
             return new ReceiptView("sub_" + ingested.size(), "src_1", cmd.sourceRecordId(),
-                    "mat_1", "rev_1", 1, cmd.sourceRevision(), "REGISTERED", "OK", false);
+                    "mat_1", "rev_1", 1, cmd.sourceRevision(), "REGISTERED", "OK", false,
+                    null, null, null, null);
         }).when(ingest).submitAs(any(), anyString());
 
         KnowledgeProperties props = new KnowledgeProperties();
@@ -167,7 +168,8 @@ class KnowledgeSourceSyncServiceTest {
             }
             ingested.add(cmd);
             return new ReceiptView("sub_x", "src_1", cmd.sourceRecordId(),
-                    "mat_1", "rev_1", 1, null, "REGISTERED", "OK", false);
+                    "mat_1", "rev_1", 1, null, "REGISTERED", "OK", false,
+                    null, null, null, null);
         }).when(ingest).submitAs(any(), anyString());
 
         String runId = service.triggerRun("src_1", "tester").id();

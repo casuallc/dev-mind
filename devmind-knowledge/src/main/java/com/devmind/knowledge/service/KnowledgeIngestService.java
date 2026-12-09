@@ -7,6 +7,7 @@ import com.devmind.common.exception.ErrorCode;
 import com.devmind.knowledge.config.KnowledgeProperties;
 import com.devmind.knowledge.dto.IngestCommand;
 import com.devmind.knowledge.dto.KnowledgeViews.ReceiptView;
+import com.devmind.knowledge.model.KnowledgeAnalysisRunEntity;
 import com.devmind.knowledge.model.KnowledgeArtifactEntity;
 import com.devmind.knowledge.model.KnowledgeBusinessDomainEntity;
 import com.devmind.knowledge.model.KnowledgeContentTypeEntity;
@@ -80,6 +81,7 @@ public class KnowledgeIngestService {
     private final KnowledgeContentTypeRepository contentTypes;
     private final KnowledgeIngestAnomalyRepository anomalies;
     private final KnowledgeArtifactService artifacts;
+    private final KnowledgeAnalysisRunService analysisRuns;
     private final IdentityService identityService;
     private final KnowledgeAuditService audit;
     private final ObjectProvider<AttachmentStore> attachmentStore;
@@ -99,6 +101,7 @@ public class KnowledgeIngestService {
                                   KnowledgeContentTypeRepository contentTypes,
                                   KnowledgeIngestAnomalyRepository anomalies,
                                   KnowledgeArtifactService artifacts,
+                                  KnowledgeAnalysisRunService analysisRuns,
                                   IdentityService identityService,
                                   KnowledgeAuditService audit,
                                   ObjectProvider<AttachmentStore> attachmentStore,
@@ -114,6 +117,7 @@ public class KnowledgeIngestService {
         this.contentTypes = contentTypes;
         this.anomalies = anomalies;
         this.artifacts = artifacts;
+        this.analysisRuns = analysisRuns;
         this.identityService = identityService;
         this.audit = audit;
         this.attachmentStore = attachmentStore;
@@ -241,6 +245,8 @@ public class KnowledgeIngestService {
                 // 断点重试：修订已登记但上次解析未落产物，补跑一次（已有产物则保持证据不动）。
                 artifacts.parse(revision, n.bytes);
             }
+
+            solidateAnalysis(revision, sub, reuse ? reuseSelection(revision, n) : n.selection, n.actor);
 
             sub.setMaterialId(material.getId());
             sub.setRevisionId(revision.getId());
@@ -374,6 +380,41 @@ public class KnowledgeIngestService {
         }
     }
 
+    /**
+     * 复用已有修订时沿用其已记录选链；仅当本次显式带 templateVersionId 才重新选链。
+     * 自动收集对同一修订的重放不改写既有选择，避免重复提交换链。
+     */
+    private KnowledgeAnalysisRunService.Selection reuseSelection(
+            KnowledgeMaterialRevisionEntity revision, Normalized n) {
+        if (n.explicitTemplateVersionId != null) {
+            return n.selection;
+        }
+        if (KnowledgeAnalysisRunEntity.MODE_TEMPLATE.equals(revision.getAnalysisMode())
+                && revision.getAnalysisTemplateVersionId() != null) {
+            return analysisRuns.restore(revision.getAnalysisTemplateVersionId(),
+                    KnowledgeAnalysisRunEntity.SOURCE_AUTO);
+        }
+        return KnowledgeAnalysisRunService.Selection.basic(KnowledgeAnalysisRunEntity.SOURCE_AUTO);
+    }
+
+    /**
+     * FR-11 任务固化：模板选链创建运行与步骤快照（同版本不重复建），并把实际选链
+     * 写到修订与本次提交记录；BASIC 只记录模式与清空指针。
+     */
+    private void solidateAnalysis(KnowledgeMaterialRevisionEntity revision,
+                                  KnowledgeSubmissionEntity sub,
+                                  KnowledgeAnalysisRunService.Selection selection, String actor) {
+        String runId = null;
+        if (selection != null && selection.isTemplate()) {
+            boolean sameVersion = revision.getAnalysisRunId() != null
+                    && selection.version().getId().equals(revision.getAnalysisTemplateVersionId());
+            runId = sameVersion ? revision.getAnalysisRunId()
+                    : analysisRuns.createRun(revision, sub.getId(), selection, actor).getId();
+        }
+        analysisRuns.recordSelection(revision, sub, selection, runId);
+        revisions.save(revision);
+    }
+
     private void fail(KnowledgeSubmissionEntity sub, String message) {
         if (KnowledgeSubmissionEntity.STATUS_ANOMALY.equals(sub.getStatus())) {
             return;
@@ -419,7 +460,9 @@ public class KnowledgeIngestService {
         return new ReceiptView(sub.getId(), sub.getSourceInstanceId(), sub.getSourceRecordId(),
                 sub.getMaterialId(), sub.getRevisionId(), revision == null ? 0 : revision.getRevisionNo(),
                 sub.getSourceRevision(), sub.getStatus(),
-                revision == null ? null : revision.getParseStatus(), replay);
+                revision == null ? null : revision.getParseStatus(), replay,
+                sub.getAnalysisMode(), sub.getAnalysisTemplateKey(),
+                sub.getAnalysisTemplateVersion(), sub.getAnalysisRunId());
     }
 
     // ---------------- 归一与校验 ----------------
@@ -492,6 +535,18 @@ public class KnowledgeIngestService {
         }
         List<String> businessDomains = validCodes(c.businessDomains(), true);
         List<String> contentTypes = validCodes(c.contentTypes(), false);
+        String explicitTemplateVersionId = blankToNull(c.analysisTemplateVersionId());
+        KnowledgeAnalysisRunService.Selection selection;
+        if (explicitTemplateVersionId != null) {
+            selection = analysisRuns.resolve(explicitTemplateVersionId, businessDomains, contentTypes,
+                    KnowledgeAnalysisRunEntity.SOURCE_MANUAL);
+        } else if (!KnowledgeSourceInstanceEntity.MANUAL_ID.equals(sourceInstanceId)) {
+            // 自动收集按内容类型 + 业务领域匹配默认链；未知/不唯一即 BASIC 并保留待确认标记。
+            selection = analysisRuns.autoSelect(businessDomains, contentTypes);
+        } else {
+            selection = KnowledgeAnalysisRunService.Selection.basic(
+                    KnowledgeAnalysisRunEntity.SOURCE_MANUAL);
+        }
         String sourceFieldsJson = null;
         if (c.sourceFields() != null && !c.sourceFields().isEmpty()) {
             try {
@@ -508,7 +563,8 @@ public class KnowledgeIngestService {
                 parseTime(c.sourceUpdatedAt(), "sourceUpdatedAt"), parseTime(c.collectedAt(), "collectedAt"),
                 businessDomains, contentTypes, valueSource, normalizeTags(c.tags()),
                 accessMode, sensitivity, projectId, sourceFieldsJson,
-                blankToDefault(c.maintainer(), actor), actor);
+                blankToDefault(c.maintainer(), actor), actor,
+                explicitTemplateVersionId, selection);
     }
 
     private List<String> validCodes(List<String> codes, boolean businessDomain) {
@@ -582,7 +638,8 @@ public class KnowledgeIngestService {
                 n.sourceUpdatedAt == null ? "" : n.sourceUpdatedAt.toString(),
                 n.collectedAt == null ? "" : n.collectedAt.toString(),
                 n.sourceFieldsJson == null ? "" : n.sourceFieldsJson,
-                n.maintainer, n.actor);
+                n.maintainer, n.actor)
+                + (n.explicitTemplateVersionId == null ? "" : "\u0000" + n.explicitTemplateVersionId);
         return sha256(canonical.getBytes(StandardCharsets.UTF_8));
     }
 
@@ -668,6 +725,8 @@ public class KnowledgeIngestService {
                               String sourceUrl, String sourceLocation, Instant sourceUpdatedAt,
                               Instant collectedAt, List<String> businessDomains, List<String> contentTypes,
                               String valueSource, String tagsCsv, String accessMode, String sensitivity,
-                              String projectId, String sourceFieldsJson, String maintainer, String actor) {
+                              String projectId, String sourceFieldsJson, String maintainer, String actor,
+                              String explicitTemplateVersionId,
+                              KnowledgeAnalysisRunService.Selection selection) {
     }
 }

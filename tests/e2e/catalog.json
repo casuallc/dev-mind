@@ -264,6 +264,13 @@
       "cap": "CAP-119"
     },
     {
+      "id": "regression.knowledge-analysis-selection",
+      "test": "Regression.test_knowledge_analysis_selection",
+      "suite": "regression",
+      "owner": "knowledge",
+      "cap": "CAP-119"
+    },
+    {
       "id": "regression.knowledge-evidence-access",
       "test": "Regression.test_knowledge_evidence_access",
       "suite": "regression",

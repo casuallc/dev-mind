@@ -34,4 +34,8 @@ public final class KnowledgeAnalysisCommands {
     /** 发布版本：note 可选（同一版本重复发布时忽略）。 */
     public record PublishRequest(String note) {
     }
+
+    /** 重新选链：基于既有资料修订发起新的分析任务，templateVersionId 必须为已发布版本。 */
+    public record AnalysisRunRequest(String templateVersionId) {
+    }
 }

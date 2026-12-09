@@ -111,6 +111,8 @@ public final class ApiPermissionCatalog {
             rule("POST", "/api/knowledge-ingest/submissions/upload", "admin.knowledge.action.contribute"),
             rule("POST", "/api/knowledge-ingest/material-revisions/*/parse-runs",
                     "admin.knowledge.action.contribute"),
+            rule("POST", "/api/knowledge-ingest/material-revisions/*/analysis-runs",
+                    "admin.knowledge.action.contribute"),
             rule("POST", "/api/knowledge-ingest/materials/*/grants", "admin.knowledge.action.manage-grant"),
             rule("DELETE", "/api/knowledge-ingest/materials/*/grants/*", "admin.knowledge.action.manage-grant"),
             rule("POST", "/api/knowledge-ingest/anomalies/*/resolve", "admin.knowledge.action.manage-source"),

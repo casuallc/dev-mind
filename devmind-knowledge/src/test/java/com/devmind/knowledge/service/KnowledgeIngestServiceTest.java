@@ -85,6 +85,7 @@ class KnowledgeIngestServiceTest {
     @Mock AttachmentStore attachmentStore;
     @Mock IdentityService identityService;
     @Mock KnowledgeAuditService audit;
+    @Mock KnowledgeAnalysisRunService analysisRuns;
 
     private final KnowledgeProperties props = new KnowledgeProperties();
     private final ObjectMapper mapper = JsonMapper.builder().build();
@@ -212,7 +213,7 @@ class KnowledgeIngestServiceTest {
     private KnowledgeIngestService buildService(KnowledgeArtifactService artifactService) {
         return new KnowledgeIngestService(sources, submissions, materials, revisions, revisionDomains,
                 revisionContentTypes, domains, contentTypes, anomalies, artifactService,
-                identityService, audit, attachmentProvider, props, mapper);
+                analysisRuns, identityService, audit, attachmentProvider, props, mapper);
     }
 
     @Test
@@ -365,7 +366,7 @@ class KnowledgeIngestServiceTest {
     void missingClassificationsMarkBothDimensionsPending() {
         IngestCommand command = new IngestCommand("1.0", "MANUAL", "manual", "k1", "R1", null,
                 "无分类资料", "TXT", "纯文本内容", null, null, null, null, null, null, null,
-                List.of(), List.of(), null, null, "PRIVATE", "RESTRICTED", null, null, "alice");
+                List.of(), List.of(), null, null, "PRIVATE", "RESTRICTED", null, null, "alice", null);
 
         ReceiptView receipt = service.submit(command);
 
@@ -380,7 +381,7 @@ class KnowledgeIngestServiceTest {
     void unknownClassificationCodeIsRejected() {
         IngestCommand command = new IngestCommand("1.0", "MANUAL", "manual", "k1", "R1", null,
                 "未知分类", "TXT", "内容", null, null, null, null, null, null, null,
-                List.of("NOPE"), List.of("GUIDE"), null, null, "PRIVATE", "RESTRICTED", null, null, "alice");
+                List.of("NOPE"), List.of("GUIDE"), null, null, "PRIVATE", "RESTRICTED", null, null, "alice", null);
 
         assertThatThrownBy(() -> service.submit(command))
                 .isInstanceOf(DevMindException.class)
@@ -392,7 +393,7 @@ class KnowledgeIngestServiceTest {
     void projectAccessRequiresProjectId() {
         IngestCommand command = new IngestCommand("1.0", "MANUAL", "manual", "k1", "R1", null,
                 "项目资料", "TXT", "内容", null, null, null, null, null, null, null,
-                List.of(), List.of(), null, null, "PROJECT", "RESTRICTED", null, null, "alice");
+                List.of(), List.of(), null, null, "PROJECT", "RESTRICTED", null, null, "alice", null);
 
         assertThatThrownBy(() -> service.submit(command))
                 .isInstanceOf(DevMindException.class)
@@ -404,7 +405,7 @@ class KnowledgeIngestServiceTest {
         return new IngestCommand("1.0", "MANUAL", "manual", submissionKey, recordId, sourceRev,
                 "文本资料", "MD", content, null, null, null, null, null, null, null,
                 List.of("TECH"), List.of("GUIDE"), null, List.of("标签"), "PRIVATE", "RESTRICTED",
-                null, null, "alice");
+                null, null, "alice", null);
     }
 
     private static IngestCommand file(String submissionKey, String name, String content,
@@ -412,6 +413,6 @@ class KnowledgeIngestServiceTest {
         return new IngestCommand("1.0", "MANUAL", "manual", submissionKey, recordId, sourceRev,
                 "文件资料", null, null, content.getBytes(StandardCharsets.UTF_8), name,
                 "text/markdown", null, null, null, null, List.of("TECH"), List.of("GUIDE"), null,
-                List.of("标签"), "PRIVATE", "RESTRICTED", null, null, "alice");
+                List.of("标签"), "PRIVATE", "RESTRICTED", null, null, "alice", null);
     }
 }

@@ -1,0 +1,459 @@
+package com.devmind.knowledge.service;
+
+import com.devmind.auth.IdentityService;
+import com.devmind.common.exception.DevMindException;
+import com.devmind.common.exception.ErrorCode;
+import com.devmind.knowledge.dto.KnowledgeAnalysisViews.AnalysisRecommendationView;
+import com.devmind.knowledge.dto.KnowledgeAnalysisViews.AnalysisRunView;
+import com.devmind.knowledge.dto.KnowledgeAnalysisViews.AnalysisStepRunView;
+import com.devmind.knowledge.model.KnowledgeAnalysisRunEntity;
+import com.devmind.knowledge.model.KnowledgeAnalysisStepRunEntity;
+import com.devmind.knowledge.model.KnowledgeAnalysisTemplateEntity;
+import com.devmind.knowledge.model.KnowledgeAnalysisTemplateVersionEntity;
+import com.devmind.knowledge.model.KnowledgeMaterialRevisionEntity;
+import com.devmind.knowledge.model.KnowledgeSubmissionEntity;
+import com.devmind.knowledge.plugin.KnowledgeAnalysisPlugin;
+import com.devmind.knowledge.plugin.KnowledgeAnalysisPluginRegistry;
+import com.devmind.knowledge.repo.KnowledgeAnalysisRunRepository;
+import com.devmind.knowledge.repo.KnowledgeAnalysisStepRunRepository;
+import com.devmind.knowledge.repo.KnowledgeAnalysisTemplateRepository;
+import com.devmind.knowledge.repo.KnowledgeAnalysisTemplateVersionRepository;
+import com.devmind.knowledge.repo.KnowledgeMaterialRevisionRepository;
+import com.devmind.knowledge.repo.KnowledgeRevisionContentTypeRepository;
+import com.devmind.knowledge.repo.KnowledgeRevisionDomainRepository;
+import com.devmind.knowledge.service.KnowledgeAnalysisTemplateService.StepDefinition;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.ObjectMapper;
+
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.HashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+
+/**
+ * CAP-119 FR-11 录入选链与任务固化。
+ *
+ * <p>选链推荐以知识内容类型优先、业务领域其次排序：双维范围均有声明时必须至少一项交集，
+ * 未声明范围的模板作为通用候选。贡献者显式选链或自动收集匹配到唯一最佳模板时，把所选
+ * 分类、模板版本、插件配置与授权输入修订清单固化为 {@code knowledge_analysis_run} 与
+ * 步骤快照；未选链/类型未知/匹配不明确则记 BASIC（仅基础解析，修订保留待确认标记）。
+ * 实际选链同时写到资料修订与本次提交记录，重新选链基于同一修订新建运行并保留历史。</p>
+ */
+@Service
+public class KnowledgeAnalysisRunService {
+
+    private final KnowledgeAnalysisTemplateRepository templates;
+    private final KnowledgeAnalysisTemplateVersionRepository versions;
+    private final KnowledgeAnalysisRunRepository runs;
+    private final KnowledgeAnalysisStepRunRepository stepRuns;
+    private final KnowledgeMaterialRevisionRepository revisions;
+    private final KnowledgeRevisionDomainRepository revisionDomains;
+    private final KnowledgeRevisionContentTypeRepository revisionContentTypes;
+    private final KnowledgeAnalysisTemplateService templateService;
+    private final KnowledgeAnalysisPluginRegistry registry;
+    private final KnowledgeAccessGateway gateway;
+    private final IdentityService identityService;
+    private final KnowledgeAuditService audit;
+    private final ObjectMapper mapper;
+
+    public KnowledgeAnalysisRunService(KnowledgeAnalysisTemplateRepository templates,
+                                       KnowledgeAnalysisTemplateVersionRepository versions,
+                                       KnowledgeAnalysisRunRepository runs,
+                                       KnowledgeAnalysisStepRunRepository stepRuns,
+                                       KnowledgeMaterialRevisionRepository revisions,
+                                       KnowledgeRevisionDomainRepository revisionDomains,
+                                       KnowledgeRevisionContentTypeRepository revisionContentTypes,
+                                       KnowledgeAnalysisTemplateService templateService,
+                                       KnowledgeAnalysisPluginRegistry registry,
+                                       KnowledgeAccessGateway gateway,
+                                       IdentityService identityService,
+                                       KnowledgeAuditService audit,
+                                       ObjectMapper mapper) {
+        this.templates = templates;
+        this.versions = versions;
+        this.runs = runs;
+        this.stepRuns = stepRuns;
+        this.revisions = revisions;
+        this.revisionDomains = revisionDomains;
+        this.revisionContentTypes = revisionContentTypes;
+        this.templateService = templateService;
+        this.registry = registry;
+        this.gateway = gateway;
+        this.identityService = identityService;
+        this.audit = audit;
+        this.mapper = mapper;
+    }
+
+    // ---------------- 选链推荐 / 解析 ----------------
+
+    /** 推荐兼容的已发布模板版本；内容类型命中优先，业务领域命中其次。 */
+    public List<AnalysisRecommendationView> recommend(List<String> businessDomains,
+                                                      List<String> contentTypes) {
+        List<String> domains = normalize(businessDomains);
+        List<String> types = normalize(contentTypes);
+        Map<String, KnowledgeAnalysisTemplateVersionEntity> latestByTemplate = latestPublished();
+        List<AnalysisRecommendationView> out = new ArrayList<>();
+        for (KnowledgeAnalysisTemplateVersionEntity version : latestByTemplate.values()) {
+            List<String> vDomains = readStringList(version.getBusinessDomainsJson());
+            List<String> vTypes = readStringList(version.getContentTypesJson());
+            List<String> matchedTypes = intersection(types, vTypes);
+            List<String> matchedDomains = intersection(domains, vDomains);
+            if (!compatible(types, vTypes, domains, vDomains)) {
+                continue;
+            }
+            KnowledgeAnalysisTemplateEntity template = templates.findById(version.getTemplateId()).orElse(null);
+            out.add(new AnalysisRecommendationView(version.getTemplateId(), version.getTemplateKey(),
+                    template == null ? version.getTemplateKey() : template.getName(),
+                    template == null ? null : template.getDescription(), version.getId(),
+                    version.getVersion(), vDomains, vTypes, matchedTypes, matchedDomains,
+                    matchedTypes.size(), matchedDomains.size(), version.getPublishedAt()));
+        }
+        out.sort(Comparator.comparingInt(AnalysisRecommendationView::contentTypeMatches).reversed()
+                .thenComparing(Comparator.comparingInt(AnalysisRecommendationView::businessDomainMatches).reversed())
+                .thenComparing(AnalysisRecommendationView::publishedAt,
+                        Comparator.nullsLast(Comparator.reverseOrder())));
+        return out;
+    }
+
+    /**
+     * 显式选链（录入或重新选链）：版本必须已发布，且与提交分类兼容。
+     * 类型未知或与模板声明范围无交集即拒绝，避免任务固化出无法解释的分类快照。
+     */
+    public Selection resolve(String templateVersionId, List<String> businessDomains,
+                             List<String> contentTypes, String source) {
+        String id = trimToNull(templateVersionId);
+        if (id == null) {
+            throw bad("请选择要执行的分析模板版本");
+        }
+        KnowledgeAnalysisTemplateVersionEntity version = versions.findById(id)
+                .orElseThrow(() -> new DevMindException(ErrorCode.NOT_FOUND, "分析模板版本不存在: " + id));
+        if (!KnowledgeAnalysisTemplateVersionEntity.STATUS_PUBLISHED.equals(version.getStatus())) {
+            throw bad("分析模板版本尚未发布，不能执行: " + version.getTemplateKey()
+                    + " v" + version.getVersion());
+        }
+        List<String> domains = normalize(businessDomains);
+        List<String> types = normalize(contentTypes);
+        List<String> vDomains = readStringList(version.getBusinessDomainsJson());
+        List<String> vTypes = readStringList(version.getContentTypesJson());
+        if (!types.isEmpty() && !vTypes.isEmpty()
+                && intersection(types, vTypes).isEmpty()) {
+            throw bad("所选分析模板限定的知识内容类型与提交分类不匹配: " + String.join(",", vTypes));
+        }
+        if (types.isEmpty() && !vTypes.isEmpty()) {
+            throw bad("所选分析模板限定了知识内容类型，请先选择匹配的内容类型: "
+                    + String.join(",", vTypes));
+        }
+        if (!domains.isEmpty() && !vDomains.isEmpty()
+                && intersection(domains, vDomains).isEmpty()) {
+            throw bad("所选分析模板限定的业务领域与提交分类不匹配: " + String.join(",", vDomains));
+        }
+        KnowledgeAnalysisTemplateEntity template = templates.findById(version.getTemplateId())
+                .orElseThrow(() -> new DevMindException(ErrorCode.NOT_FOUND,
+                        "分析模板不存在: " + version.getTemplateId()));
+        return new Selection(KnowledgeAnalysisRunEntity.MODE_TEMPLATE, template, version,
+                templateService.stepsOf(version), source);
+    }
+
+    /**
+     * 自动收集选链：仅当内容类型有命中且唯一最佳候选时自动执行，否则回落 BASIC。
+     * 类型未知/匹配不明确时修订保留待确认标记，进入待选队列。
+     */
+    public Selection autoSelect(List<String> businessDomains, List<String> contentTypes) {
+        List<AnalysisRecommendationView> candidates = recommend(businessDomains, contentTypes)
+                .stream().filter(r -> r.contentTypeMatches() > 0).toList();
+        if (candidates.isEmpty()) {
+            return Selection.basic(KnowledgeAnalysisRunEntity.SOURCE_AUTO);
+        }
+        AnalysisRecommendationView best = candidates.get(0);
+        boolean unique = candidates.stream().filter(r -> r.contentTypeMatches() == best.contentTypeMatches()
+                && r.businessDomainMatches() == best.businessDomainMatches()).count() == 1;
+        if (!unique) {
+            return Selection.basic(KnowledgeAnalysisRunEntity.SOURCE_AUTO);
+        }
+        KnowledgeAnalysisTemplateVersionEntity version = versions.findById(best.templateVersionId())
+                .orElseThrow(() -> new IllegalStateException("推荐结果对应的模板版本丢失: "
+                        + best.templateVersionId()));
+        KnowledgeAnalysisTemplateEntity template = templates.findById(version.getTemplateId())
+                .orElseThrow(() -> new IllegalStateException("推荐结果对应的模板丢失: " + version.getTemplateId()));
+        return new Selection(KnowledgeAnalysisRunEntity.MODE_TEMPLATE, template, version,
+                templateService.stepsOf(version), KnowledgeAnalysisRunEntity.SOURCE_AUTO);
+    }
+
+    /** 按修订已记录的模板版本还原选链快照（重放/同内容新提交复制选链），不做分类兼容性再校验。 */
+    public Selection restore(String templateVersionId, String source) {
+        String id = trimToNull(templateVersionId);
+        if (id == null) {
+            return Selection.basic(source);
+        }
+        KnowledgeAnalysisTemplateVersionEntity version = versions.findById(id)
+                .orElseThrow(() -> new DevMindException(ErrorCode.NOT_FOUND, "分析模板版本不存在: " + id));
+        KnowledgeAnalysisTemplateEntity template = templates.findById(version.getTemplateId())
+                .orElseThrow(() -> new DevMindException(ErrorCode.NOT_FOUND,
+                        "分析模板不存在: " + version.getTemplateId()));
+        return new Selection(KnowledgeAnalysisRunEntity.MODE_TEMPLATE, template, version,
+                templateService.stepsOf(version), source);
+    }
+
+    // ---------------- 任务固化 ----------------
+
+    /** 固化任务：运行与步骤快照在同一事务提交；M2 FR-11 只落 QUEUED/PENDING。 */
+    @Transactional
+    public KnowledgeAnalysisRunEntity createRun(KnowledgeMaterialRevisionEntity revision,
+                                                String submissionId, Selection selection, String actor) {
+        if (selection == null || !selection.isTemplate()) {
+            throw bad("仅模板选链会创建分析任务");
+        }
+        List<String> domains = codesFor(
+                revisionDomains.findByRevisionId(revision.getId()).stream()
+                        .map(d -> d.getCode()).toList());
+        List<String> types = codesFor(
+                revisionContentTypes.findByRevisionId(revision.getId()).stream()
+                        .map(c -> c.getCode()).toList());
+        Instant now = Instant.now();
+        KnowledgeAnalysisRunEntity run = new KnowledgeAnalysisRunEntity();
+        run.setId(KnowledgeIds.of("aran"));
+        run.setMaterialId(revision.getMaterialId());
+        run.setRevisionId(revision.getId());
+        run.setSubmissionId(submissionId);
+        run.setMode(selection.mode());
+        run.setTemplateId(selection.template().getId());
+        run.setTemplateKey(selection.template().getTemplateKey());
+        run.setTemplateVersion(selection.version().getVersion());
+        run.setTemplateVersionId(selection.version().getId());
+        run.setBusinessDomainsJson(writeJson(domains));
+        run.setContentTypesJson(writeJson(types));
+        run.setInputRevisionIdsJson(writeJson(List.of(revision.getId())));
+        run.setSelectionSource(selection.source());
+        run.setStatus(KnowledgeAnalysisRunEntity.STATUS_QUEUED);
+        run.setCreatedBy(actor);
+        run.setCreatedAt(now);
+        runs.save(run);
+        for (StepDefinition step : selection.steps()) {
+            KnowledgeAnalysisStepRunEntity stepRun = new KnowledgeAnalysisStepRunEntity();
+            stepRun.setId(KnowledgeIds.of("asr"));
+            stepRun.setRunId(run.getId());
+            stepRun.setStepKey(step.stepKey());
+            stepRun.setName(step.name());
+            stepRun.setStepOrder(step.order());
+            stepRun.setPluginId(step.pluginId());
+            stepRun.setPluginVersion(step.pluginVersion());
+            stepRun.setPluginType(pluginType(step.pluginId(), step.pluginVersion()));
+            stepRun.setConfigJson(writeJson(step.config() == null ? Map.of() : step.config()));
+            stepRun.setRequired(step.required());
+            stepRun.setTimeoutSeconds(step.timeoutSeconds());
+            stepRun.setMaxAttempts(step.maxAttempts());
+            stepRun.setAiRoute(step.aiRoute());
+            stepRun.setModelEndpointId(step.modelEndpointId());
+            stepRun.setStatus(KnowledgeAnalysisStepRunEntity.STATUS_PENDING);
+            stepRuns.save(stepRun);
+        }
+        return run;
+    }
+
+    /** 把实际选链写到资料修订与本次提交记录；BASIC 显式记录且清空模板/运行指针。 */
+    public void recordSelection(KnowledgeMaterialRevisionEntity revision,
+                                KnowledgeSubmissionEntity submission, Selection selection,
+                                String runId) {
+        String mode = selection == null ? KnowledgeAnalysisRunEntity.MODE_BASIC : selection.mode();
+        boolean isTemplate = selection != null && selection.isTemplate();
+        String templateId = !isTemplate ? null : selection.template().getId();
+        String templateKey = !isTemplate ? null : selection.template().getTemplateKey();
+        Integer templateVersion = !isTemplate ? null : selection.version().getVersion();
+        String templateVersionId = !isTemplate ? null : selection.version().getId();
+        revision.setAnalysisMode(mode);
+        revision.setAnalysisTemplateId(templateId);
+        revision.setAnalysisTemplateKey(templateKey);
+        revision.setAnalysisTemplateVersion(templateVersion);
+        revision.setAnalysisTemplateVersionId(templateVersionId);
+        revision.setAnalysisRunId(runId);
+        if (submission != null) {
+            submission.setAnalysisMode(mode);
+            submission.setAnalysisTemplateId(templateId);
+            submission.setAnalysisTemplateKey(templateKey);
+            submission.setAnalysisTemplateVersion(templateVersion);
+            submission.setAnalysisTemplateVersionId(templateVersionId);
+            submission.setAnalysisRunId(runId);
+        }
+    }
+
+    // ---------------- 查询 / 重新选链 ----------------
+
+    public List<AnalysisRunView> runs(String revisionId) {
+        gateway.revision(revisionId);
+        return runs.findByRevisionIdOrderByCreatedAtDesc(revisionId).stream()
+                .map(this::toView).toList();
+    }
+
+    public AnalysisRunView run(String runId) {
+        KnowledgeAnalysisRunEntity run = runs.findById(runId)
+                .orElseThrow(() -> new DevMindException(ErrorCode.NOT_FOUND, "分析任务不存在: " + runId));
+        gateway.revision(run.getRevisionId());
+        return toView(run);
+    }
+
+    /** 重新选链：基于同一修订发起新任务，原任务与历史结果保留。 */
+    @Transactional
+    public AnalysisRunView reselect(String revisionId, String templateVersionId) {
+        gateway.revision(revisionId);
+        KnowledgeMaterialRevisionEntity revision = revisions.findById(revisionId)
+                .orElseThrow(() -> new DevMindException(ErrorCode.NOT_FOUND, "资料修订不存在: " + revisionId));
+        List<String> domains = codesFor(revisionDomains.findByRevisionId(revisionId).stream()
+                .map(d -> d.getCode()).toList());
+        List<String> types = codesFor(revisionContentTypes.findByRevisionId(revisionId).stream()
+                .map(c -> c.getCode()).toList());
+        Selection selection = resolve(templateVersionId, domains, types,
+                KnowledgeAnalysisRunEntity.SOURCE_RESELECT);
+        String actor = identityService.currentActor();
+        KnowledgeAnalysisRunEntity run = createRun(revision, null, selection, actor);
+        recordSelection(revision, null, selection, run.getId());
+        revisions.save(revision);
+        audit.record(actor, "material-revision", revisionId, "RESELECT_ANALYSIS", true,
+                "runId=" + run.getId() + " template=" + selection.template().getTemplateKey()
+                        + "@" + selection.version().getVersion());
+        return toView(run);
+    }
+
+    // ---------------- 视图 / 工具 ----------------
+
+    private AnalysisRunView toView(KnowledgeAnalysisRunEntity run) {
+        List<AnalysisStepRunView> steps = stepRuns.findByRunIdOrderByStepOrderAsc(run.getId()).stream()
+                .map(s -> new AnalysisStepRunView(s.getId(), s.getStepKey(), s.getName(),
+                        s.getStepOrder(), s.getPluginId(), s.getPluginVersion(), s.getPluginType(),
+                        readMap(s.getConfigJson()), s.isRequired(), s.getTimeoutSeconds(),
+                        s.getMaxAttempts(), s.getAiRoute(), s.getModelEndpointId(), s.getStatus(),
+                        s.getAttempts(), s.getError(), s.getStartedAt(), s.getFinishedAt()))
+                .toList();
+        return new AnalysisRunView(run.getId(), run.getMaterialId(), run.getRevisionId(),
+                run.getSubmissionId(), run.getMode(), run.getTemplateId(), run.getTemplateKey(),
+                run.getTemplateVersion(), run.getTemplateVersionId(),
+                readStringList(run.getBusinessDomainsJson()), readStringList(run.getContentTypesJson()),
+                readStringList(run.getInputRevisionIdsJson()), run.getSelectionSource(),
+                run.getStatus(), run.getCreatedBy(), run.getCreatedAt(), run.getStartedAt(),
+                run.getFinishedAt(), run.getError(), steps);
+    }
+
+    /** 每个模板取版本号最高的已发布版本（模板发布新版本后推荐自动跟随）。 */
+    private Map<String, KnowledgeAnalysisTemplateVersionEntity> latestPublished() {
+        Map<String, KnowledgeAnalysisTemplateVersionEntity> latest = new HashMap<>();
+        for (KnowledgeAnalysisTemplateVersionEntity version : versions.findByStatus(
+                KnowledgeAnalysisTemplateVersionEntity.STATUS_PUBLISHED)) {
+            latest.merge(version.getTemplateId(), version,
+                    (a, b) -> a.getVersion() >= b.getVersion() ? a : b);
+        }
+        return latest;
+    }
+
+    /**
+     * 兼容性：内容类型未定时只允许未声明类型的通用模板；双方均声明领域时必须交集，
+     * 未声明领域不构成约束（业务领域只用于缩小候选）。
+     */
+    private static boolean compatible(List<String> types, List<String> vTypes,
+                                      List<String> domains, List<String> vDomains) {
+        if (!types.isEmpty()) {
+            if (!vTypes.isEmpty() && intersection(types, vTypes).isEmpty()) {
+                return false;
+            }
+        } else if (!vTypes.isEmpty()) {
+            return false;
+        }
+        return domains.isEmpty() || vDomains.isEmpty() || !intersection(domains, vDomains).isEmpty();
+    }
+
+    private static List<String> intersection(List<String> left, List<String> right) {
+        if (left.isEmpty() || right.isEmpty()) {
+            return List.of();
+        }
+        Set<String> r = new LinkedHashSet<>(right);
+        return left.stream().filter(r::contains).distinct().toList();
+    }
+
+    private static List<String> normalize(List<String> values) {
+        if (values == null || values.isEmpty()) {
+            return List.of();
+        }
+        LinkedHashSet<String> unique = new LinkedHashSet<>();
+        for (String value : values) {
+            String code = trimToNull(value);
+            if (code != null) {
+                unique.add(code.toUpperCase(java.util.Locale.ROOT));
+            }
+        }
+        return List.copyOf(unique);
+    }
+
+    private static List<String> codesFor(List<String> codes) {
+        return normalize(codes);
+    }
+
+    private String pluginType(String pluginId, String pluginVersion) {
+        return registry.find(pluginId, pluginVersion)
+                .map(KnowledgeAnalysisPlugin::type).orElse("MISSING");
+    }
+
+    private String writeJson(Object value) {
+        try {
+            return mapper.writeValueAsString(value);
+        } catch (RuntimeException e) {
+            throw new DevMindException(ErrorCode.INTERNAL, "分析任务序列化失败: " + e.getMessage(), e);
+        }
+    }
+
+    private Map<String, String> readMap(String json) {
+        if (json == null || json.isBlank()) {
+            return Map.of();
+        }
+        try {
+            return mapper.readValue(json, new TypeReference<>() {
+            });
+        } catch (RuntimeException e) {
+            return Map.of();
+        }
+    }
+
+    private List<String> readStringList(String json) {
+        if (json == null || json.isBlank()) {
+            return List.of();
+        }
+        try {
+            return mapper.readValue(json, new TypeReference<>() {
+            });
+        } catch (RuntimeException e) {
+            return List.of();
+        }
+    }
+
+    private static String trimToNull(String value) {
+        if (value == null) {
+            return null;
+        }
+        String trimmed = value.trim();
+        return trimmed.isEmpty() ? null : trimmed;
+    }
+
+    private static DevMindException bad(String message) {
+        return new DevMindException(ErrorCode.BAD_REQUEST, message);
+    }
+
+    /**
+     * 选链结果：TEMPLATE 携带模板与版本实体及步骤快照；BASIC 仅记录模式。
+     * {@code source} ∈ MANUAL/AUTO/RESELECT，落到运行记录便于追溯。
+     */
+    public record Selection(String mode, KnowledgeAnalysisTemplateEntity template,
+                            KnowledgeAnalysisTemplateVersionEntity version,
+                            List<StepDefinition> steps, String source) {
+
+        public static Selection basic(String source) {
+            return new Selection(KnowledgeAnalysisRunEntity.MODE_BASIC, null, null, List.of(), source);
+        }
+
+        public boolean isTemplate() {
+            return KnowledgeAnalysisRunEntity.MODE_TEMPLATE.equals(mode);
+        }
+    }
+}

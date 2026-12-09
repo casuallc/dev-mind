@@ -1,0 +1,327 @@
+package com.devmind.knowledge.service;
+
+import com.devmind.auth.IdentityService;
+import com.devmind.common.exception.DevMindException;
+import com.devmind.common.exception.ErrorCode;
+import com.devmind.knowledge.dto.KnowledgeAnalysisViews.AnalysisRecommendationView;
+import com.devmind.knowledge.dto.KnowledgeAnalysisViews.AnalysisRunView;
+import com.devmind.knowledge.model.KnowledgeAnalysisRunEntity;
+import com.devmind.knowledge.model.KnowledgeAnalysisStepRunEntity;
+import com.devmind.knowledge.model.KnowledgeAnalysisTemplateEntity;
+import com.devmind.knowledge.model.KnowledgeAnalysisTemplateVersionEntity;
+import com.devmind.knowledge.model.KnowledgeMaterialRevisionEntity;
+import com.devmind.knowledge.model.KnowledgeRevisionContentTypeEntity;
+import com.devmind.knowledge.model.KnowledgeRevisionDomainEntity;
+import com.devmind.knowledge.model.KnowledgeSubmissionEntity;
+import com.devmind.knowledge.plugin.KnowledgeAnalysisPluginRegistry;
+import com.devmind.knowledge.repo.KnowledgeAnalysisRunRepository;
+import com.devmind.knowledge.repo.KnowledgeAnalysisStepRunRepository;
+import com.devmind.knowledge.repo.KnowledgeAnalysisTemplateRepository;
+import com.devmind.knowledge.repo.KnowledgeAnalysisTemplateVersionRepository;
+import com.devmind.knowledge.repo.KnowledgeMaterialRevisionRepository;
+import com.devmind.knowledge.repo.KnowledgeRevisionContentTypeRepository;
+import com.devmind.knowledge.repo.KnowledgeRevisionDomainRepository;
+import com.devmind.knowledge.service.KnowledgeAnalysisRunService.Selection;
+import com.devmind.knowledge.service.KnowledgeAnalysisTemplateService.StepDefinition;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.Mock;
+import org.mockito.junit.jupiter.MockitoExtension;
+import org.mockito.junit.jupiter.MockitoSettings;
+import org.mockito.quality.Strictness;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
+
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+
+/**
+ * CAP-119 FR-11：选链推荐排序/兼容性、自动选链唯一性、任务与步骤快照固化、重新选链留史。
+ */
+@ExtendWith(MockitoExtension.class)
+@MockitoSettings(strictness = Strictness.LENIENT)
+class KnowledgeAnalysisRunServiceTest {
+
+    @Mock KnowledgeAnalysisTemplateRepository templates;
+    @Mock KnowledgeAnalysisTemplateVersionRepository versions;
+    @Mock KnowledgeAnalysisRunRepository runs;
+    @Mock KnowledgeAnalysisStepRunRepository stepRuns;
+    @Mock KnowledgeMaterialRevisionRepository revisions;
+    @Mock KnowledgeRevisionDomainRepository revisionDomains;
+    @Mock KnowledgeRevisionContentTypeRepository revisionContentTypes;
+    @Mock KnowledgeAnalysisTemplateService templateService;
+    @Mock KnowledgeAnalysisPluginRegistry registry;
+    @Mock KnowledgeAccessGateway gateway;
+    @Mock IdentityService identityService;
+    @Mock KnowledgeAuditService audit;
+
+    private final ObjectMapper mapper = JsonMapper.builder().build();
+    private final Map<String, KnowledgeAnalysisTemplateEntity> templateMap = new LinkedHashMap<>();
+    private final Map<String, KnowledgeAnalysisTemplateVersionEntity> versionMap = new LinkedHashMap<>();
+    private final Map<String, KnowledgeAnalysisRunEntity> runMap = new LinkedHashMap<>();
+    private final List<KnowledgeAnalysisStepRunEntity> stepRunRows = new ArrayList<>();
+    private final Map<String, KnowledgeMaterialRevisionEntity> revisionMap = new LinkedHashMap<>();
+    private final List<KnowledgeRevisionDomainEntity> domainRows = new ArrayList<>();
+    private final List<KnowledgeRevisionContentTypeEntity> contentTypeRows = new ArrayList<>();
+
+    private KnowledgeAnalysisRunService service;
+
+    @BeforeEach
+    void setUp() {
+        when(templates.findById(anyString()))
+                .thenAnswer(inv -> Optional.ofNullable(templateMap.get(inv.getArgument(0))));
+        when(versions.findById(anyString()))
+                .thenAnswer(inv -> Optional.ofNullable(versionMap.get(inv.getArgument(0))));
+        when(versions.findByStatus(anyString())).thenAnswer(inv -> versionMap.values().stream()
+                .filter(v -> v.getStatus().equals(inv.getArgument(0))).toList());
+        when(templateService.stepsOf(any())).thenReturn(List.of(step()));
+        when(registry.find(anyString(), anyString())).thenReturn(Optional.empty());
+        when(runs.save(any())).thenAnswer(inv -> {
+            KnowledgeAnalysisRunEntity r = inv.getArgument(0);
+            runMap.put(r.getId(), r);
+            return r;
+        });
+        when(runs.findById(anyString()))
+                .thenAnswer(inv -> Optional.ofNullable(runMap.get(inv.getArgument(0))));
+        when(runs.findByRevisionIdOrderByCreatedAtDesc(anyString()))
+                .thenAnswer(inv -> runMap.values().stream()
+                        .filter(r -> r.getRevisionId().equals(inv.getArgument(0)))
+                        .sorted(Comparator.comparing(KnowledgeAnalysisRunEntity::getCreatedAt).reversed())
+                        .toList());
+        when(stepRuns.save(any())).thenAnswer(inv -> {
+            KnowledgeAnalysisStepRunEntity s = inv.getArgument(0);
+            stepRunRows.add(s);
+            return s;
+        });
+        when(stepRuns.findByRunIdOrderByStepOrderAsc(anyString())).thenAnswer(inv -> stepRunRows.stream()
+                .filter(s -> s.getRunId().equals(inv.getArgument(0)))
+                .sorted(Comparator.comparingInt(KnowledgeAnalysisStepRunEntity::getStepOrder))
+                .toList());
+        when(revisions.findById(anyString()))
+                .thenAnswer(inv -> Optional.ofNullable(revisionMap.get(inv.getArgument(0))));
+        when(revisions.save(any())).thenAnswer(inv -> inv.getArgument(0));
+        when(gateway.revision(anyString())).thenReturn(null);
+        when(revisionDomains.findByRevisionId(anyString())).thenAnswer(inv -> domainRows.stream()
+                .filter(d -> d.getRevisionId().equals(inv.getArgument(0))).toList());
+        when(revisionContentTypes.findByRevisionId(anyString())).thenAnswer(inv -> contentTypeRows.stream()
+                .filter(c -> c.getRevisionId().equals(inv.getArgument(0))).toList());
+        when(identityService.currentActor()).thenReturn("alice");
+
+        service = new KnowledgeAnalysisRunService(templates, versions, runs, stepRuns, revisions,
+                revisionDomains, revisionContentTypes, templateService, registry, gateway,
+                identityService, audit, mapper);
+    }
+
+    @Test
+    void recommendPrioritizesContentTypeMatchesThenFiltersIncompatible() {
+        template("t_guide", "guide", "指南解析", "[\"TECH\"]", "[\"GUIDE\"]", 1, Instant.parse("2026-12-01T00:00:00Z"));
+        template("t_api", "api", "接口解析", "[\"TECH\"]", "[\"GUIDE\",\"API\"]", 1,
+                Instant.parse("2026-11-01T00:00:00Z"));
+        template("t_faq", "faq", "FAQ 解析", (String) null, "[\"FAQ\"]", 1,
+                Instant.parse("2026-12-02T00:00:00Z"));
+
+        List<AnalysisRecommendationView> result = service.recommend(
+                List.of("TECH"), List.of("GUIDE", "API"));
+
+        assertThat(result).extracting(AnalysisRecommendationView::templateKey)
+                .containsExactly("api", "guide");
+        assertThat(result.get(0).contentTypeMatches()).isEqualTo(2);
+        assertThat(result.get(0).matchedContentTypes()).containsExactlyInAnyOrder("GUIDE", "API");
+        assertThat(result.get(0).businessDomainMatches()).isEqualTo(1);
+    }
+
+    @Test
+    void recommendWithUnknownContentTypeOnlyOffersGenericTemplates() {
+        template("t_guide", "guide", "指南解析", null, "[\"GUIDE\"]", 1, Instant.now());
+        template("t_generic", "generic", "通用解析", (String) null, (String) null, 1, Instant.now());
+
+        List<AnalysisRecommendationView> result = service.recommend(List.of(), List.of());
+
+        assertThat(result).extracting(AnalysisRecommendationView::templateKey)
+                .containsExactly("generic");
+    }
+
+    @Test
+    void autoSelectRequiresUniqueBestCandidate() {
+        template("t_guide", "guide", "指南解析", null, "[\"GUIDE\"]", 1, Instant.now());
+        template("t_guide2", "guide2", "另一指南解析", null, "[\"GUIDE\"]", 1, Instant.now());
+
+        assertThat(service.autoSelect(List.of(), List.of("GUIDE")).isTemplate()).isFalse();
+
+        versionMap.clear();
+        template("t_guide", "guide", "指南解析", null, "[\"GUIDE\"]", 1, Instant.now());
+        Selection selection = service.autoSelect(List.of(), List.of("GUIDE"));
+        assertThat(selection.isTemplate()).isTrue();
+        assertThat(selection.template().getTemplateKey()).isEqualTo("guide");
+        assertThat(selection.source()).isEqualTo(KnowledgeAnalysisRunEntity.SOURCE_AUTO);
+    }
+
+    @Test
+    void autoSelectWithoutMatchFallsBackToBasic() {
+        template("t_faq", "faq", "FAQ 解析", null, "[\"FAQ\"]", 1, Instant.now());
+
+        Selection selection = service.autoSelect(List.of(), List.of("GUIDE"));
+
+        assertThat(selection.isTemplate()).isFalse();
+        assertThat(selection.mode()).isEqualTo(KnowledgeAnalysisRunEntity.MODE_BASIC);
+    }
+
+    @Test
+    void resolveRejectsDraftAndMismatchedClassification() {
+        templateWithScopes("t_guide", "guide", "指南解析", List.of("TECH"), List.of("GUIDE"), 1, null);
+        KnowledgeAnalysisTemplateVersionEntity version = versionMap.values().iterator().next();
+        version.setStatus(KnowledgeAnalysisTemplateVersionEntity.STATUS_DRAFT);
+
+        assertThatThrownBy(() -> service.resolve(version.getId(), List.of("TECH"), List.of("GUIDE"),
+                KnowledgeAnalysisRunEntity.SOURCE_MANUAL))
+                .isInstanceOf(DevMindException.class)
+                .satisfies(e -> assertThat(((DevMindException) e).getErrorCode())
+                        .isEqualTo(ErrorCode.BAD_REQUEST));
+
+        version.setStatus(KnowledgeAnalysisTemplateVersionEntity.STATUS_PUBLISHED);
+        assertThatThrownBy(() -> service.resolve(version.getId(), List.of("TECH"), List.of("FAQ"),
+                KnowledgeAnalysisRunEntity.SOURCE_MANUAL))
+                .isInstanceOf(DevMindException.class)
+                .hasMessageContaining("内容类型");
+        assertThatThrownBy(() -> service.resolve(version.getId(), List.of("OPS"), List.of("GUIDE"),
+                KnowledgeAnalysisRunEntity.SOURCE_MANUAL))
+                .isInstanceOf(DevMindException.class)
+                .hasMessageContaining("业务领域");
+    }
+
+    @Test
+    void createRunSnapshotsTemplateVersionAndSteps() {
+        templateWithScopes("t_guide", "guide", "指南解析", List.of("TECH"), List.of("GUIDE"), 2, Instant.now());
+        KnowledgeAnalysisTemplateVersionEntity version = versionMap.values().iterator().next();
+        KnowledgeMaterialRevisionEntity revision = revision("rev_1", "GUIDE", "TECH");
+
+        Selection selection = service.resolve(version.getId(), List.of("TECH"), List.of("GUIDE"),
+                KnowledgeAnalysisRunEntity.SOURCE_MANUAL);
+        KnowledgeAnalysisRunEntity run = service.createRun(revision, "sub_1", selection, "alice");
+
+        assertThat(run.getMode()).isEqualTo(KnowledgeAnalysisRunEntity.MODE_TEMPLATE);
+        assertThat(run.getTemplateVersionId()).isEqualTo(version.getId());
+        assertThat(run.getTemplateVersion()).isEqualTo(2);
+        assertThat(run.getInputRevisionIdsJson()).contains("rev_1");
+        assertThat(run.getStatus()).isEqualTo(KnowledgeAnalysisRunEntity.STATUS_QUEUED);
+
+        List<KnowledgeAnalysisStepRunEntity> steps = stepRunRows;
+        assertThat(steps).hasSize(1);
+        KnowledgeAnalysisStepRunEntity step = steps.get(0);
+        assertThat(step.getRunId()).isEqualTo(run.getId());
+        assertThat(step.getStepKey()).isEqualTo("structure");
+        assertThat(step.getPluginId()).isEqualTo("structure-basic");
+        assertThat(step.getPluginType()).isEqualTo("MISSING");
+        assertThat(step.getStatus()).isEqualTo(KnowledgeAnalysisStepRunEntity.STATUS_PENDING);
+        assertThat(step.getTimeoutSeconds()).isEqualTo(30);
+        assertThat(step.getMaxAttempts()).isEqualTo(2);
+    }
+
+    @Test
+    void reselectCreatesNewRunAndKeepsHistory() {
+        templateWithScopes("t_guide", "guide", "指南解析", List.of("TECH"), List.of("GUIDE"), 1, Instant.now());
+        KnowledgeAnalysisTemplateVersionEntity version = versionMap.values().iterator().next();
+        KnowledgeMaterialRevisionEntity revision = revision("rev_1", "GUIDE", "TECH");
+        revision.setAnalysisMode(KnowledgeAnalysisRunEntity.MODE_TEMPLATE);
+        revision.setAnalysisTemplateVersionId(version.getId());
+        revision.setAnalysisRunId("aran_old");
+
+        AnalysisRunView view = service.reselect("rev_1", version.getId());
+
+        assertThat(view.id()).isNotEqualTo("aran_old");
+        assertThat(view.selectionSource()).isEqualTo(KnowledgeAnalysisRunEntity.SOURCE_RESELECT);
+        assertThat(runMap).hasSize(1);
+        assertThat(revision.getAnalysisRunId()).isEqualTo(view.id());
+        assertThat(revision.getAnalysisMode()).isEqualTo(KnowledgeAnalysisRunEntity.MODE_TEMPLATE);
+        verify(audit, times(1)).record(eq("alice"), eq("material-revision"), eq("rev_1"),
+                eq("RESELECT_ANALYSIS"), eq(true), anyString());
+    }
+
+    @Test
+    void basicSelectionClearsTemplatePointers() {
+        KnowledgeMaterialRevisionEntity revision = revision("rev_1", "GUIDE", "TECH");
+        revision.setAnalysisMode(KnowledgeAnalysisRunEntity.MODE_TEMPLATE);
+        revision.setAnalysisTemplateId("t_guide");
+        revision.setAnalysisTemplateKey("guide");
+        revision.setAnalysisTemplateVersion(1);
+        revision.setAnalysisTemplateVersionId("atv_1");
+        revision.setAnalysisRunId("aran_1");
+        KnowledgeSubmissionEntity submission = new KnowledgeSubmissionEntity();
+
+        service.recordSelection(revision, submission,
+                Selection.basic(KnowledgeAnalysisRunEntity.SOURCE_MANUAL), null);
+
+        assertThat(revision.getAnalysisMode()).isEqualTo(KnowledgeAnalysisRunEntity.MODE_BASIC);
+        assertThat(revision.getAnalysisTemplateId()).isNull();
+        assertThat(revision.getAnalysisTemplateKey()).isNull();
+        assertThat(revision.getAnalysisTemplateVersion()).isNull();
+        assertThat(revision.getAnalysisTemplateVersionId()).isNull();
+        assertThat(revision.getAnalysisRunId()).isNull();
+        assertThat(submission.getAnalysisMode()).isEqualTo(KnowledgeAnalysisRunEntity.MODE_BASIC);
+        assertThat(submission.getAnalysisRunId()).isNull();
+    }
+
+    // ---------------- 工具 ----------------
+
+    private KnowledgeMaterialRevisionEntity revision(String id, String contentType, String domain) {
+        KnowledgeMaterialRevisionEntity revision = new KnowledgeMaterialRevisionEntity();
+        revision.setId(id);
+        revision.setMaterialId("mat_1");
+        revision.setRevisionNo(1);
+        revisionMap.put(id, revision);
+        domainRows.add(new KnowledgeRevisionDomainEntity(id, domain,
+                KnowledgeRevisionDomainEntity.SOURCE_ORIGINAL, true));
+        contentTypeRows.add(new KnowledgeRevisionContentTypeEntity(id, contentType,
+                KnowledgeRevisionDomainEntity.SOURCE_ORIGINAL, true));
+        return revision;
+    }
+
+    private void templateWithScopes(String id, String key, String name, List<String> domains,
+                                    List<String> types, int versionNo, Instant publishedAt) {
+        template(id, key, name, write(domains), write(types), versionNo, publishedAt);
+    }
+
+    private void template(String id, String key, String name, String domainsJson,
+                          String typesJson, int versionNo, Instant publishedAt) {
+        KnowledgeAnalysisTemplateEntity template = new KnowledgeAnalysisTemplateEntity();
+        template.setId(id);
+        template.setTemplateKey(key);
+        template.setName(name);
+        templateMap.put(id, template);
+
+        KnowledgeAnalysisTemplateVersionEntity version = new KnowledgeAnalysisTemplateVersionEntity();
+        version.setId("atv_" + id + "_" + versionNo);
+        version.setTemplateId(id);
+        version.setTemplateKey(key);
+        version.setVersion(versionNo);
+        version.setBusinessDomainsJson(domainsJson);
+        version.setContentTypesJson(typesJson);
+        version.setStatus(KnowledgeAnalysisTemplateVersionEntity.STATUS_PUBLISHED);
+        version.setPublishedAt(publishedAt);
+        versionMap.put(version.getId(), version);
+    }
+
+    private String write(List<String> values) {
+        return values == null ? null : mapper.writeValueAsString(values);
+    }
+
+    private static StepDefinition step() {
+        return new StepDefinition("structure", "结构解析", 1, "structure-basic", "1",
+                Map.of("maxSections", "100"), true, 30, 2, null, null);
+    }
+}

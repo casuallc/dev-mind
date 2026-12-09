@@ -723,14 +723,17 @@ public class KnowledgeAccessGateway {
     private ReceiptView receiptFor(KnowledgeMaterialRevisionEntity revision) {
         return new ReceiptView(null, null, null, revision.getMaterialId(), revision.getId(),
                 revision.getRevisionNo(), revision.getSourceRevision(), "REGISTERED",
-                revision.getParseStatus(), true);
+                revision.getParseStatus(), true, revision.getAnalysisMode(),
+                revision.getAnalysisTemplateKey(), revision.getAnalysisTemplateVersion(),
+                revision.getAnalysisRunId());
     }
 
     private SubmissionView submissionView(KnowledgeSubmissionEntity s) {
         return new SubmissionView(s.getId(), s.getSourceInstanceId(), s.getSubmissionKey(),
                 s.getProtocolVersion(), s.getSourceRecordId(), s.getSourceRevision(), s.getContentDigest(),
                 s.getSubmittedBy(), s.getStatus(), s.getMaterialId(), s.getRevisionId(), s.getError(),
-                s.getReceivedAt(), s.getDecidedAt());
+                s.getReceivedAt(), s.getDecidedAt(), s.getAnalysisMode(), s.getAnalysisTemplateKey(),
+                s.getAnalysisTemplateVersion(), s.getAnalysisRunId());
     }
 
     private AnomalyView anomalyView(KnowledgeIngestAnomalyEntity a) {

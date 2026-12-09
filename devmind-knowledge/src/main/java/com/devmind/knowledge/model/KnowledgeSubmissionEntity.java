@@ -68,6 +68,25 @@ public class KnowledgeSubmissionEntity {
     @Column(length = 16_777_216)
     private String error;
 
+    /** FR-11 本次提交的实际选链记录（与资料修订分开保存：同一修订可被多次提交选择不同链）。 */
+    @Column(name = "analysis_mode", length = 16)
+    private String analysisMode;
+
+    @Column(name = "analysis_template_id", length = 32)
+    private String analysisTemplateId;
+
+    @Column(name = "analysis_template_key", length = 128)
+    private String analysisTemplateKey;
+
+    @Column(name = "analysis_template_version")
+    private Integer analysisTemplateVersion;
+
+    @Column(name = "analysis_template_version_id", length = 32)
+    private String analysisTemplateVersionId;
+
+    @Column(name = "analysis_run_id", length = 32)
+    private String analysisRunId;
+
     private Instant receivedAt;
     private Instant decidedAt;
 
@@ -104,6 +123,22 @@ public class KnowledgeSubmissionEntity {
     public void setRevisionId(String revisionId) { this.revisionId = revisionId; }
     public String getError() { return error; }
     public void setError(String error) { this.error = error; }
+    public String getAnalysisMode() { return analysisMode; }
+    public void setAnalysisMode(String analysisMode) { this.analysisMode = analysisMode; }
+    public String getAnalysisTemplateId() { return analysisTemplateId; }
+    public void setAnalysisTemplateId(String analysisTemplateId) { this.analysisTemplateId = analysisTemplateId; }
+    public String getAnalysisTemplateKey() { return analysisTemplateKey; }
+    public void setAnalysisTemplateKey(String analysisTemplateKey) { this.analysisTemplateKey = analysisTemplateKey; }
+    public Integer getAnalysisTemplateVersion() { return analysisTemplateVersion; }
+    public void setAnalysisTemplateVersion(Integer analysisTemplateVersion) {
+        this.analysisTemplateVersion = analysisTemplateVersion;
+    }
+    public String getAnalysisTemplateVersionId() { return analysisTemplateVersionId; }
+    public void setAnalysisTemplateVersionId(String analysisTemplateVersionId) {
+        this.analysisTemplateVersionId = analysisTemplateVersionId;
+    }
+    public String getAnalysisRunId() { return analysisRunId; }
+    public void setAnalysisRunId(String analysisRunId) { this.analysisRunId = analysisRunId; }
     public Instant getReceivedAt() { return receivedAt; }
     public void setReceivedAt(Instant receivedAt) { this.receivedAt = receivedAt; }
     public Instant getDecidedAt() { return decidedAt; }

@@ -31,6 +31,10 @@ export interface Receipt {
   status: string
   parseStatus: string | null
   replay: boolean
+  analysisMode: string | null
+  analysisTemplateKey: string | null
+  analysisTemplateVersion: number | null
+  analysisRunId: string | null
 }
 
 export interface SubmissionView {
@@ -48,6 +52,10 @@ export interface SubmissionView {
   error: string | null
   receivedAt: string
   decidedAt: string | null
+  analysisMode: string | null
+  analysisTemplateKey: string | null
+  analysisTemplateVersion: number | null
+  analysisRunId: string | null
 }
 
 export interface RevisionView {
@@ -68,6 +76,12 @@ export interface RevisionView {
   createdAt: string
   businessDomains: ClassificationSelection[]
   contentTypes: ClassificationSelection[]
+  analysisMode: string | null
+  analysisTemplateId: string | null
+  analysisTemplateKey: string | null
+  analysisTemplateVersion: number | null
+  analysisTemplateVersionId: string | null
+  analysisRunId: string | null
 }
 
 export interface MaterialView {
@@ -348,6 +362,8 @@ export interface MaterialSubmitRequest {
   sensitivity?: string
   projectId?: string
   maintainer?: string
+  /** FR-11 显式选链；不传时手工提交默认 BASIC、自动收集按分类唯一最佳自动选链。 */
+  analysisTemplateVersionId?: string
 }
 
 // ---------------- 枚举与中文标签 ----------------
@@ -729,4 +745,111 @@ export const ANALYSIS_VERSION_STATUS_LABEL: Record<string, string> = {
 export const ANALYSIS_VERSION_STATUS_COLOR: Record<string, string> = {
   DRAFT: 'default',
   PUBLISHED: 'green',
+}
+
+// ---------------- M2 录入选链与任务固化（FR-11） ----------------
+
+export interface AnalysisRecommendationView {
+  templateId: string
+  templateKey: string
+  templateName: string
+  description: string | null
+  templateVersionId: string
+  templateVersion: number
+  businessDomains: string[]
+  contentTypes: string[]
+  matchedContentTypes: string[]
+  matchedBusinessDomains: string[]
+  contentTypeMatches: number
+  businessDomainMatches: number
+  publishedAt: string | null
+}
+
+export interface AnalysisStepRunView {
+  id: string
+  stepKey: string
+  name: string
+  order: number
+  pluginId: string
+  pluginVersion: string
+  pluginType: string // STRUCTURED / AI / MISSING
+  config: Record<string, string>
+  required: boolean
+  timeoutSeconds: number
+  maxAttempts: number
+  aiRoute: string | null
+  modelEndpointId: number | null
+  status: string // PENDING / RUNNING / SUCCEEDED / FAILED / SKIPPED
+  attempts: number
+  error: string | null
+  startedAt: string | null
+  finishedAt: string | null
+}
+
+export interface AnalysisRunView {
+  id: string
+  materialId: string
+  revisionId: string
+  submissionId: string | null
+  mode: string // TEMPLATE / BASIC
+  templateId: string | null
+  templateKey: string | null
+  templateVersion: number | null
+  templateVersionId: string | null
+  businessDomains: string[]
+  contentTypes: string[]
+  inputRevisionIds: string[]
+  selectionSource: string // MANUAL / AUTO / RESELECT
+  status: string // QUEUED / RUNNING / SUCCEEDED / FAILED / SKIPPED
+  createdBy: string | null
+  createdAt: string
+  startedAt: string | null
+  finishedAt: string | null
+  error: string | null
+  steps: AnalysisStepRunView[]
+}
+
+export const ANALYSIS_MODE_LABEL: Record<string, string> = {
+  TEMPLATE: '模板分析',
+  BASIC: '基础解析',
+}
+export const ANALYSIS_MODE_COLOR: Record<string, string> = {
+  TEMPLATE: 'blue',
+  BASIC: 'default',
+}
+
+export const ANALYSIS_RUN_STATUS_LABEL: Record<string, string> = {
+  QUEUED: '排队中',
+  RUNNING: '执行中',
+  SUCCEEDED: '成功',
+  FAILED: '失败',
+  SKIPPED: '已跳过',
+}
+export const ANALYSIS_RUN_STATUS_COLOR: Record<string, string> = {
+  QUEUED: 'default',
+  RUNNING: 'processing',
+  SUCCEEDED: 'green',
+  FAILED: 'red',
+  SKIPPED: 'orange',
+}
+
+export const ANALYSIS_STEP_STATUS_LABEL: Record<string, string> = {
+  PENDING: '待执行',
+  RUNNING: '执行中',
+  SUCCEEDED: '成功',
+  FAILED: '失败',
+  SKIPPED: '已跳过',
+}
+export const ANALYSIS_STEP_STATUS_COLOR: Record<string, string> = {
+  PENDING: 'default',
+  RUNNING: 'processing',
+  SUCCEEDED: 'green',
+  FAILED: 'red',
+  SKIPPED: 'orange',
+}
+
+export const ANALYSIS_SELECTION_SOURCE_LABEL: Record<string, string> = {
+  MANUAL: '录入选定',
+  AUTO: '自动匹配',
+  RESELECT: '重新选链',
 }

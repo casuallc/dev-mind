@@ -46,4 +46,38 @@ public final class KnowledgeAnalysisViews {
     /** 发布校验单条问题（供前端逐条展示；异常仍以 400 返回首条汇总）。 */
     public record AnalysisValidationIssue(String stepKey, String message) {
     }
+
+    /**
+     * FR-11 选链推荐：按内容类型优先、业务领域其次排序的已发布模板版本。
+     * 空范围（不限）的模板作为通用候选；不兼容的模板不返回。
+     */
+    public record AnalysisRecommendationView(String templateId, String templateKey, String templateName,
+                                             String description, String templateVersionId,
+                                             int templateVersion, List<String> businessDomains,
+                                             List<String> contentTypes,
+                                             List<String> matchedContentTypes,
+                                             List<String> matchedBusinessDomains,
+                                             int contentTypeMatches, int businessDomainMatches,
+                                             Instant publishedAt) {
+    }
+
+    /** FR-11 分析任务步骤快照视图。 */
+    public record AnalysisStepRunView(String id, String stepKey, String name, int order,
+                                      String pluginId, String pluginVersion, String pluginType,
+                                      Map<String, String> config, boolean required,
+                                      int timeoutSeconds, int maxAttempts, String aiRoute,
+                                      Long modelEndpointId, String status, int attempts,
+                                      String error, Instant startedAt, Instant finishedAt) {
+    }
+
+    /** FR-11 分析任务视图：含固化后的分类、模板版本与步骤快照。 */
+    public record AnalysisRunView(String id, String materialId, String revisionId, String submissionId,
+                                  String mode, String templateId, String templateKey,
+                                  Integer templateVersion, String templateVersionId,
+                                  List<String> businessDomains, List<String> contentTypes,
+                                  List<String> inputRevisionIds, String selectionSource,
+                                  String status, String createdBy, Instant createdAt,
+                                  Instant startedAt, Instant finishedAt, String error,
+                                  List<AnalysisStepRunView> steps) {
+    }
 }

@@ -91,6 +91,26 @@ public class KnowledgeMaterialRevisionEntity {
     @Column(name = "content_type_pending", nullable = false)
     private boolean contentTypePending = true;
 
+    /** FR-11 实际选链记录：BASIC（仅基础解析）或 TEMPLATE（选中已发布模板版本）。 */
+    @Column(name = "analysis_mode", length = 16)
+    private String analysisMode;
+
+    @Column(name = "analysis_template_id", length = 32)
+    private String analysisTemplateId;
+
+    @Column(name = "analysis_template_key", length = 128)
+    private String analysisTemplateKey;
+
+    @Column(name = "analysis_template_version")
+    private Integer analysisTemplateVersion;
+
+    @Column(name = "analysis_template_version_id", length = 32)
+    private String analysisTemplateVersionId;
+
+    /** 最近一次选链创建的任务；BASIC 或未选链为空。重新选链只更新此指针，历史运行保留。 */
+    @Column(name = "analysis_run_id", length = 32)
+    private String analysisRunId;
+
     @Column(name = "created_by", length = 64)
     private String createdBy;
 
@@ -132,6 +152,22 @@ public class KnowledgeMaterialRevisionEntity {
     public void setBusinessDomainPending(boolean businessDomainPending) { this.businessDomainPending = businessDomainPending; }
     public boolean isContentTypePending() { return contentTypePending; }
     public void setContentTypePending(boolean contentTypePending) { this.contentTypePending = contentTypePending; }
+    public String getAnalysisMode() { return analysisMode; }
+    public void setAnalysisMode(String analysisMode) { this.analysisMode = analysisMode; }
+    public String getAnalysisTemplateId() { return analysisTemplateId; }
+    public void setAnalysisTemplateId(String analysisTemplateId) { this.analysisTemplateId = analysisTemplateId; }
+    public String getAnalysisTemplateKey() { return analysisTemplateKey; }
+    public void setAnalysisTemplateKey(String analysisTemplateKey) { this.analysisTemplateKey = analysisTemplateKey; }
+    public Integer getAnalysisTemplateVersion() { return analysisTemplateVersion; }
+    public void setAnalysisTemplateVersion(Integer analysisTemplateVersion) {
+        this.analysisTemplateVersion = analysisTemplateVersion;
+    }
+    public String getAnalysisTemplateVersionId() { return analysisTemplateVersionId; }
+    public void setAnalysisTemplateVersionId(String analysisTemplateVersionId) {
+        this.analysisTemplateVersionId = analysisTemplateVersionId;
+    }
+    public String getAnalysisRunId() { return analysisRunId; }
+    public void setAnalysisRunId(String analysisRunId) { this.analysisRunId = analysisRunId; }
     public String getCreatedBy() { return createdBy; }
     public void setCreatedBy(String createdBy) { this.createdBy = createdBy; }
     public Instant getCreatedAt() { return createdAt; }

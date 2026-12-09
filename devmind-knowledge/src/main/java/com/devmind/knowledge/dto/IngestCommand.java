@@ -32,5 +32,6 @@ public record IngestCommand(
         String sensitivity,
         String projectId,
         Map<String, Object> sourceFields,
-        String maintainer) {
+        String maintainer,
+        String analysisTemplateVersionId) {
 }
