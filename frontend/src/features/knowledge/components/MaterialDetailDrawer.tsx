@@ -1,6 +1,7 @@
 // CAP-119 资料详情抽屉：修订列表、章节目录与分页正文阅读、原件下载、解析重试、资料授权。
 // 全部读取经 KnowledgeAccessGateway（资料级 ACL，未授权 404）。
-import { useCallback, useEffect, useMemo, useState } from 'react'
+// CAP-120 FR-03 顶部状态流水线（已接收→已解析→AI 分析→转草稿与审核），按当前状态给唯一主按钮。
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
 import {
   Alert,
   Button,
@@ -14,6 +15,7 @@ import {
   Select,
   Space,
   Spin,
+  Steps,
   Table,
   Tabs,
   Tag,
@@ -671,10 +673,107 @@ export default function MaterialDetailDrawer({ materialId, open, onClose, initia
   const material = detail?.material
   const revisionAnalysisMode = activeRevision?.analysisMode ?? null
 
+  // CAP-120 FR-03 状态流水线：从当前修订解析态 + 该修订分析运行历史推导，给出唯一下一步主按钮
+  const pipeline = useMemo(() => {
+    if (!material || !activeRevision) return null
+    const ps = activeRevision.parseStatus
+    const parsed = ps === 'PARSED' || ps === 'PARTIAL'
+    const parseFailed = ps === 'FAILED'
+    const byCreatedDesc = (a: AnalysisRunView, b: AnalysisRunView) => b.createdAt.localeCompare(a.createdAt)
+    const running = analysisRuns.some((r) => r.status === 'RUNNING' || r.status === 'QUEUED')
+    const succeeded = [...analysisRuns].sort(byCreatedDesc).find((r) => r.status === 'SUCCEEDED') ?? null
+    const latest = [...analysisRuns].sort(byCreatedDesc)[0] ?? null
+    const failed =
+      !running && !succeeded && latest && (latest.status === 'FAILED' || latest.status === 'SKIPPED')
+        ? latest
+        : null
+
+    const stepParse = parsed ? 'finish' : parseFailed ? 'error' : 'process'
+    const stepAnalysis = !parsed
+      ? 'wait'
+      : running
+        ? 'process'
+        : succeeded
+          ? 'finish'
+          : failed
+            ? 'error'
+            : 'wait'
+    const stepDraft = succeeded ? 'process' : 'wait'
+
+    let action: ReactNode = null
+    if (canContribute) {
+      if (parseFailed) {
+        action = (
+          <Button type="primary" onClick={() => onRetryParse(activeRevision)}>
+            重试解析
+          </Button>
+        )
+      } else if (!parsed) {
+        action = <Typography.Text type="secondary">解析中，稍后刷新查看</Typography.Text>
+      } else if (running) {
+        action = (
+          <Typography.Text type="secondary">
+            AI 分析进行中，完成后可在这里查看结果转草稿
+          </Typography.Text>
+        )
+      } else if (succeeded) {
+        action = (
+          <Button type="primary" onClick={() => void openResult(succeeded)}>
+            查看结果，转草稿
+          </Button>
+        )
+      } else if (failed) {
+        action = (
+          <Button type="primary" loading={retryingRunId === failed.id} onClick={() => void onRetryRun(failed)}>
+            重试分析
+          </Button>
+        )
+      } else {
+        action = (
+          <Button type="primary" onClick={openReselect}>
+            发起 AI 分析
+          </Button>
+        )
+      }
+    }
+
+    return (
+      <div
+        style={{
+          display: 'flex',
+          alignItems: 'center',
+          gap: 16,
+          flexWrap: 'wrap',
+          marginBottom: 16,
+          padding: '12px 16px',
+          background: '#fafafa',
+          borderRadius: 8,
+        }}
+      >
+        <Steps
+          size="small"
+          style={{ flex: 1, minWidth: 480 }}
+          items={[
+            { title: '已接收', status: 'finish' },
+            { title: '已解析', status: stepParse },
+            { title: 'AI 分析', status: stepAnalysis },
+            {
+              title: '转草稿与审核',
+              status: stepDraft,
+              description: succeeded ? '转草稿后到「知识库」页签提交审核发布' : undefined,
+            },
+          ]}
+        />
+        {action}
+      </div>
+    )
+  }, [material, activeRevision, analysisRuns, canContribute, retryingRunId])
+
   const body = useMemo(() => {
     if (!material) return <Empty description="选择左侧资料查看详情" />
     return (
       <>
+        {pipeline}
         <Descriptions size="small" column={2} bordered style={{ marginBottom: 16 }}>
           <Descriptions.Item label="标题" span={2}>
             {material.title}
@@ -916,7 +1015,7 @@ export default function MaterialDetailDrawer({ materialId, open, onClose, initia
         />
       </>
     )
-  }, [material, detail, loading, activeRevision, outline, outlineLoading, sections, activeSection, sectionBody, sectionInfo, sectionLoading, grants, grantsLoading, canManageGrant, canContribute, granting, analysisRuns, analysisLoading, revisionAnalysisMode])
+  }, [material, detail, loading, pipeline, activeRevision, outline, outlineLoading, sections, activeSection, sectionBody, sectionInfo, sectionLoading, grants, grantsLoading, canManageGrant, canContribute, granting, analysisRuns, analysisLoading, revisionAnalysisMode])
 
   return (
     <>
@@ -947,13 +1046,13 @@ export default function MaterialDetailDrawer({ materialId, open, onClose, initia
         )}
       </Drawer>
       <Modal
-        title="重新选链"
+        title={analysisRuns.length === 0 ? '发起 AI 分析' : '重新选链'}
         open={reselectOpen}
         onCancel={() => setReselectOpen(false)}
         onOk={doReselect}
         confirmLoading={reselection}
         okButtonProps={{ disabled: !reselectValue }}
-        okText="创建新运行"
+        okText="创建分析运行"
       >
         <Typography.Paragraph type="secondary">
           重新选链会基于该修订当前分类新建分析运行，旧运行历史保留；可选链已按内容类型优先、业务领域其次过滤。

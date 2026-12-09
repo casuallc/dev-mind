@@ -41,6 +41,14 @@ const ACCESS_LABEL: Record<string, string> = Object.fromEntries(
   ACCESS_MODE_OPTIONS.map((o) => [o.value, o.label.split('（')[0]]),
 )
 
+/** CAP-120 FR-03 列表「进展」列：按解析态给出下一步指引 */
+const MATERIAL_PROGRESS_HINT: Record<string, string> = {
+  PENDING: '解析中…',
+  PARSED: '已解析，可发起 AI 分析',
+  PARTIAL: '部分解析，可发起分析',
+  FAILED: '解析失败，详情页可重试',
+}
+
 export default function MaterialsView({ ref }: { ref?: Ref<MaterialsViewHandle> }) {
   // 接收异常接口仅 ADMIN 可用（其他角色一律 404），菜单操作权限不足以放行
   const canResolveAnomaly = isAdmin()
@@ -132,6 +140,22 @@ export default function MaterialsView({ ref }: { ref?: Ref<MaterialsViewHandle> 
       render: (v: string) => <ParseStatusTag value={v} />,
     },
     {
+      // CAP-120 FR-03 列表级下一步提示（分析状态以详情页流水线为准，列表不带分析字段）
+      title: '进展',
+      key: 'progress',
+      width: 170,
+      render: (_, r) => {
+        const hint = MATERIAL_PROGRESS_HINT[r.parseStatus]
+        return hint ? (
+          <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+            {hint}
+          </Typography.Text>
+        ) : (
+          '-'
+        )
+      },
+    },
+    {
       title: '分类',
       key: 'class',
       width: 240,
@@ -160,7 +184,7 @@ export default function MaterialsView({ ref }: { ref?: Ref<MaterialsViewHandle> 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0 }}>
       <Typography.Paragraph type="secondary" style={{ marginBottom: 8 }}>
-        手工提交的资料与受管原件；点「详情」核对修订版本、分类待确认项，按章节分页阅读解析正文。
+        资料是知识的原料。点「详情」按顶部流水线推进：AI 分析 → 候选转草稿 → 到「知识库」页签提交审核发布。
       </Typography.Paragraph>
       <div style={{ display: 'flex', gap: 8, marginBottom: 12, flexWrap: 'wrap' }}>
         <Input.Search
