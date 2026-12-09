@@ -92,10 +92,36 @@ public final class KnowledgeViews {
                                 String itemRevisionId, String title, String materialTitle,
                                 String snippet, String sourceLocation, String parseStatus,
                                 List<ClassificationSelection> businessDomains,
-                                List<ClassificationSelection> contentTypes) {
+                                List<ClassificationSelection> contentTypes,
+                                String applicabilitySummary) {
     }
 
     public record SearchResultView(String keyword, List<SearchHitView> hits, int total, boolean limited) {
+    }
+
+    /**
+     * FR-21 组合检索筛选：与关键字 AND 组合。kind=MATERIAL/ITEM（空=两者）；
+     * domain/contentType 匹配修订分类编码；product/version/env 只匹配条目适用性
+     * 明细（资料未规范化适用性，带此过滤时资料命中不参与，未知不等于通用）；
+     * sourceId 只作用于资料命中；status 资料取 ACTIVE/ARCHIVED、条目取
+     * DRAFT/PENDING_REVIEW/PUBLISHED/ARCHIVED（空=ACTIVE/PUBLISHED 各自默认）。
+     */
+    public record SearchFilters(String kind, String domain, String contentType, String product,
+                                String version, String env, String sourceId, String status) {
+
+        public boolean anySet() {
+            return !isBlank(kind) || !isBlank(domain) || !isBlank(contentType)
+                    || !isBlank(product) || !isBlank(version) || !isBlank(env)
+                    || !isBlank(sourceId) || !isBlank(status);
+        }
+
+        public boolean applicabilityFilterSet() {
+            return !isBlank(product) || !isBlank(version) || !isBlank(env);
+        }
+
+        private static boolean isBlank(String s) {
+            return s == null || s.isBlank();
+        }
     }
 
     public record ParseRunView(ReceiptView receipt, ArtifactView artifact) {

@@ -2540,10 +2540,14 @@ exit 1
         return client.request("POST",
                               f"/knowledge-ingest/item-revisions/{revision_id}/review", body)
 
-    def _kn_search(self, keyword, *, client=None, size=None):
-        path = "/knowledge-ingest/search?keyword=" + urllib.parse.quote(keyword, safe="")
+    def _kn_search(self, keyword, *, client=None, size=None, filters=None):
+        params = {"keyword": keyword}
         if size is not None:
-            path += "&size=" + str(size)
+            params["size"] = str(size)
+        for key, value in (filters or {}).items():
+            if value is not None:
+                params[key] = str(value)
+        path = "/knowledge-ingest/search?" + urllib.parse.urlencode(params)
         return (client or self.api).request("GET", path)
 
     def _kn_user(self, role="VIEWER"):
@@ -4888,6 +4892,108 @@ exit 1
                          {**base, "seqs": []}, expected=400)
         self.api.request("POST", "/knowledge-ingest/chat-drafts",
                          {"chatId": chat_id, "seqs": seqs, "conclusion": "x"}, expected=400)
+
+    def test_knowledge_combined_search(self):
+        # CAP-119 M4 FR-21 组合检索：关键字与筛选 AND 组合、kind/status 按侧生效、
+        # 产品/版本/环境只作用于条目适用性（资料未规范化适用性，未知不等于通用）、
+        # 权限随命中收敛；按版本检索命中后可经证据修订读取完整章节。
+        token = "E2E-KN-COMB-" + uuid.uuid4().hex[:8].upper()
+        content = f"# {token} 指南\n\n{token} 章节正文：按步骤完成安装。\n"
+        receipt = self._kn_submit(token + "-src", token + " 指南资料", content,
+                                  record="rec-" + uuid.uuid4().hex[:10])
+        self.assertEqual("PARSED", receipt["parseStatus"])
+        material_id = receipt["materialId"]
+        revision_id = receipt["revisionId"]
+
+        applicability = [
+            {"dimension": "PRODUCT", "operator": "EQ", "value": "ADMQ", "confirmed": True},
+            {"dimension": "VERSION", "operator": "RANGE",
+             "startValue": "2.0", "endValue": "3.0", "confirmed": True},
+            {"dimension": "ENV", "operator": "IN", "value": "LINUX,WINDOWS", "confirmed": True},
+        ]
+        created = self._kn_item(token + " 组合检索结论", f"{token} 结论：按文档配置。",
+                                evidence=[self._kn_evidence(revision_id)],
+                                applicability=applicability, summary="ADMQ 2.0-3.0")
+        item_id = created["item"]["id"]
+        irev = created["revisions"][0]["id"]
+        self.assertEqual("PUBLISHED", self._kn_publish(irev)["status"])
+
+        # 关键字命中两侧（既有行为），ITEM 命中携带适用性摘要
+        hits = self._kn_search(token)
+        self.assertEqual({"MATERIAL", "ITEM"}, {h["kind"] for h in hits["hits"]})
+        item_hit = next(h for h in hits["hits"] if h["kind"] == "ITEM")
+        self.assertEqual(irev, item_hit["itemRevisionId"])
+        self.assertEqual("ADMQ 2.0-3.0", item_hit["applicabilitySummary"])
+        material_hit = next(h for h in hits["hits"] if h["kind"] == "MATERIAL")
+        self.assertIsNone(material_hit["applicabilitySummary"])
+
+        # 版本区间内命中条目；区间外不命中（适用性筛选下资料命中不参与）
+        hits = self._kn_search("", filters={"version": "2.5"})
+        self.assertEqual(1, hits["total"])
+        self.assertEqual(["ITEM"], [h["kind"] for h in hits["hits"]])
+        self.assertEqual(0, self._kn_search("", filters={"version": "4.0"})["total"])
+        self.assertEqual(0, self._kn_search("", filters={"version": "1.9"})["total"])
+
+        # 产品 EQ / 环境 IN / 分类与 kind/status 组合
+        self.assertEqual(1, self._kn_search("", filters={"product": "ADMQ"})["total"])
+        self.assertEqual(0, self._kn_search("", filters={"product": "OTHER"})["total"])
+        self.assertEqual(1, self._kn_search("", filters={"env": "LINUX"})["total"])
+        self.assertEqual(0, self._kn_search("", filters={"env": "MACOS"})["total"])
+        hits = self._kn_search("", filters={"domain": "TECH", "contentType": "GUIDE"})
+        self.assertEqual({"MATERIAL", "ITEM"}, {h["kind"] for h in hits["hits"]})
+        self.assertEqual(0, self._kn_search("", filters={"domain": "OPS"})["total"])
+        hits = self._kn_search(token, filters={"kind": "MATERIAL"})
+        self.assertEqual(["MATERIAL"], [h["kind"] for h in hits["hits"]])
+        hits = self._kn_search(token, filters={"kind": "ITEM"})
+        self.assertEqual(["ITEM"], [h["kind"] for h in hits["hits"]])
+        hits = self._kn_search("", filters={"status": "PUBLISHED"})
+        self.assertTrue(hits["hits"])
+        self.assertTrue(all(h["kind"] == "ITEM" for h in hits["hits"]))
+        self.assertIn(irev, {h["itemRevisionId"] for h in hits["hits"]})
+        hits = self._kn_search("", filters={"status": "ACTIVE"})
+        self.assertTrue(hits["hits"])
+        self.assertTrue(all(h["kind"] == "MATERIAL" for h in hits["hits"]))
+        self.assertIn(revision_id, {h["revisionId"] for h in hits["hits"]})
+        self.assertEqual(0, self._kn_search("", filters={"status": "ARCHIVED"})["total"])
+        hits = self._kn_search("", filters={"status": "DRAFT"})
+        self.assertTrue(all(h["kind"] == "ITEM" for h in hits["hits"]))
+        self.assertNotIn(item_id, {h["itemId"] for h in hits["hits"]})
+        hits = self._kn_search(token, filters={"kind": "MATERIAL", "sourceId": "no-such"})
+        self.assertEqual(0, hits["total"])
+        # 关键字 + 适用性筛选 AND 组合
+        hits = self._kn_search(token, filters={"version": "2.5"})
+        self.assertEqual(["ITEM"], [h["kind"] for h in hits["hits"]])
+
+        # 全部条件为空 / 非法 kind / 非法 status → 400
+        self.api.request("GET", "/knowledge-ingest/search", expected=400)
+        self.api.request("GET", "/knowledge-ingest/search?keyword=", expected=400)
+        self.api.request("GET", "/knowledge-ingest/search?kind=ALL", expected=400)
+        self.api.request("GET", "/knowledge-ingest/search?status=NOPE", expected=400)
+
+        # 未授权用户：资料/结论不可见；结论授权后只见 ITEM 命中（权限随命中收敛）
+        viewer, username = self._kn_user("VIEWER")
+        self.assertEqual(0, self._kn_search(token, client=viewer)["total"])
+        self.assertEqual(0, self._kn_search("", client=viewer,
+                                            filters={"version": "2.5"})["total"])
+        self.api.request("POST", f"/knowledge-ingest/item-revisions/{irev}/grants",
+                         {"subjectType": "USER", "subjectId": username})
+        granted = self._kn_search("", client=viewer, filters={"version": "2.5"})
+        self.assertEqual(1, granted["total"])
+        self.assertEqual(item_id, granted["hits"][0]["itemId"])
+
+        # 按版本检索命中后可读取证据修订的完整章节（标题/目录/正文定位）
+        hits = self._kn_search("", filters={"version": "2.5"})
+        self.assertEqual(irev, hits["hits"][0]["itemRevisionId"])
+        detail = self.api.request("GET", "/knowledge-ingest/items/" + item_id)
+        self.assertEqual(revision_id,
+                         detail["revisions"][0]["evidence"][0]["materialRevisionId"])
+        outline = self.api.request(
+            "GET", f"/knowledge-ingest/material-revisions/{revision_id}/outline")
+        self.assertEqual("L1", outline["sections"][0]["ref"])
+        section = self.api.request(
+            "GET", f"/knowledge-ingest/material-revisions/{revision_id}/sections/L1")
+        self.assertEqual(content, section["body"])
+        self.assertFalse(section["truncated"])
 
 
 class CopilotContract(unittest.TestCase):

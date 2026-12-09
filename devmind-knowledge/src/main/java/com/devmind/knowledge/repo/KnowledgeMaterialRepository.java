@@ -11,4 +11,7 @@ public interface KnowledgeMaterialRepository extends JpaRepository<KnowledgeMate
     long countBySourceInstanceId(String sourceInstanceId);
     List<KnowledgeMaterialEntity> findAllByOrderByUpdatedAtDesc();
     List<KnowledgeMaterialEntity> findByStatusOrderByUpdatedAtDesc(String status);
+    /** FR-21 组合检索：按来源实例收窄候选集（SQL 预过滤）。 */
+    List<KnowledgeMaterialEntity> findByStatusAndSourceInstanceIdOrderByUpdatedAtDesc(String status,
+                                                                                      String sourceInstanceId);
 }

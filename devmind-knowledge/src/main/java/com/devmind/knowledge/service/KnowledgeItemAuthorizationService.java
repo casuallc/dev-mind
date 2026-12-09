@@ -62,6 +62,38 @@ public class KnowledgeItemAuthorizationService {
         }
     }
 
+    /**
+     * FR-21 SPI/异步路径：按指定操作者判定已发布结论读取权。仅覆盖已发布/归档口径
+     * （结论授权或证据实时可读交集）；未发布内容不走此通道。
+     */
+    public boolean canReadAs(KnowledgeItemRevisionEntity revision, String username) {
+        if (revision == null || !isPublishedLike(revision)) {
+            return false;
+        }
+        try {
+            return conclusionGrantedAs(revision, username)
+                    || evidenceReadableAs(revision, username);
+        } catch (RuntimeException e) {
+            log.warn("条目读取权限检查失败，按拒绝处理: itemRevisionId={} actor={} errorType={}",
+                    revision.getId(), username, e.getClass().getSimpleName());
+            return false;
+        }
+    }
+
+    /** FR-21 SPI 路径：按指定操作者判定证据可见性（作者/ADMIN/证据实时可读交集）。 */
+    public boolean evidenceVisibleAs(KnowledgeItemRevisionEntity revision, String username) {
+        if (revision == null) {
+            return false;
+        }
+        try {
+            return revision.getCreatedBy() != null && revision.getCreatedBy().equals(username)
+                    || authorization.isAdminAs(username)
+                    || evidenceReadableAs(revision, username);
+        } catch (RuntimeException e) {
+            return false;
+        }
+    }
+
     /** 是否可读取证据与原文位置（结论授权不含证据）。 */
     public boolean canReadEvidence(KnowledgeItemRevisionEntity revision) {
         if (revision == null) {
@@ -142,6 +174,34 @@ public class KnowledgeItemAuthorizationService {
             }
         }
         return false;
+    }
+
+    /** FR-21 SPI 路径：按指定操作者判定结论授权。 */
+    private boolean conclusionGrantedAs(KnowledgeItemRevisionEntity revision, String username) {
+        for (KnowledgeItemGrantEntity grant : itemGrants
+                .findByItemRevisionIdOrderByCreatedAtAsc(revision.getId())) {
+            if (!KnowledgeItemGrantEntity.STATUS_ACTIVE.equals(grant.getStatus())) {
+                continue;
+            }
+            if (subjectMatches(grant, username, authorization.roleOf(username))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** FR-21 SPI 路径：按指定操作者判定证据资料实时可读交集；无证据视为不可读。 */
+    private boolean evidenceReadableAs(KnowledgeItemRevisionEntity revision, String username) {
+        List<KnowledgeEvidenceEntity> list = evidences.findByItemRevisionIdOrderByIdAsc(revision.getId());
+        if (list.isEmpty()) {
+            return false;
+        }
+        for (KnowledgeEvidenceEntity evidence : list) {
+            if (!authorization.canReadRevisionAs(evidence.getMaterialRevisionId(), username)) {
+                return false;
+            }
+        }
+        return true;
     }
 
     /** 证据是否已过期：证据指向的资料修订不是该资料的最新修订。 */

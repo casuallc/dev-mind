@@ -59,6 +59,16 @@ public class KnowledgeAuthorizationService {
         }
     }
 
+    /** 按指定操作者判定 ADMIN（SPI/异步路径无请求上下文，FR-21）。 */
+    public boolean isAdminAs(String username) {
+        return permissions(username).admin();
+    }
+
+    /** 按指定操作者取角色编码（SPI/异步路径，FR-21）。 */
+    public String roleOf(String username) {
+        return permissions(username).role();
+    }
+
     public boolean canReadMaterial(KnowledgeMaterialEntity material) {
         return canReadMaterial(material, permissions(actor()));
     }

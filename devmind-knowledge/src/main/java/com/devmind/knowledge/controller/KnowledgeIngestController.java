@@ -25,6 +25,7 @@ import com.devmind.knowledge.dto.KnowledgeViews.OutlineView;
 import com.devmind.knowledge.dto.KnowledgeViews.ParseRunView;
 import com.devmind.knowledge.dto.KnowledgeViews.ReceiptView;
 import com.devmind.knowledge.dto.KnowledgeViews.RevisionView;
+import com.devmind.knowledge.dto.KnowledgeViews.SearchFilters;
 import com.devmind.knowledge.dto.KnowledgeViews.SearchResultView;
 import com.devmind.knowledge.dto.KnowledgeViews.SectionView;
 import com.devmind.knowledge.dto.KnowledgeViews.SubmissionView;
@@ -287,10 +288,20 @@ public class KnowledgeIngestController {
 
     // ---------------- 检索 / 异常 / 授权 ----------------
 
+    /** FR-21 组合检索：keyword 与各筛选均为可选且 AND 组合，全部为空返回 400。 */
     @GetMapping("/search")
-    public SearchResultView search(@RequestParam String keyword,
-                                   @RequestParam(required = false) Integer size) {
-        return gateway.search(keyword, size);
+    public SearchResultView search(@RequestParam(required = false) String keyword,
+                                   @RequestParam(required = false) Integer size,
+                                   @RequestParam(required = false) String kind,
+                                   @RequestParam(required = false) String domain,
+                                   @RequestParam(required = false) String contentType,
+                                   @RequestParam(required = false) String product,
+                                   @RequestParam(required = false) String version,
+                                   @RequestParam(required = false) String env,
+                                   @RequestParam(required = false) String sourceId,
+                                   @RequestParam(required = false) String status) {
+        return gateway.search(keyword, size,
+                new SearchFilters(kind, domain, contentType, product, version, env, sourceId, status));
     }
 
     @GetMapping("/anomalies")

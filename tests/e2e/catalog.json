@@ -367,6 +367,13 @@
       "suite": "regression",
       "owner": "knowledge",
       "cap": "CAP-119"
+    },
+    {
+      "id": "regression.knowledge-combined-search",
+      "test": "Regression.test_knowledge_combined_search",
+      "suite": "regression",
+      "owner": "knowledge",
+      "cap": "CAP-119"
     }
   ]
 }

@@ -35,6 +35,7 @@ import type {
   Receipt,
   RelationView,
   RevisionView,
+  SearchFilters,
   SearchResult,
   SectionView,
   SourceInstanceView,
@@ -109,8 +110,10 @@ export async function downloadOriginal(revision: RevisionView): Promise<void> {
 
 // ---------------- 检索 / 异常 / 资料授权 ----------------
 
-export const searchKnowledge = (keyword: string, size?: number) =>
-  api.get<SearchResult>(`${BASE}/search${qs({ keyword, size })}`)
+export const searchKnowledge = (keyword: string, size?: number, filters?: SearchFilters) =>
+  api.get<SearchResult>(
+    `${BASE}/search${qs({ keyword: keyword || undefined, size, ...filters })}`,
+  )
 
 export const listAnomalies = (status?: string) =>
   api.get<AnomalyView[]>(`${BASE}/anomalies${qs({ status })}`)

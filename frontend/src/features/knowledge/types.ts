@@ -198,6 +198,20 @@ export interface SearchHit {
   parseStatus: string | null
   businessDomains: ClassificationSelection[]
   contentTypes: ClassificationSelection[]
+  /** FR-21：条目命中携带的适用性摘要（资料命中为 null）。 */
+  applicabilitySummary: string | null
+}
+
+/** FR-21 组合检索筛选：与关键字 AND 组合，全部可选。 */
+export interface SearchFilters {
+  kind?: 'MATERIAL' | 'ITEM'
+  domain?: string
+  contentType?: string
+  product?: string
+  version?: string
+  env?: string
+  sourceId?: string
+  status?: string
 }
 
 export interface SearchResult {

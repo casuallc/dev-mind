@@ -8,6 +8,7 @@ import com.devmind.common.exception.ErrorCode;
 import com.devmind.knowledge.config.KnowledgeProperties;
 import com.devmind.knowledge.dto.KnowledgeViews.AnomalyView;
 import com.devmind.knowledge.dto.KnowledgeViews.ArtifactView;
+import com.devmind.knowledge.dto.KnowledgeViews.ClassificationSelection;
 import com.devmind.knowledge.dto.KnowledgeViews.ClassificationView;
 import com.devmind.knowledge.dto.KnowledgeViews.ClassificationsView;
 import com.devmind.knowledge.dto.KnowledgeViews.GrantView;
@@ -22,6 +23,7 @@ import com.devmind.knowledge.dto.KnowledgeViews.ParseRunView;
 import com.devmind.knowledge.dto.KnowledgeViews.RelationView;
 import com.devmind.knowledge.dto.KnowledgeViews.ReceiptView;
 import com.devmind.knowledge.dto.KnowledgeViews.RevisionView;
+import com.devmind.knowledge.dto.KnowledgeViews.SearchFilters;
 import com.devmind.knowledge.dto.KnowledgeViews.SearchHitView;
 import com.devmind.knowledge.dto.KnowledgeViews.SearchResultView;
 import com.devmind.knowledge.dto.KnowledgeViews.SectionRefView;
@@ -32,6 +34,7 @@ import com.devmind.knowledge.model.KnowledgeBusinessDomainEntity;
 import com.devmind.knowledge.model.KnowledgeContentTypeEntity;
 import com.devmind.knowledge.model.KnowledgeIngestAnomalyEntity;
 import com.devmind.knowledge.model.KnowledgeItemEntity;
+import com.devmind.knowledge.model.KnowledgeItemApplicabilityEntity;
 import com.devmind.knowledge.model.KnowledgeItemRevisionEntity;
 import com.devmind.knowledge.model.KnowledgeItemStatus;
 import com.devmind.knowledge.model.KnowledgeMaterialEntity;
@@ -42,6 +45,7 @@ import com.devmind.knowledge.repo.KnowledgeBusinessDomainRepository;
 import com.devmind.knowledge.repo.KnowledgeContentTypeRepository;
 import com.devmind.knowledge.repo.KnowledgeIngestAnomalyRepository;
 import com.devmind.knowledge.repo.KnowledgeItemGrantRepository;
+import com.devmind.knowledge.repo.KnowledgeItemApplicabilityRepository;
 import com.devmind.knowledge.repo.KnowledgeItemRepository;
 import com.devmind.knowledge.repo.KnowledgeItemRevisionRepository;
 import com.devmind.knowledge.repo.KnowledgeMaterialGrantRepository;
@@ -59,8 +63,10 @@ import tools.jackson.databind.ObjectMapper;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 
@@ -97,6 +103,7 @@ public class KnowledgeAccessGateway {
     private final KnowledgeItemRepository itemRepo;
     private final KnowledgeItemRevisionRepository itemRevisionRepo;
     private final KnowledgeItemGrantRepository itemGrantRepo;
+    private final KnowledgeItemApplicabilityRepository itemApplicabilityRepo;
     private final KnowledgeRelationRepository relationRepo;
     private final KnowledgeItemAuthorizationService itemAuthorization;
     private final KnowledgeItemViewAssembler itemViews;
@@ -118,6 +125,7 @@ public class KnowledgeAccessGateway {
                                   KnowledgeItemRepository itemRepo,
                                   KnowledgeItemRevisionRepository itemRevisionRepo,
                                   KnowledgeItemGrantRepository itemGrantRepo,
+                                  KnowledgeItemApplicabilityRepository itemApplicabilityRepo,
                                   KnowledgeRelationRepository relationRepo,
                                   KnowledgeItemAuthorizationService itemAuthorization,
                                   KnowledgeItemViewAssembler itemViews,
@@ -138,6 +146,7 @@ public class KnowledgeAccessGateway {
         this.itemRepo = itemRepo;
         this.itemRevisionRepo = itemRevisionRepo;
         this.itemGrantRepo = itemGrantRepo;
+        this.itemApplicabilityRepo = itemApplicabilityRepo;
         this.relationRepo = relationRepo;
         this.itemAuthorization = itemAuthorization;
         this.itemViews = itemViews;
@@ -376,45 +385,158 @@ public class KnowledgeAccessGateway {
 
     /** 标题/标签/收集快照/正文的基础检索，只返回当前用户可读的资料。 */
     public SearchResultView search(String keyword, Integer size) {
-        if (keyword == null || keyword.isBlank()) {
-            throw new DevMindException(ErrorCode.BAD_REQUEST, "检索关键词不能为空");
-        }
-        String kw = keyword.trim();
+        return search(keyword, size, null);
+    }
+
+    /**
+     * FR-21 组合检索：关键字与筛选 AND 组合，只返回当前用户可读的命中。
+     * 关键字可空（此时至少一个筛选非空），product/version/env 只作用于条目命中
+     * （资料未规范化适用性，未知不等于通用）。
+     */
+    public SearchResultView search(String keyword, Integer size, SearchFilters filters) {
+        String kw = keyword == null ? "" : keyword.trim();
         if (kw.length() > 200) {
             throw new DevMindException(ErrorCode.BAD_REQUEST, "检索关键词超过 200 字符上限");
         }
-        String needle = kw.toLowerCase(Locale.ROOT);
+        SearchFilters f = normalizeFilters(filters);
+        validateFilters(f);
+        if (kw.isBlank() && !f.anySet()) {
+            throw new DevMindException(ErrorCode.BAD_REQUEST, "检索条件不能为空（关键字与筛选至少一项）");
+        }
+        String needle = kw.isBlank() ? null : kw.toLowerCase(Locale.ROOT);
         int limit = limit(size);
         List<SearchHitView> hits = new ArrayList<>();
         boolean limited = false;
-        for (KnowledgeMaterialEntity m : materials.findByStatusOrderByUpdatedAtDesc(
-                KnowledgeMaterialEntity.STATUS_ACTIVE)) {
-            if (!authorization.canReadMaterial(m)) {
-                continue;
+        if (includeMaterials(f)) {
+            String status = isBlank(f.status())
+                    ? KnowledgeMaterialEntity.STATUS_ACTIVE : f.status();
+            List<KnowledgeMaterialEntity> candidates = isBlank(f.sourceId())
+                    ? materials.findByStatusOrderByUpdatedAtDesc(status)
+                    : materials.findByStatusAndSourceInstanceIdOrderByUpdatedAtDesc(status, f.sourceId());
+            for (KnowledgeMaterialEntity m : candidates) {
+                if (!authorization.canReadMaterial(m)) {
+                    continue;
+                }
+                KnowledgeMaterialRevisionEntity revision =
+                        revisions.findFirstByMaterialIdOrderByRevisionNoDesc(m.getId()).orElse(null);
+                if (revision == null) {
+                    continue;
+                }
+                RevisionView revisionView = views.revision(revision);
+                if (!classificationMatches(revisionView.businessDomains(), f.domain())
+                        || !classificationMatches(revisionView.contentTypes(), f.contentType())) {
+                    continue;
+                }
+                KnowledgeArtifactEntity artifact = artifacts.latestReadable(revision.getId()).orElse(null);
+                String matched = needle == null ? null : matchField(revision, artifact, needle);
+                if (needle != null && matched == null) {
+                    continue;
+                }
+                if (hits.size() >= limit) {
+                    limited = true;
+                    break;
+                }
+                hits.add(new SearchHitView("MATERIAL", m.getId(), revision.getId(), null, null,
+                        revision.getTitle(), m.getSourceRecordId(),
+                        needle == null ? null : snippet(matched, needle),
+                        revision.getSourceLocation(), revision.getParseStatus(),
+                        revisionView.businessDomains(), revisionView.contentTypes(), null));
             }
-            KnowledgeMaterialRevisionEntity revision =
-                    revisions.findFirstByMaterialIdOrderByRevisionNoDesc(m.getId()).orElse(null);
-            if (revision == null) {
-                continue;
-            }
-            KnowledgeArtifactEntity artifact = artifacts.latestReadable(revision.getId()).orElse(null);
-            String matched = matchField(revision, artifact, needle);
-            if (matched == null) {
-                continue;
-            }
-            if (hits.size() >= limit) {
-                limited = true;
-                break;
-            }
-            RevisionView revisionView = views.revision(revision);
-            hits.add(new SearchHitView("MATERIAL", m.getId(), revision.getId(), null, null,
-                    revision.getTitle(), m.getSourceRecordId(), snippet(matched, needle),
-                    revision.getSourceLocation(), revision.getParseStatus(),
-                    revisionView.businessDomains(), revisionView.contentTypes()));
         }
-        if (hits.size() >= limit) {
-            limited = true;
-        } else {
+        if (!limited && includeItems(f)) {
+            List<KnowledgeItemRevisionEntity> candidates = itemCandidates(f);
+            Map<String, List<KnowledgeItemApplicabilityEntity>> applicabilityByRevision =
+                    groupApplicability(candidates);
+            for (KnowledgeItemRevisionEntity revision : candidates) {
+                if (!itemAuthorization.canRead(revision)) {
+                    continue;
+                }
+                ItemRevisionView revisionView = itemViews.revision(revision, false);
+                if (!classificationMatches(revisionView.businessDomains(), f.domain())
+                        || !classificationMatches(revisionView.contentTypes(), f.contentType())) {
+                    continue;
+                }
+                if (!applicabilityMatches(applicabilityByRevision
+                        .getOrDefault(revision.getId(), List.of()), f)) {
+                    continue;
+                }
+                String matched = needle == null ? null
+                        : firstContaining(needle, revision.getTitle(), revision.getConclusion(),
+                                revision.getApplicabilitySummary());
+                if (needle != null && matched == null) {
+                    continue;
+                }
+                if (hits.size() >= limit) {
+                    limited = true;
+                    break;
+                }
+                hits.add(new SearchHitView("ITEM", null, null, revision.getItemId(), revision.getId(),
+                        revision.getTitle(), null,
+                        needle == null ? null : snippet(matched, needle), null, null,
+                        revisionView.businessDomains(), revisionView.contentTypes(),
+                        revision.getApplicabilitySummary()));
+            }
+        }
+        String detail = kw + (f.anySet() ? " filters=" + f : "");
+        audit.record(authorization.actor(), "knowledge", "-", "SEARCH", true, detail);
+        return new SearchResultView(kw, hits, hits.size(), limited);
+    }
+
+    private static SearchFilters normalizeFilters(SearchFilters filters) {
+        if (filters == null) {
+            return new SearchFilters(null, null, null, null, null, null, null, null);
+        }
+        return new SearchFilters(upper(filters.kind()), trim(filters.domain()),
+                trim(filters.contentType()), trim(filters.product()), trim(filters.version()),
+                trim(filters.env()), trim(filters.sourceId()), upper(filters.status()));
+    }
+
+    private static void validateFilters(SearchFilters f) {
+        if (!isBlank(f.kind()) && !"MATERIAL".equals(f.kind()) && !"ITEM".equals(f.kind())) {
+            throw new DevMindException(ErrorCode.BAD_REQUEST, "kind 仅支持 MATERIAL / ITEM");
+        }
+        Set<String> statuses = Set.of(KnowledgeMaterialEntity.STATUS_ACTIVE,
+                KnowledgeMaterialEntity.STATUS_ARCHIVED, KnowledgeItemStatus.DRAFT,
+                KnowledgeItemStatus.PENDING_REVIEW, KnowledgeItemStatus.PUBLISHED);
+        if (!isBlank(f.status()) && !statuses.contains(f.status())) {
+            throw new DevMindException(ErrorCode.BAD_REQUEST,
+                    "status 仅支持 ACTIVE / ARCHIVED / DRAFT / PENDING_REVIEW / PUBLISHED");
+        }
+        checkLength(f.domain(), "业务领域筛选");
+        checkLength(f.contentType(), "内容类型筛选");
+        checkLength(f.product(), "产品筛选");
+        checkLength(f.version(), "版本筛选");
+        checkLength(f.env(), "环境筛选");
+        checkLength(f.sourceId(), "来源实例筛选");
+    }
+
+    private static void checkLength(String value, String label) {
+        if (value != null && value.length() > 200) {
+            throw new DevMindException(ErrorCode.BAD_REQUEST, label + "超过 200 字符上限");
+        }
+    }
+
+    /** 资料命中：kind 未排除、未带适用性筛选（资料未规范化适用性）、状态口径为资料口径。 */
+    private static boolean includeMaterials(SearchFilters f) {
+        if ("ITEM".equals(f.kind()) || f.applicabilityFilterSet()) {
+            return false;
+        }
+        return isBlank(f.status()) || KnowledgeMaterialEntity.STATUS_ACTIVE.equals(f.status())
+                || KnowledgeMaterialEntity.STATUS_ARCHIVED.equals(f.status());
+    }
+
+    /** 条目命中：kind 未排除、状态口径为条目口径（ARCHIVED 两侧通用）。 */
+    private static boolean includeItems(SearchFilters f) {
+        if ("MATERIAL".equals(f.kind())) {
+            return false;
+        }
+        return isBlank(f.status()) || !KnowledgeMaterialEntity.STATUS_ACTIVE.equals(f.status());
+    }
+
+    /** 条目候选修订：默认（含 PUBLISHED）走已发布指针；其余状态按修订取每条目最新并去重。 */
+    private List<KnowledgeItemRevisionEntity> itemCandidates(SearchFilters f) {
+        if (isBlank(f.status()) || KnowledgeItemStatus.PUBLISHED.equals(f.status())) {
+            List<KnowledgeItemRevisionEntity> out = new ArrayList<>();
             for (KnowledgeItemEntity item : itemRepo.findAllByOrderByUpdatedAtDesc()) {
                 if (!KnowledgeItemStatus.PUBLISHED.equals(item.getStatus())
                         || item.getCurrentPublishedRevisionId() == null) {
@@ -422,28 +544,83 @@ public class KnowledgeAccessGateway {
                 }
                 KnowledgeItemRevisionEntity revision = itemRevisionRepo
                         .findById(item.getCurrentPublishedRevisionId()).orElse(null);
-                if (revision == null
-                        || !KnowledgeItemStatus.PUBLISHED.equals(revision.getStatus())
-                        || !itemAuthorization.canRead(revision)) {
-                    continue;
+                if (revision != null
+                        && KnowledgeItemStatus.PUBLISHED.equals(revision.getStatus())) {
+                    out.add(revision);
                 }
-                String matched = firstContaining(needle, revision.getTitle(), revision.getConclusion(),
-                        revision.getApplicabilitySummary());
-                if (matched == null) {
-                    continue;
-                }
-                if (hits.size() >= limit) {
-                    limited = true;
-                    break;
-                }
-                ItemRevisionView revisionView = itemViews.revision(revision, false);
-                hits.add(new SearchHitView("ITEM", null, null, item.getId(), revision.getId(),
-                        revision.getTitle(), null, snippet(matched, needle), null, null,
-                        revisionView.businessDomains(), revisionView.contentTypes()));
+            }
+            return out;
+        }
+        List<KnowledgeItemRevisionEntity> out = new ArrayList<>();
+        Set<String> seenItems = new java.util.LinkedHashSet<>();
+        for (KnowledgeItemRevisionEntity revision
+                : itemRevisionRepo.findByStatusOrderByCreatedAtDesc(f.status())) {
+            if (seenItems.add(revision.getItemId())) {
+                out.add(revision);
             }
         }
-        audit.record(authorization.actor(), "knowledge", "-", "SEARCH", true, kw);
-        return new SearchResultView(kw, hits, hits.size(), limited);
+        return out;
+    }
+
+    /** 批量取候选修订的适用性明细，按修订分组，避免逐修订往返。 */
+    private Map<String, List<KnowledgeItemApplicabilityEntity>> groupApplicability(
+            List<KnowledgeItemRevisionEntity> candidates) {
+        Map<String, List<KnowledgeItemApplicabilityEntity>> grouped = new HashMap<>();
+        if (candidates.isEmpty()) {
+            return grouped;
+        }
+        List<String> ids = candidates.stream().map(KnowledgeItemRevisionEntity::getId).toList();
+        for (KnowledgeItemApplicabilityEntity row : itemApplicabilityRepo.findByItemRevisionIdIn(ids)) {
+            grouped.computeIfAbsent(row.getItemRevisionId(), k -> new ArrayList<>()).add(row);
+        }
+        return grouped;
+    }
+
+    /** 适用性筛选：每个设置了筛选的维度都必须命中（维度无明细=未声明，不命中）。 */
+    private static boolean applicabilityMatches(
+            List<KnowledgeItemApplicabilityEntity> rows, SearchFilters f) {
+        if (!f.applicabilityFilterSet()) {
+            return true;
+        }
+        return dimensionMatches(rows, "PRODUCT", f.product())
+                && dimensionMatches(rows, "VERSION", f.version())
+                && dimensionMatches(rows, "ENV", f.env());
+    }
+
+    private static boolean dimensionMatches(List<KnowledgeItemApplicabilityEntity> rows,
+                                            String dimension, String filter) {
+        if (isBlank(filter)) {
+            return true;
+        }
+        return ApplicabilityMatcher.matches(rows.stream()
+                .filter(r -> dimension.equals(r.getDimension()))
+                .toList(), filter);
+    }
+
+    /** 分类筛选：修订的任一分类编码命中即可；未设置筛选恒通过。 */
+    private static boolean classificationMatches(List<ClassificationSelection> selections,
+                                                 String filter) {
+        if (isBlank(filter)) {
+            return true;
+        }
+        for (ClassificationSelection selection : selections) {
+            if (selection.code() != null && selection.code().equalsIgnoreCase(filter)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean isBlank(String s) {
+        return s == null || s.isBlank();
+    }
+
+    private static String trim(String s) {
+        return s == null ? null : s.trim();
+    }
+
+    private static String upper(String s) {
+        return isBlank(s) ? null : s.trim().toUpperCase(Locale.ROOT);
     }
 
     // ---------------- 原件 / 解析重试 ----------------
