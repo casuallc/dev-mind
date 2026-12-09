@@ -277,6 +277,7 @@ export interface ItemRevisionView {
   reviewComment: string | null
   publishedAt: string | null
   upstreamAnalysisRunId: string | null
+  upstreamInputRevisionIds: string[]
 }
 
 export interface ItemDetail {
@@ -342,6 +343,13 @@ export interface ItemDraftRequest {
   evidence: EvidenceInput[]
   applicability: ApplicabilityInput[]
   upstreamAnalysisRunId?: string
+  /** FR-15：AI 分析建议分类，只存 SUGGESTED，不覆盖人工确认值 */
+  suggestedBusinessDomains?: string[]
+  suggestedContentTypes?: string[]
+  /** FR-15：上游分析任务授权输入修订清单（留痕） */
+  upstreamInputRevisionIds?: string[]
+  /** FR-15：显式待核实标记（空=按证据是否为空推导） */
+  needsVerification?: boolean
 }
 
 export interface MaterialSubmitRequest {

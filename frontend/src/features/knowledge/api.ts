@@ -292,5 +292,11 @@ export const createMultiMaterialAnalysis = (revisionIds: string[], templateVersi
   api.post<AnalysisRunView>(`${BASE}/analysis-runs`, { templateVersionId, revisionIds })
 
 /** FR-14 分析结果：摘要/分类建议/候选知识/差异/冲突/证据缺口/待核实项。 */
+/** FR-15 分析成果回流：选中候选（空=全部）生成新草稿，保留上游任务/证据/授权输入清单。 */
+export const flowBackAnalysisDrafts = (runId: string, candidateIndexes?: number[]) =>
+  api.post<ItemRevisionView[]>(`${BASE}/analysis-runs/${encodeURIComponent(runId)}/drafts`, {
+    candidateIndexes: candidateIndexes ?? [],
+  })
+
 export const getAnalysisResult = (runId: string) =>
   api.get<AnalysisResultView>(`${BASE}/analysis-runs/${encodeURIComponent(runId)}/result`)

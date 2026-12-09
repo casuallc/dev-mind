@@ -3552,6 +3552,154 @@ exit 1
         self.api.request("POST", "/knowledge-ingest/analysis-runs", {
             "templateVersionId": version_id, "revisionIds": [rev1]}, expected=400)
 
+    def test_knowledge_analysis_flowback(self):
+        """CAP-119 FR-15：分析成果回流——选中候选生成新草稿并保留上游任务、证据与授权
+        输入清单；AI 分类只落建议值，草稿仍走 FR-05 审核发布；重跑只新增草稿不改历史。"""
+        token = "E2E-KN-FLOW-" + uuid.uuid4().hex[:8].upper()
+        key = token.lower()
+        text1 = f"# 主资料总览\n\n{token} 主资料 ALPHA。\n"
+        text2 = f"# 协同资料配置\n\n{token} 协同资料 BETA。\n"
+        mock = self._start_chat_mock()
+
+        def tool_reply():
+            mock.request("POST", "/__tool_reply", {"reply": {
+                "summary": token + " 回流摘要",
+                "classification": {"businessDomains": ["TECH"], "contentTypes": ["GUIDE"]},
+                "candidates": [{
+                    "title": token + " 回流候选", "conclusion": token + " 回流结论",
+                    "applicability": [{"dimension": "VERSION", "operator": "EQ", "value": "E2E"}],
+                    "needsVerification": True,
+                    "evidence": [{"revisionId": "$revisionId", "locatorType": "SECTION",
+                                  "locator": "L1", "quote": token + " 主资料 ALPHA。"}]}],
+                "differences": [], "conflicts": [], "evidenceGaps": [], "pendingReview": []}})
+
+        created = self.api.request("POST", "/model-endpoints", {
+            "kind": "CHAT", "name": token + " 回流端点", "provider": "openai-compatible",
+            "baseUrl": mock.base, "apiKey": "sk-e2e-kn", "model": "e2e-kn-chat",
+            "timeoutSeconds": 10})
+        self.addCleanup(lambda: self.api.request(
+            "DELETE", f"/model-endpoints/{created['id']}"))
+        step = {"stepKey": "ai", "name": "AI 摘要", "pluginId": "ai-summary",
+                "pluginVersion": "1", "aiRoute": "MODEL", "config": {},
+                "modelEndpointId": created["id"], "timeoutSeconds": 30, "maxAttempts": 1}
+        tpl = self.api.request("POST", "/knowledge-ingest/analysis-templates", {
+            "templateKey": key + "-flow", "name": token + " 回流模板",
+            "businessDomains": ["TECH"], "contentTypes": ["GUIDE"], "steps": [step]})
+        version_id = tpl["versions"][0]["id"]
+        self.api.request(
+            "POST", f"/knowledge-ingest/analysis-template-versions/{version_id}/publish")
+
+        def submit(text):
+            tool_reply()
+            receipt = self._kn_submit(token + "-" + uuid.uuid4().hex[:6], token + " 资料",
+                                      text, analysis_template_version_id=version_id)
+            run = self._kn_wait_analysis_run(receipt["analysisRunId"])
+            self.assertEqual("SUCCEEDED", run["status"])
+            return receipt["revisionId"]
+
+        rev1 = submit(text1)
+        rev2 = submit(text2)
+
+        # 先跑一次多资料分析，回流的草稿必须绑定该任务与授权输入清单
+        tool_reply()
+        run = self.api.request("POST", "/knowledge-ingest/analysis-runs", {
+            "templateVersionId": version_id, "revisionIds": [rev1, rev2]})
+        run = self._kn_wait_analysis_run(run["id"])
+        self.assertEqual("SUCCEEDED", run["status"])
+
+        drafts = self.api.request(
+            "POST", f"/knowledge-ingest/analysis-runs/{run['id']}/drafts",
+            {"candidateIndexes": []})
+        self.assertEqual(1, len(drafts))
+        draft = drafts[0]
+        self.assertEqual("DRAFT", draft["status"])
+        self.assertTrue(draft["needsVerification"])
+        self.assertEqual(run["id"], draft["upstreamAnalysisRunId"])
+        self.assertEqual([rev1, rev2], draft["upstreamInputRevisionIds"])
+        self.assertEqual(rev1, draft["evidence"][0]["materialRevisionId"])
+        self.assertEqual("L1", draft["evidence"][0]["locator"])
+        # AI 分类只写建议值，人工确认留到审核环节
+        self.assertEqual(["TECH"], [d["code"] for d in draft["businessDomains"]])
+        self.assertEqual({"SUGGESTED"},
+                         {d["valueSource"] for d in draft["businessDomains"]})
+        self.assertEqual({"SUGGESTED"},
+                         {c["valueSource"] for c in draft["contentTypes"]})
+        # 适用性由 AI 给出但未确认
+        self.assertEqual("VERSION", draft["applicability"][0]["dimension"])
+        self.assertFalse(draft["applicability"][0]["confirmed"])
+
+        # 越界候选下标直接 400，不生成任何草稿
+        self.api.request(
+            "POST", f"/knowledge-ingest/analysis-runs/{run['id']}/drafts",
+            {"candidateIndexes": [5]}, expected=400)
+
+        # 重跑分析只新增结果与草稿，已生成的草稿不被覆盖
+        tool_reply()
+        run2 = self.api.request("POST", "/knowledge-ingest/analysis-runs", {
+            "templateVersionId": version_id, "revisionIds": [rev1, rev2]})
+        run2 = self._kn_wait_analysis_run(run2["id"])
+        self.assertEqual("SUCCEEDED", run2["status"])
+        drafts2 = self.api.request(
+            "POST", f"/knowledge-ingest/analysis-runs/{run2['id']}/drafts", {})
+        self.assertEqual(1, len(drafts2))
+        self.assertNotEqual(draft["id"], drafts2[0]["id"])
+        self.assertEqual(run2["id"], drafts2[0]["upstreamAnalysisRunId"])
+        kept = self.api.request("GET", "/knowledge-ingest/items/" + draft["itemId"])
+        self.assertEqual("DRAFT", kept["item"]["status"])
+        self.assertEqual(draft["id"], kept["revisions"][0]["id"])
+        self.assertEqual(draft["title"], kept["revisions"][0]["title"])
+
+        # 草稿走 FR-05：先以 AI 建议值提交发布必然被拦（无人工确认主分类）
+        self.api.request(
+            "POST", f"/knowledge-ingest/item-revisions/{draft['id']}/submit")
+        self.api.request(
+            "POST", f"/knowledge-ingest/item-revisions/{draft['id']}/review",
+            {"action": "PUBLISH"}, expected=409)
+        self.api.request(
+            "POST", f"/knowledge-ingest/item-revisions/{draft['id']}/review",
+            {"action": "RETURN", "comment": token + " 需人工确认分类与版本"})
+
+        # 作者确认分类与适用版本，并保留上游任务/授权输入清单后重新提交发布
+        body = {
+            "title": draft["title"], "conclusion": draft["conclusion"],
+            "businessDomains": ["TECH"], "primaryBusinessDomain": "TECH",
+            "contentTypes": ["GUIDE"], "primaryContentType": "GUIDE",
+            "evidence": [{"materialRevisionId": e["materialRevisionId"],
+                          "locatorType": e["locatorType"], "locator": e["locator"],
+                          "quote": e["quote"]} for e in draft["evidence"]],
+            "applicability": [{"dimension": a["dimension"], "operator": a["operator"],
+                               "value": a["value"], "startValue": a["startValue"],
+                               "endValue": a["endValue"], "unit": a["unit"],
+                               "confirmed": True} for a in draft["applicability"]],
+            "upstreamAnalysisRunId": draft["upstreamAnalysisRunId"],
+            "upstreamInputRevisionIds": draft["upstreamInputRevisionIds"],
+            "suggestedBusinessDomains": [d["code"] for d in draft["businessDomains"]
+                                         if d["valueSource"] == "SUGGESTED"],
+            "suggestedContentTypes": [c["code"] for c in draft["contentTypes"]
+                                      if c["valueSource"] == "SUGGESTED"],
+            "needsVerification": False,
+        }
+        saved = self.api.request(
+            "PUT", f"/knowledge-ingest/item-revisions/{draft['id']}/draft", body)
+        self.assertEqual(run["id"], saved["upstreamAnalysisRunId"])
+        self.assertEqual([rev1, rev2], saved["upstreamInputRevisionIds"])
+        self.assertIn("TECH", {d["code"] for d in saved["businessDomains"]
+                               if d["valueSource"] == "CONFIRMED"})
+        self.assertTrue(saved["applicability"][0]["confirmed"])
+
+        published = self._kn_publish(draft["id"])
+        self.assertEqual("PUBLISHED", published["status"])
+        self.assertEqual(run["id"], published["upstreamAnalysisRunId"])
+        self.assertEqual([rev1, rev2], published["upstreamInputRevisionIds"])
+
+        # 已发布修订不可改写：再次保存草稿被 409 拒绝
+        self.api.request(
+            "PUT", f"/knowledge-ingest/item-revisions/{draft['id']}/draft",
+            body, expected=409)
+        item = self.api.request("GET", "/knowledge-ingest/items/" + draft["itemId"])
+        self.assertEqual("PUBLISHED", item["item"]["status"])
+        self.assertEqual(draft["id"], item["item"]["currentPublishedRevisionId"])
+
     def test_knowledge_evidence_access(self):
         token = "E2E-KN-ACCESS-" + uuid.uuid4().hex[:8].upper()
         text = (f"# 配置章节 {token}\n\n执行 {token} 命令完成配置，然后重启服务。\n"

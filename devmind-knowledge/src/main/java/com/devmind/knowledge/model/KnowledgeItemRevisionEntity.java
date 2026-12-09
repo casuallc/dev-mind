@@ -64,6 +64,12 @@ public class KnowledgeItemRevisionEntity {
     @Column(name = "upstream_analysis_run_id", length = 32)
     private String upstreamAnalysisRunId;
 
+    /** FR-15：上游分析任务生成草稿时的授权输入修订清单（JSON 数组，留痕用）。 */
+    @Lob
+    @JdbcTypeCode(SqlTypes.LONGVARCHAR)
+    @Column(name = "upstream_input_revision_ids_json", length = 2_000_000)
+    private String upstreamInputRevisionIdsJson;
+
     private Instant createdAt;
     private Instant submittedAt;
 
@@ -101,6 +107,8 @@ public class KnowledgeItemRevisionEntity {
     public void setCreatedBy(String createdBy) { this.createdBy = createdBy; }
     public String getUpstreamAnalysisRunId() { return upstreamAnalysisRunId; }
     public void setUpstreamAnalysisRunId(String upstreamAnalysisRunId) { this.upstreamAnalysisRunId = upstreamAnalysisRunId; }
+    public String getUpstreamInputRevisionIdsJson() { return upstreamInputRevisionIdsJson; }
+    public void setUpstreamInputRevisionIdsJson(String upstreamInputRevisionIdsJson) { this.upstreamInputRevisionIdsJson = upstreamInputRevisionIdsJson; }
     public Instant getCreatedAt() { return createdAt; }
     public void setCreatedAt(Instant createdAt) { this.createdAt = createdAt; }
     public Instant getSubmittedAt() { return submittedAt; }

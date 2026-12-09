@@ -177,7 +177,8 @@ public final class KnowledgeViews {
                                    String primaryBusinessDomain, String primaryContentType,
                                    String createdBy, Instant createdAt, Instant submittedAt,
                                    String reviewedBy, Instant reviewedAt, String reviewComment,
-                                   Instant publishedAt, String upstreamAnalysisRunId) {
+                                   Instant publishedAt, String upstreamAnalysisRunId,
+                                   List<String> upstreamInputRevisionIds) {
     }
 
     public record ItemGrantView(Long id, String itemRevisionId, String subjectType, String subjectId,

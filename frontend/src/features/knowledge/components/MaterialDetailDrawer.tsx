@@ -25,6 +25,7 @@ import {
   addMaterialGrant,
   createMultiMaterialAnalysis,
   downloadOriginal,
+  flowBackAnalysisDrafts,
   getAnalysisResult,
   getMaterial,
   getOutline,
@@ -148,6 +149,9 @@ export default function MaterialDetailDrawer({ materialId, open, onClose, initia
   const [multiMaterialsLoading, setMultiMaterialsLoading] = useState(false)
   const [multiTemplateValue, setMultiTemplateValue] = useState<string | undefined>()
   const [multiCreating, setMultiCreating] = useState(false)
+  // FR-15：候选回流（默认全选，用户可取消勾选）
+  const [flowBackIndexes, setFlowBackIndexes] = useState<number[]>([])
+  const [flowBacking, setFlowBacking] = useState(false)
 
   const load = useCallback(() => {
     if (!materialId) return
@@ -182,6 +186,8 @@ export default function MaterialDetailDrawer({ materialId, open, onClose, initia
       setMultiMaterialIds([])
       setMultiMaterials([])
       setMultiTemplateValue(undefined)
+      setFlowBackIndexes([])
+      setFlowBacking(false)
       return
     }
     load()
@@ -265,13 +271,34 @@ export default function MaterialDetailDrawer({ materialId, open, onClose, initia
     setResultOpen(true)
     setResultRun(run)
     setResult(null)
+    setFlowBackIndexes([])
     setResultLoading(true)
     try {
-      setResult(await getAnalysisResult(run.id))
+      const loaded = await getAnalysisResult(run.id)
+      setResult(loaded)
+      setFlowBackIndexes(loaded.candidates.map((_, i) => i))
     } catch (e) {
       showError(e, '加载分析结果失败')
     } finally {
       setResultLoading(false)
+    }
+  }
+
+  /** FR-15 回流：选中候选生成新草稿（走 FR-05 审核发布，不覆盖历史）。 */
+  const doFlowBack = async () => {
+    if (!resultRun || flowBackIndexes.length === 0) return
+    setFlowBacking(true)
+    try {
+      const drafts = await flowBackAnalysisDrafts(
+        resultRun.id,
+        [...flowBackIndexes].sort((a, b) => a - b),
+      )
+      message.success(`已回流 ${drafts.length} 份草稿，进入审核发布流程`)
+      setResultOpen(false)
+    } catch (e) {
+      showError(e, '回流分析成果失败')
+    } finally {
+      setFlowBacking(false)
     }
   }
 
@@ -1004,6 +1031,10 @@ export default function MaterialDetailDrawer({ materialId, open, onClose, initia
                 size="small"
                 pagination={false}
                 dataSource={result.candidates}
+                rowSelection={{
+                  selectedRowKeys: flowBackIndexes.map(String),
+                  onChange: (keys) => setFlowBackIndexes(keys.map((k) => Number(k))),
+                }}
                 locale={{ emptyText: <Empty description="暂无候选知识" /> }}
                 columns={[
                   { title: '标题', dataIndex: 'title' },
@@ -1026,6 +1057,20 @@ export default function MaterialDetailDrawer({ materialId, open, onClose, initia
                   },
                 ]}
               />
+              <Space style={{ marginTop: 8, marginBottom: 8 }} wrap>
+                <Button
+                  type="primary"
+                  size="small"
+                  loading={flowBacking}
+                  disabled={result.status !== 'SUCCEEDED' || flowBackIndexes.length === 0}
+                  onClick={doFlowBack}
+                >
+                  回流为草稿（{flowBackIndexes.length}）
+                </Button>
+                <Typography.Text type="secondary">
+                  已确认候选生成新草稿，保留上游分析任务、证据与授权输入清单；AI 分类仅作建议，需人工确认后发布。
+                </Typography.Text>
+              </Space>
               {result.differences.length > 0 && (
                 <>
                   <Typography.Title level={5} style={{ marginTop: 16 }}>版本 / 环境差异</Typography.Title>

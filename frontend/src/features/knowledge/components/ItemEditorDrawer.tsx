@@ -96,9 +96,14 @@ export default function ItemEditorDrawer({ open, revision, onClose, onSaved }: P
         title: revision.title,
         conclusion: revision.conclusion,
         applicabilitySummary: revision.applicabilitySummary ?? undefined,
-        businessDomains: revision.businessDomains.map((d) => d.code),
+        // FR-15：AI 建议（SUGGESTED）不预填为人工确认值，只在保存时原样回传建议
+        businessDomains: revision.businessDomains
+          .filter((d) => d.valueSource === 'CONFIRMED')
+          .map((d) => d.code),
         primaryBusinessDomain: revision.primaryBusinessDomain ?? undefined,
-        contentTypes: revision.contentTypes.map((c) => c.code),
+        contentTypes: revision.contentTypes
+          .filter((c) => c.valueSource === 'CONFIRMED')
+          .map((c) => c.code),
         primaryContentType: revision.primaryContentType ?? undefined,
         evidence: revision.evidence.map((e) => ({
           materialRevisionId: e.materialRevisionId,
@@ -172,6 +177,16 @@ export default function ItemEditorDrawer({ open, revision, onClose, onSaved }: P
         confirmed: a.confirmed,
       })),
       upstreamAnalysisRunId: v.upstreamAnalysisRunId,
+      suggestedBusinessDomains: revision?.businessDomains
+        .filter((d) => d.valueSource === 'SUGGESTED')
+        .map((d) => d.code),
+      suggestedContentTypes: revision?.contentTypes
+        .filter((c) => c.valueSource === 'SUGGESTED')
+        .map((c) => c.code),
+      upstreamInputRevisionIds: revision?.upstreamInputRevisionIds?.length
+        ? revision.upstreamInputRevisionIds
+        : undefined,
+      needsVerification: revision?.needsVerification ? true : undefined,
     }
     setSaving(true)
     try {

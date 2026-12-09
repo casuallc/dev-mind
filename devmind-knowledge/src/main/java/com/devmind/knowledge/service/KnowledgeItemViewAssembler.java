@@ -23,6 +23,8 @@ import com.devmind.knowledge.repo.KnowledgeItemRevisionRepository;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.List;
 
@@ -38,19 +40,22 @@ public class KnowledgeItemViewAssembler {
     private final KnowledgeEvidenceRepository evidences;
     private final KnowledgeItemApplicabilityRepository applicability;
     private final KnowledgeItemAuthorizationService authorization;
+    private final ObjectMapper mapper;
 
     public KnowledgeItemViewAssembler(KnowledgeItemRevisionRepository revisions,
                                       KnowledgeItemRevisionDomainRepository revisionDomains,
                                       KnowledgeItemRevisionContentTypeRepository revisionContentTypes,
                                       KnowledgeEvidenceRepository evidences,
                                       KnowledgeItemApplicabilityRepository applicability,
-                                      KnowledgeItemAuthorizationService authorization) {
+                                      KnowledgeItemAuthorizationService authorization,
+                                      ObjectMapper mapper) {
         this.revisions = revisions;
         this.revisionDomains = revisionDomains;
         this.revisionContentTypes = revisionContentTypes;
         this.evidences = evidences;
         this.applicability = applicability;
         this.authorization = authorization;
+        this.mapper = mapper;
     }
 
     public ItemView item(KnowledgeItemEntity item) {
@@ -102,7 +107,21 @@ public class KnowledgeItemViewAssembler {
                 primaryOf(domainRows), primaryOfTypes(typeRows),
                 revision.getCreatedBy(), revision.getCreatedAt(), revision.getSubmittedAt(),
                 revision.getReviewedBy(), revision.getReviewedAt(), revision.getReviewComment(),
-                revision.getPublishedAt(), revision.getUpstreamAnalysisRunId());
+                revision.getPublishedAt(), revision.getUpstreamAnalysisRunId(),
+                readRevisionIds(revision.getUpstreamInputRevisionIdsJson()));
+    }
+
+    private List<String> readRevisionIds(String json) {
+        if (json == null || json.isBlank()) {
+            return List.of();
+        }
+        try {
+            return mapper.readValue(json, new TypeReference<List<String>>() {
+            });
+        } catch (RuntimeException e) {
+            log.warn("上游输入修订清单解析失败: {}", e.getMessage());
+            return List.of();
+        }
     }
 
     public ItemGrantView grant(KnowledgeItemGrantEntity grant) {

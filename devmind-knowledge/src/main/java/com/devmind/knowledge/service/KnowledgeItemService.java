@@ -173,14 +173,17 @@ public class KnowledgeItemService {
         revision.setApplicabilitySummary(trimToNull(request.applicabilitySummary(), 10_000, "适用性摘要"));
         revision.setStatus(KnowledgeItemStatus.DRAFT);
         revision.setSensitivity(sensitivity(evidence));
-        revision.setNeedsVerification(evidence.isEmpty());
+        revision.setNeedsVerification(needsVerification(request, evidence));
         revision.setCreatedBy(actor);
         revision.setCreatedAt(now);
         revision.setUpstreamAnalysisRunId(trimToNull(request.upstreamAnalysisRunId(), 32, "上游分析运行 ID"));
+        revision.setUpstreamInputRevisionIdsJson(upstreamInputRevisionIdsJson(request.upstreamInputRevisionIds()));
 
         items.save(item);
         revisions.save(revision);
         saveClassification(revision.getId(), classification);
+        saveSuggestedClassification(revision.getId(), request.suggestedBusinessDomains(),
+                request.suggestedContentTypes());
         saveEvidence(revision.getId(), evidence, actor, now);
         saveApplicability(revision.getId(), applicabilityRows, actor, now);
         audit.record(actor, "knowledge-item-revision", revision.getId(), "CREATE_DRAFT", true, item.getId());
@@ -213,11 +216,14 @@ public class KnowledgeItemService {
             revision.setConclusion(request.conclusion());
             revision.setApplicabilitySummary(trimToNull(request.applicabilitySummary(), 10_000, "适用性摘要"));
             revision.setSensitivity(sensitivity(evidence));
-            revision.setNeedsVerification(evidence.isEmpty());
+            revision.setNeedsVerification(needsVerification(request, evidence));
             revision.setUpstreamAnalysisRunId(trimToNull(request.upstreamAnalysisRunId(), 32, "上游分析运行 ID"));
+            revision.setUpstreamInputRevisionIdsJson(upstreamInputRevisionIdsJson(request.upstreamInputRevisionIds()));
             revisions.save(revision);
 
             replaceClassification(revision.getId(), classification);
+            saveSuggestedClassification(revision.getId(), request.suggestedBusinessDomains(),
+                    request.suggestedContentTypes());
             evidences.deleteByItemRevisionId(revision.getId());
             saveEvidence(revision.getId(), evidence, authorization.actor(), Instant.now());
             applicability.deleteByItemRevisionId(revision.getId());
@@ -406,6 +412,7 @@ public class KnowledgeItemService {
             draft.setStatus(KnowledgeItemStatus.DRAFT);
             draft.setNeedsVerification(base.isNeedsVerification());
             draft.setUpstreamAnalysisRunId(base.getUpstreamAnalysisRunId());
+            draft.setUpstreamInputRevisionIdsJson(base.getUpstreamInputRevisionIdsJson());
             draft.setCreatedBy(authorization.actor());
             draft.setCreatedAt(Instant.now());
             revisions.save(draft);
@@ -804,6 +811,106 @@ public class KnowledgeItemService {
         // 先 flush 把删除落库，再插入新分类行。
         revisionDomains.flush();
         saveClassification(revisionId, classification);
+    }
+
+    /**
+     * FR-15 AI 分类建议落草稿：只写 {@code value_source=SUGGESTED}，与人工确认值分列保存；
+     * 未知/停用字典项、与已有行重复的 code 直接忽略（模型建议不能污染分类表）。
+     */
+    private void saveSuggestedClassification(String revisionId, List<String> domainCodes,
+                                             List<String> typeCodes) {
+        List<String> requestedDomains = suggestionCodes(domainCodes);
+        List<String> requestedTypes = suggestionCodes(typeCodes);
+        if (requestedDomains.isEmpty() && requestedTypes.isEmpty()) {
+            return;
+        }
+        Set<String> existingDomains = new LinkedHashSet<>();
+        boolean domainPrimaryTaken = false;
+        for (KnowledgeItemRevisionDomainEntity row : revisionDomains.findByItemRevisionId(revisionId)) {
+            existingDomains.add(row.getCode());
+            domainPrimaryTaken |= row.isPrimaryFlag();
+        }
+        int domainsWritten = 0;
+        for (String code : requestedDomains) {
+            if (existingDomains.contains(code) || !activeDomain(code)) {
+                continue;
+            }
+            revisionDomains.save(new KnowledgeItemRevisionDomainEntity(revisionId, code,
+                    KnowledgeRevisionDomainEntity.SOURCE_SUGGESTED, !domainPrimaryTaken && domainsWritten == 0));
+            domainsWritten++;
+        }
+
+        Set<String> existingTypes = new LinkedHashSet<>();
+        boolean typePrimaryTaken = false;
+        for (KnowledgeItemRevisionContentTypeEntity row : revisionContentTypes.findByItemRevisionId(revisionId)) {
+            existingTypes.add(row.getCode());
+            typePrimaryTaken |= row.isPrimaryFlag();
+        }
+        int typesWritten = 0;
+        for (String code : requestedTypes) {
+            if (existingTypes.contains(code) || !activeContentType(code)) {
+                continue;
+            }
+            revisionContentTypes.save(new KnowledgeItemRevisionContentTypeEntity(revisionId, code,
+                    KnowledgeRevisionDomainEntity.SOURCE_SUGGESTED, !typePrimaryTaken && typesWritten == 0));
+            typesWritten++;
+        }
+    }
+
+    private static List<String> suggestionCodes(List<String> codes) {
+        if (codes == null || codes.isEmpty()) {
+            return List.of();
+        }
+        LinkedHashSet<String> deduped = new LinkedHashSet<>();
+        for (String code : codes) {
+            if (code != null && !code.isBlank()) {
+                deduped.add(code.trim().toUpperCase(Locale.ROOT));
+                if (deduped.size() == 20) {
+                    break;
+                }
+            }
+        }
+        return List.copyOf(deduped);
+    }
+
+    private boolean activeDomain(String code) {
+        return domains.findById(code)
+                .map(d -> KnowledgeBusinessDomainEntity.STATUS_ACTIVE.equals(d.getStatus()))
+                .orElse(false);
+    }
+
+    private boolean activeContentType(String code) {
+        return contentTypes.findById(code)
+                .map(c -> KnowledgeContentTypeEntity.STATUS_ACTIVE.equals(c.getStatus()))
+                .orElse(false);
+    }
+
+    private boolean needsVerification(ItemDraftRequest request, List<NormalizedEvidence> evidence) {
+        return request.needsVerification() != null ? request.needsVerification() : evidence.isEmpty();
+    }
+
+    /** 上游授权输入修订清单：去重、限定数量后存 JSON；空表存 null（历史草稿不变化）。 */
+    private String upstreamInputRevisionIdsJson(List<String> revisionIds) {
+        if (revisionIds == null || revisionIds.isEmpty()) {
+            return null;
+        }
+        LinkedHashSet<String> unique = new LinkedHashSet<>();
+        for (String id : revisionIds) {
+            if (id != null && !id.isBlank()) {
+                String trimmed = id.trim();
+                if (trimmed.length() > 32) {
+                    throw new DevMindException(ErrorCode.BAD_REQUEST, "上游输入修订 ID 超过 32 字符上限");
+                }
+                unique.add(trimmed);
+            }
+        }
+        if (unique.isEmpty()) {
+            return null;
+        }
+        if (unique.size() > 10) {
+            throw new DevMindException(ErrorCode.BAD_REQUEST, "上游输入修订最多 10 份");
+        }
+        return mapper.writeValueAsString(List.copyOf(unique));
     }
 
     private void saveEvidence(String revisionId, List<NormalizedEvidence> rows, String actor, Instant now) {

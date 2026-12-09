@@ -5,6 +5,7 @@ import com.devmind.common.exception.ErrorCode;
 import com.devmind.knowledge.config.KnowledgeProperties;
 import com.devmind.knowledge.dto.IngestCommand;
 import com.devmind.knowledge.dto.KnowledgeAnalysisCommands.AnalysisRunRequest;
+import com.devmind.knowledge.dto.KnowledgeAnalysisCommands.FlowBackRequest;
 import com.devmind.knowledge.dto.KnowledgeAnalysisCommands.MultiMaterialRunRequest;
 import com.devmind.knowledge.dto.KnowledgeAnalysisViews.AnalysisRecommendationView;
 import com.devmind.knowledge.dto.KnowledgeAnalysisViews.AnalysisResultView;
@@ -13,6 +14,7 @@ import com.devmind.knowledge.dto.KnowledgeViews.AnomalyView;
 import com.devmind.knowledge.dto.KnowledgeViews.ArtifactView;
 import com.devmind.knowledge.dto.KnowledgeViews.ClassificationsView;
 import com.devmind.knowledge.dto.KnowledgeViews.GrantView;
+import com.devmind.knowledge.dto.KnowledgeViews.ItemRevisionView;
 import com.devmind.knowledge.dto.KnowledgeViews.MaterialDetailView;
 import com.devmind.knowledge.dto.KnowledgeViews.MaterialView;
 import com.devmind.knowledge.dto.KnowledgeViews.OutlineView;
@@ -24,6 +26,7 @@ import com.devmind.knowledge.dto.KnowledgeViews.SectionView;
 import com.devmind.knowledge.dto.KnowledgeViews.SubmissionView;
 import com.devmind.knowledge.dto.SubmitRequest;
 import com.devmind.knowledge.service.KnowledgeAccessGateway;
+import com.devmind.knowledge.service.KnowledgeAnalysisFlowBackService;
 import com.devmind.knowledge.service.KnowledgeAnalysisRunService;
 import com.devmind.knowledge.service.KnowledgeIngestService;
 import org.springframework.http.ContentDisposition;
@@ -57,15 +60,18 @@ public class KnowledgeIngestController {
     private final KnowledgeIngestService ingest;
     private final KnowledgeAccessGateway gateway;
     private final KnowledgeAnalysisRunService analysisRuns;
+    private final KnowledgeAnalysisFlowBackService flowBack;
     private final KnowledgeProperties props;
 
     public KnowledgeIngestController(KnowledgeIngestService ingest,
                                      KnowledgeAccessGateway gateway,
                                      KnowledgeAnalysisRunService analysisRuns,
+                                     KnowledgeAnalysisFlowBackService flowBack,
                                      KnowledgeProperties props) {
         this.ingest = ingest;
         this.gateway = gateway;
         this.analysisRuns = analysisRuns;
+        this.flowBack = flowBack;
         this.props = props;
     }
 
@@ -223,6 +229,13 @@ public class KnowledgeIngestController {
     @GetMapping("/analysis-runs/{id}/result")
     public AnalysisResultView analysisResult(@PathVariable String id) {
         return analysisRuns.result(id);
+    }
+
+    /** FR-15 分析成果回流：选中候选生成新草稿，保留上游任务/证据/授权输入清单。 */
+    @PostMapping("/analysis-runs/{id}/drafts")
+    public List<ItemRevisionView> flowBackDrafts(@PathVariable String id,
+                                                 @RequestBody(required = false) FlowBackRequest req) {
+        return flowBack.flowBack(id, req == null ? null : req.candidateIndexes());
     }
 
     /** FR-12 失败重试：复用成功步骤，从未完成步骤继续执行。 */

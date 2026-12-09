@@ -28,6 +28,7 @@ import com.devmind.knowledge.model.KnowledgeItemStatus;
 import com.devmind.knowledge.model.KnowledgeMaterialEntity;
 import com.devmind.knowledge.model.KnowledgeMaterialRevisionEntity;
 import com.devmind.knowledge.model.KnowledgeRelationEntity;
+import com.devmind.knowledge.model.KnowledgeRevisionDomainEntity;
 import com.devmind.knowledge.repo.KnowledgeBusinessDomainRepository;
 import com.devmind.knowledge.repo.KnowledgeContentTypeRepository;
 import com.devmind.knowledge.repo.KnowledgeEvidenceRepository;
@@ -447,6 +448,78 @@ class KnowledgeItemServiceTest {
     }
 
     @Test
+    void createStoresSuggestedClassificationSeparatelyAndHonorsNeedsVerification() {
+        ItemDraftRequest request = new ItemDraftRequest("AI 回流", "结论", null,
+                List.of("RND"), "RND", List.of("GUIDE"), "GUIDE",
+                List.of(new EvidenceInput("mrev_1", "SECTION", "s1", "引文")), List.of(),
+                "aran_1", List.of("RND", "TECH"), List.of("UNKNOWN", "CONCEPT"),
+                List.of("mrev_1", "mrev_2"), true);
+
+        service.create(request);
+
+        KnowledgeItemRevisionEntity revision = onlyRevision();
+        assertThat(revision.isNeedsVerification()).isTrue();
+        assertThat(revision.getUpstreamAnalysisRunId()).isEqualTo("aran_1");
+        assertThat(revision.getUpstreamInputRevisionIdsJson())
+                .contains("mrev_1").contains("mrev_2");
+        assertThat(domainRows)
+                .filteredOn(r -> KnowledgeRevisionDomainEntity.SOURCE_CONFIRMED.equals(r.getValueSource()))
+                .extracting(KnowledgeItemRevisionDomainEntity::getCode)
+                .containsExactly("RND");
+        // AI 建议与人工确认分列保存：重复/未知项忽略，只补差集
+        assertThat(domainRows)
+                .filteredOn(r -> KnowledgeRevisionDomainEntity.SOURCE_SUGGESTED.equals(r.getValueSource()))
+                .extracting(KnowledgeItemRevisionDomainEntity::getCode)
+                .containsExactly("TECH");
+        assertThat(typeRows)
+                .filteredOn(r -> KnowledgeRevisionDomainEntity.SOURCE_SUGGESTED.equals(r.getValueSource()))
+                .extracting(KnowledgeItemRevisionContentTypeEntity::getCode)
+                .containsExactly("CONCEPT");
+    }
+
+    @Test
+    void saveDraftReplacesSuggestionsWithoutPromotingThemToConfirmed() {
+        service.create(guideRequest("VERSION"));
+        KnowledgeItemRevisionEntity revision = onlyRevision();
+
+        service.saveDraft(revision.getId(), new ItemDraftRequest("仅建议", "结论", null,
+                List.of(), null, List.of(), null,
+                List.of(new EvidenceInput("mrev_1", "SECTION", "s1", "引文")), List.of(),
+                "aran_2", List.of("TECH"), List.of("CONCEPT"), List.of("mrev_1"), null));
+
+        assertThat(domainRows).hasSize(1);
+        assertThat(domainRows.get(0).getCode()).isEqualTo("TECH");
+        assertThat(domainRows.get(0).getValueSource())
+                .isEqualTo(KnowledgeRevisionDomainEntity.SOURCE_SUGGESTED);
+        assertThat(typeRows).hasSize(1);
+        assertThat(typeRows.get(0).getCode()).isEqualTo("CONCEPT");
+        assertThat(typeRows.get(0).getValueSource())
+                .isEqualTo(KnowledgeRevisionDomainEntity.SOURCE_SUGGESTED);
+        assertThat(revision.isNeedsVerification()).isFalse();
+    }
+
+    @Test
+    void newDraftCopiesUpstreamInputRevisionIds() {
+        ItemDraftRequest request = new ItemDraftRequest("安装指南", "V8 安装结论", "适用 V8",
+                List.of("RND"), "RND", List.of("GUIDE"), "GUIDE",
+                List.of(new EvidenceInput("mrev_1", "SECTION", "sec-1", "原文引文")),
+                List.of(new ApplicabilityInput("VERSION", "EQ", "V8", null, null, null, true)),
+                "aran_1", null, null, List.of("mrev_1", "mrev_2"), null);
+        service.create(request);
+        KnowledgeItemRevisionEntity revision = onlyRevision();
+        service.submit(revision.getId());
+        service.review(revision.getId(), new ReviewRequest("PUBLISH", null));
+
+        service.createDraftFrom(revision.getId());
+
+        KnowledgeItemRevisionEntity draft = revisionMap.values().stream()
+                .filter(r -> r.getRevisionNo() == 2).findFirst().orElseThrow();
+        assertThat(draft.getUpstreamAnalysisRunId()).isEqualTo("aran_1");
+        assertThat(draft.getUpstreamInputRevisionIdsJson())
+                .contains("mrev_1").contains("mrev_2");
+    }
+
+    @Test
     void createRejectsUnknownClassificationAndUnreadableEvidence() {
         ItemDraftRequest unknown = new ItemDraftRequest("t", "c", null,
                 List.of("NOPE"), null, List.of("CONCEPT"), null, List.of(), List.of(), null);
@@ -548,6 +621,6 @@ class KnowledgeItemServiceTest {
                 List.<ItemEvidenceView>of(), List.<ApplicabilityView>of(),
                 List.of(), List.of(), null, null, r.getCreatedBy(), r.getCreatedAt(),
                 r.getSubmittedAt(), r.getReviewedBy(), r.getReviewedAt(), r.getReviewComment(),
-                r.getPublishedAt(), r.getUpstreamAnalysisRunId());
+                r.getPublishedAt(), r.getUpstreamAnalysisRunId(), List.of());
     }
 }

@@ -15,13 +15,33 @@ public final class KnowledgeItemCommands {
                                      String startValue, String endValue, String unit, Boolean confirmed) {
     }
 
-    /** 创建或保存草稿；classification 由用户确认，存为 CONFIRMED 并标记主分类。 */
+    /**
+     * 创建或保存草稿；classification 由用户确认，存为 CONFIRMED 并标记主分类。
+     * FR-15 新增：{@code suggestedBusinessDomains}/{@code suggestedContentTypes} 来自 AI 分析建议，
+     * 只存 SUGGESTED，不覆盖人工确认值；{@code upstreamInputRevisionIds} 保留上游任务授权输入清单；
+     * {@code needsVerification} 显式待核实标记（空=按证据是否为空推导）。
+     */
     public record ItemDraftRequest(String title, String conclusion, String applicabilitySummary,
                                    List<String> businessDomains, String primaryBusinessDomain,
                                    List<String> contentTypes, String primaryContentType,
                                    List<EvidenceInput> evidence,
                                    List<ApplicabilityInput> applicability,
-                                   String upstreamAnalysisRunId) {
+                                   String upstreamAnalysisRunId,
+                                   List<String> suggestedBusinessDomains,
+                                   List<String> suggestedContentTypes,
+                                   List<String> upstreamInputRevisionIds,
+                                   Boolean needsVerification) {
+
+        /** 兼容旧调用（人工草稿无 AI 建议分类/上游输入清单/显式待核实标记）。 */
+        public ItemDraftRequest(String title, String conclusion, String applicabilitySummary,
+                                List<String> businessDomains, String primaryBusinessDomain,
+                                List<String> contentTypes, String primaryContentType,
+                                List<EvidenceInput> evidence, List<ApplicabilityInput> applicability,
+                                String upstreamAnalysisRunId) {
+            this(title, conclusion, applicabilitySummary, businessDomains, primaryBusinessDomain,
+                    contentTypes, primaryContentType, evidence, applicability, upstreamAnalysisRunId,
+                    null, null, null, null);
+        }
     }
 
     public record ReviewRequest(String action, String comment) {
