@@ -1,14 +1,16 @@
-// CAP-119 知识收集与分析（/admin/knowledge）：单 Card + Segmented 六视图
-// 来源实例 / 资料与提交 / 分析任务 / 审核发布 / 检索与阅读 / 授权管理。
-// 页签按 admin.knowledge.tab.* 授权过滤；extra 主操作随视图切换（提交资料 / 新建知识草稿）。
+// CAP-119 知识收集与分析（/admin/knowledge）：单 Card + Segmented 六视图。
+// CAP-120 FR-01 页签按任务链重排改名：资料 → AI 分析 → 知识库 → 检索 → 来源 → 授权
+// （key 与权限节点不变）；FR-02 主操作收口为不随页签漂移的「+ 收集知识」下拉。
 import { useRef, useState } from 'react'
 import type { ReactNode } from 'react'
-import { Button, Card, Segmented, Space } from 'antd'
+import { Button, Card, Dropdown, Segmented, Space } from 'antd'
 import {
   AppstoreOutlined,
+  DownOutlined,
   MessageOutlined,
   PlusOutlined,
   ReloadOutlined,
+  SettingOutlined,
   UploadOutlined,
 } from '@ant-design/icons'
 import { useSearchParams } from 'react-router-dom'
@@ -20,17 +22,17 @@ import MaterialsView, { type MaterialsViewHandle } from '../components/Materials
 import ItemsView, { type ItemsViewHandle } from '../components/ItemsView'
 import SearchView from '../components/SearchView'
 import GrantsView, { type GrantsViewHandle } from '../components/GrantsView'
-import SourcesView from '../components/SourcesView'
+import SourcesView, { type SourcesViewHandle } from '../components/SourcesView'
 import AnalysisView, { type AnalysisViewHandle } from '../components/AnalysisView'
 import ChatDraftDrawer from '../components/ChatDraftDrawer'
 
 const TABS = [
-  { key: 'sources', label: '来源实例' },
-  { key: 'materials', label: '资料与提交' },
-  { key: 'analysis', label: '分析任务' },
-  { key: 'review', label: '审核发布' },
-  { key: 'search', label: '检索与阅读' },
-  { key: 'grants', label: '授权管理' },
+  { key: 'materials', label: '资料' },
+  { key: 'analysis', label: 'AI 分析' },
+  { key: 'review', label: '知识库' },
+  { key: 'search', label: '检索' },
+  { key: 'sources', label: '来源' },
+  { key: 'grants', label: '授权' },
 ]
 const TAB_KEYS = TABS.map((t) => t.key)
 const DEFAULT_VIEW = 'materials'
@@ -63,6 +65,7 @@ export default function KnowledgePage() {
   const itemsRef = useRef<ItemsViewHandle>(null)
   const grantsRef = useRef<GrantsViewHandle>(null)
   const analysisRef = useRef<AnalysisViewHandle>(null)
+  const sourcesRef = useRef<SourcesViewHandle>(null)
   const [submitOpen, setSubmitOpen] = useState(false)
   const [chatDraftOpen, setChatDraftOpen] = useState(false)
 
@@ -70,66 +73,76 @@ export default function KnowledgePage() {
     if (view === 'materials') materialsRef.current?.reload()
     else if (view === 'analysis') analysisRef.current?.reload()
     else if (view === 'review') itemsRef.current?.reload()
+    else if (view === 'sources') sourcesRef.current?.reload()
     else if (view === 'grants') grantsRef.current?.reload()
   }
 
-  let extra: ReactNode = null
-  if (view === 'materials') {
-    extra = (
-      <Space>
-        <Button icon={<ReloadOutlined />} onClick={reload}>
-          刷新
-        </Button>
-        {canContribute && (
-          <Button type="primary" icon={<UploadOutlined />} onClick={() => setSubmitOpen(true)}>
-            提交资料
-          </Button>
-        )}
-      </Space>
-    )
-  } else if (view === 'analysis') {
-    extra = (
-      <Space>
-        <Button icon={<ReloadOutlined />} onClick={reload}>
-          刷新
-        </Button>
+  // FR-02 全局收集入口：不随页签漂移
+  const collectMenu = {
+    items: [
+      { key: 'submit', icon: <UploadOutlined />, label: '上传文件 / 粘贴文本' },
+      { key: 'chat', icon: <MessageOutlined />, label: '从对话生成草稿' },
+      ...(permittedTabs.includes('sources')
+        ? [{ type: 'divider' as const }, { key: 'source', icon: <SettingOutlined />, label: '配置自动来源' }]
+        : []),
+    ],
+    onClick: ({ key }: { key: string }) => {
+      if (key === 'submit') setSubmitOpen(true)
+      else if (key === 'chat') setChatDraftOpen(true)
+      else if (key === 'source') {
+        setView('sources')
+        sourcesRef.current?.create()
+      }
+    },
+  }
+
+  let viewOps: ReactNode = null
+  if (view === 'analysis') {
+    viewOps = (
+      <>
         {canContribute && (
           <Button icon={<AppstoreOutlined />} onClick={() => analysisRef.current?.batch()}>
             批量分析
           </Button>
         )}
         {canManageAnalysis && (
-          <Button type="primary" icon={<PlusOutlined />} onClick={() => analysisRef.current?.create()}>
+          <Button icon={<PlusOutlined />} onClick={() => analysisRef.current?.create()}>
             新建模板
           </Button>
         )}
-      </Space>
+      </>
     )
   } else if (view === 'review') {
-    extra = (
-      <Space>
+    viewOps = canReview ? (
+      <Button icon={<PlusOutlined />} onClick={() => itemsRef.current?.create()}>
+        新建知识草稿
+      </Button>
+    ) : null
+  } else if (view === 'sources') {
+    viewOps = canAction('admin.knowledge.action.manage-source') ? (
+      <Button icon={<PlusOutlined />} onClick={() => sourcesRef.current?.create()}>
+        新建来源
+      </Button>
+    ) : null
+  }
+
+  const extra = (
+    <Space>
+      {(view === 'materials' || view === 'analysis' || view === 'review' || view === 'sources' || view === 'grants') && (
         <Button icon={<ReloadOutlined />} onClick={reload}>
           刷新
         </Button>
-        {canContribute && (
-          <Button icon={<MessageOutlined />} onClick={() => setChatDraftOpen(true)}>
-            对话转草稿
+      )}
+      {viewOps}
+      {canContribute && (
+        <Dropdown menu={collectMenu} trigger={['click']}>
+          <Button type="primary" icon={<PlusOutlined />}>
+            收集知识 <DownOutlined style={{ fontSize: 10 }} />
           </Button>
-        )}
-        {canReview && (
-          <Button type="primary" icon={<PlusOutlined />} onClick={() => itemsRef.current?.create()}>
-            新建知识草稿
-          </Button>
-        )}
-      </Space>
-    )
-  } else if (view === 'grants') {
-    extra = (
-      <Button icon={<ReloadOutlined />} onClick={reload}>
-        刷新
-      </Button>
-    )
-  }
+        </Dropdown>
+      )}
+    </Space>
+  )
 
   return (
     <Card
@@ -153,7 +166,7 @@ export default function KnowledgePage() {
       }
       extra={extra}
     >
-      {view === 'sources' && <SourcesView />}
+      {view === 'sources' && <SourcesView ref={sourcesRef} />}
       {view === 'materials' && <MaterialsView ref={materialsRef} />}
       {view === 'analysis' && <AnalysisView ref={analysisRef} />}
       {view === 'review' && <ItemsView ref={itemsRef} />}
@@ -164,6 +177,7 @@ export default function KnowledgePage() {
         open={submitOpen}
         onClose={() => setSubmitOpen(false)}
         onSubmitted={(materialId) => {
+          setView('materials')
           materialsRef.current?.reload()
           if (materialId) materialsRef.current?.openMaterial(materialId)
         }}
@@ -172,6 +186,7 @@ export default function KnowledgePage() {
         open={chatDraftOpen}
         onClose={() => setChatDraftOpen(false)}
         onSaved={(rev) => {
+          setView('review')
           itemsRef.current?.reload()
           if (rev) itemsRef.current?.openItem(rev.itemId)
         }}

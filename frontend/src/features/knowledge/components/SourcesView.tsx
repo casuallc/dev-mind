@@ -1,10 +1,11 @@
 // CAP-119 M1 来源实例管理：插件目录驱动的来源 CRUD、连接测试/预览、同步运行与游标管理。
-import { PlusOutlined, ReloadOutlined, SyncOutlined } from '@ant-design/icons'
+// CAP-120 FR-05 去掉内层嵌套 Card 与其他页签对齐；新建/刷新收口到页面 extra（ref 触发）。
+import { ReloadOutlined, SyncOutlined } from '@ant-design/icons'
 import {
   Alert,
   Button,
-  Card,
   Drawer,
+  Empty,
   Form,
   Input,
   InputNumber,
@@ -18,11 +19,10 @@ import {
   Tag,
   Typography,
 } from 'antd'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState, type Ref } from 'react'
 import FitTable from '../../../shared/components/FitTable'
 import { fmtTime } from '../../../shared/utils/format'
 import { DRAWER_DEFAULT } from '../../../shared/utils/overlay'
-import { pageCardBodyFlexStyle, pageCardStyle } from '../../../shared/utils/pageLayout'
 import { LIST_PAGINATION } from '../../../shared/utils/table'
 import {
   createSource,
@@ -62,7 +62,13 @@ import { ClipText } from './labels'
 
 const SECRET_MASK = '******'
 
-export default function SourcesView() {
+export interface SourcesViewHandle {
+  reload: () => void
+  /** 打开新建来源抽屉（页面 extra「新建来源」/ 收集入口「配置自动来源」调用） */
+  create: () => void
+}
+
+export default function SourcesView({ ref }: { ref?: Ref<SourcesViewHandle> }) {
   const [rows, setRows] = useState<SourceInstanceView[]>([])
   const [plugins, setPlugins] = useState<PluginView[]>([])
   const [classifications, setClassifications] = useState<Classifications | null>(null)
@@ -95,6 +101,15 @@ export default function SourcesView() {
   useEffect(() => {
     void load()
   }, [load])
+
+  useImperativeHandle(
+    ref,
+    () => ({
+      reload: () => void load(),
+      create: () => setEditor({ open: true, record: null }),
+    }),
+    [load],
+  )
 
   const pluginMap = useMemo(() => {
     const map = new Map<string, PluginView>()
@@ -183,28 +198,10 @@ export default function SourcesView() {
   ]
 
   return (
-    <Card
-      style={pageCardStyle}
-      styles={{ body: pageCardBodyFlexStyle }}
-      title="来源实例"
-      extra={
-        <Space>
-          <Button icon={<ReloadOutlined />} onClick={() => void load()}>
-            刷新
-          </Button>
-          <Button
-            type="primary"
-            icon={<PlusOutlined />}
-            onClick={() => setEditor({ open: true, record: null })}
-          >
-            新建来源
-          </Button>
-        </Space>
-      }
-    >
+    <div style={{ display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0 }}>
       <Typography.Paragraph type="secondary" style={{ marginBottom: 12 }}>
-        来源实例 = 知识进入平台的通道（采集插件 + 连接配置 + 来源策略），同步运行逐项经接收网关登记，
-        游标只推进到最后一个连续确认条目。
+        来源是知识进入平台的自动通道（采集插件 + 连接配置 + 来源策略）。配好后点「同步」拉取资料，
+        每次运行逐项登记结果，游标只推进到最后一个连续确认条目。
       </Typography.Paragraph>
       <FitTable
         rowKey="id"
@@ -214,9 +211,10 @@ export default function SourcesView() {
         pagination={LIST_PAGINATION}
         locale={{
           emptyText: (
-            <Button type="primary" onClick={() => setEditor({ open: true, record: null })}>
-              新建来源
-            </Button>
+            <Empty
+              image={Empty.PRESENTED_IMAGE_SIMPLE}
+              description="尚无自动来源；点右上角「新建来源」接入链接、目录等自动采集通道"
+            />
           ),
         }}
       />
@@ -240,7 +238,7 @@ export default function SourcesView() {
         }}
       />
       <SourceRunsDrawer record={runsOf} onClose={() => setRunsOf(null)} />
-    </Card>
+    </div>
   )
 }
 
