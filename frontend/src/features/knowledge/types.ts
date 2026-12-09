@@ -800,6 +800,10 @@ export interface AnalysisStepRunView {
   aiSessionId: string | null
   status: string // PENDING / RUNNING / SUCCEEDED / FAILED / SKIPPED
   attempts: number
+  /** FR-18 失效原因：输入指纹分项变化导致重新执行时记录 */
+  invalidatedReason: string | null
+  /** FR-18 跨任务复用来源步骤（本次未执行、直接复用历史产物） */
+  reuseSourceStepRunId: string | null
   error: string | null
   startedAt: string | null
   finishedAt: string | null
@@ -841,6 +845,10 @@ export interface AnalysisStepResultView {
   aiRoute: string | null
   /** FR-17 Runner 后端的 one-shot 会话 ID */
   aiSessionId: string | null
+  /** FR-18 失效原因（输入指纹变化导致重新执行） */
+  invalidatedReason: string | null
+  /** FR-18 跨任务复用的来源步骤 */
+  reuseSourceStepRunId: string | null
   result: Record<string, unknown> | null
 }
 

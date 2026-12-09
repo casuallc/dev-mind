@@ -3292,6 +3292,74 @@ exit 1
         self.assertIn("非必要步骤执行失败", optional_run["steps"][1]["error"])
         self.assertTrue(optional_run["steps"][2]["artifactId"])
 
+    def test_knowledge_analysis_fingerprint(self):
+        """CAP-119 FR-18：输入全一致复用历史产物不重跑；模板/配置变化失效上游并重算下游、记录原因。"""
+        token = "E2E-KN-FP-" + uuid.uuid4().hex[:8].upper()
+        key = token.lower()
+        text = (f"# 第一节\n\n{token} 内容一。\n\n"
+                f"# 第二节\n\n{token} 内容二。\n\n"
+                f"# 第三节\n\n{token} 内容三。\n")
+
+        def create_template(suffix, steps):
+            tpl = self.api.request("POST", "/knowledge-ingest/analysis-templates", {
+                "templateKey": key + suffix, "name": token + suffix, "steps": steps})
+            version_id = tpl["versions"][0]["id"]
+            self.api.request(
+                "POST", f"/knowledge-ingest/analysis-template-versions/{version_id}/publish")
+            return tpl["template"]["id"], version_id
+
+        step_one = {"stepKey": "structure", "name": "结构整理",
+                    "pluginId": "structure-basic", "pluginVersion": "1",
+                    "config": {"maxSections": "2"}}
+        step_two = {"stepKey": "tail", "name": "收尾", "pluginId": "structure-basic",
+                    "pluginVersion": "1", "config": {"maxSections": "1"}}
+        template_id, version_id = create_template("-fp", [step_one, step_two])
+        receipt = self._kn_submit(token + "-fp", token + " 指纹资料", text,
+                                  analysis_template_version_id=version_id)
+        first = self._kn_wait_analysis_run(receipt["analysisRunId"])
+        self.assertEqual("SUCCEEDED", first["status"])
+        for step in first["steps"]:
+            self.assertIsNone(step["reuseSourceStepRunId"])
+            self.assertIsNone(step["invalidatedReason"])
+
+        # 同模板版本重新选链：输入指纹全部一致 → 两步都复用历史产物，不重跑、不记失效
+        again = self.api.request(
+            "POST", f"/knowledge-ingest/material-revisions/{receipt['revisionId']}/analysis-runs",
+            {"templateVersionId": version_id})
+        second = self._kn_wait_analysis_run(again["id"])
+        self.assertEqual("SUCCEEDED", second["status"])
+        for old, reused in zip(first["steps"], second["steps"]):
+            self.assertEqual(old["id"], reused["reuseSourceStepRunId"])
+            self.assertIsNone(reused["invalidatedReason"])
+            self.assertEqual(old["inputFingerprint"], reused["inputFingerprint"])
+            self.assertEqual(0, reused["attempts"])  # 复用不执行插件、不计尝试
+            self.assertTrue(reused["artifactId"])
+            self.assertNotEqual(old["artifactId"], reused["artifactId"])
+
+        # 追加版本只改步骤一配置并发布：步骤一失效重算，步骤二因上游产物变化受影响重算
+        changed = dict(step_one)
+        changed["config"] = {"maxSections": "1"}
+        version_two = self.api.request(
+            "POST", f"/knowledge-ingest/analysis-templates/{template_id}/versions",
+            {"steps": [changed, step_two], "note": "缩小章节数"})
+        self.api.request(
+            "POST", f"/knowledge-ingest/analysis-template-versions/{version_two['id']}/publish")
+        third_receipt = self.api.request(
+            "POST", f"/knowledge-ingest/material-revisions/{receipt['revisionId']}/analysis-runs",
+            {"templateVersionId": version_two["id"]})
+        third = self._kn_wait_analysis_run(third_receipt["id"])
+        self.assertEqual("SUCCEEDED", third["status"])
+        upstream, downstream = third["steps"]
+        self.assertIsNone(upstream["reuseSourceStepRunId"])
+        self.assertIn("步骤配置", upstream["invalidatedReason"])
+        self.assertIn("模板版本", upstream["invalidatedReason"])
+        self.assertNotEqual(second["steps"][0]["inputFingerprint"], upstream["inputFingerprint"])
+        self.assertIsNone(downstream["reuseSourceStepRunId"])
+        self.assertIn("上游产物", downstream["invalidatedReason"])
+        self.assertNotEqual(second["steps"][1]["inputFingerprint"],
+                            downstream["inputFingerprint"])
+        self.assertEqual(["SUCCEEDED", "SUCCEEDED"], [s["status"] for s in third["steps"]])
+
     def _start_chat_mock(self):
         """起 fixtures/chat-mock.py（随机空端口），就绪后返回其 Api 客户端；随用例清理杀进程树。"""
         from support import Api

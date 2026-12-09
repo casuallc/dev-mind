@@ -3,6 +3,7 @@ package com.devmind.knowledge.service;
 import com.devmind.knowledge.model.KnowledgeAnalysisRunEntity;
 import com.devmind.knowledge.model.KnowledgeAnalysisStepRunEntity;
 import com.devmind.knowledge.model.KnowledgeArtifactEntity;
+import com.devmind.knowledge.model.KnowledgeMaterialEntity;
 import com.devmind.knowledge.model.KnowledgeMaterialRevisionEntity;
 import com.devmind.knowledge.plugin.AnalysisContracts;
 import com.devmind.knowledge.plugin.AnalysisStepInput;
@@ -12,6 +13,7 @@ import com.devmind.knowledge.plugin.KnowledgeAnalysisPluginRegistry;
 import com.devmind.knowledge.plugin.KnowledgeAnalysisStepExecutor;
 import com.devmind.knowledge.repo.KnowledgeAnalysisRunRepository;
 import com.devmind.knowledge.repo.KnowledgeAnalysisStepRunRepository;
+import com.devmind.knowledge.repo.KnowledgeMaterialRepository;
 import com.devmind.knowledge.repo.KnowledgeMaterialRevisionRepository;
 import com.devmind.task.api.NonRetryableTaskException;
 import com.devmind.task.api.TaskContext;
@@ -20,6 +22,7 @@ import com.devmind.task.api.TaskSubmitter;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.data.domain.PageRequest;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
@@ -31,10 +34,12 @@ import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.TreeMap;
 
 /**
@@ -42,6 +47,11 @@ import java.util.TreeMap;
  * 失败原因；必要步骤失败即暂停后续步骤（记 SKIPPED 与理由），非必要步骤失败跳过并记录；
  * 同任务重试复用指纹一致的成功步骤。调度复用 devmind-task（type=knowledge.analysis），
  * 不建第二套任务表。
+ *
+ * <p>FR-18 输入指纹与受影响重算：指纹覆盖资料修订与内容摘要、授权输入的范围与敏感级、
+ * 插件/提示词/模板版本、步骤配置、AI 端点/模型、基础解析与上游产物哈希；全部分项一致才
+ * 复用（同任务重试与本资料修订的历史成功步骤均可复用），任一分项变化即重新执行并在步骤上
+ * 记录失效原因（权限变化即使内容未变也失效）。</p>
  *
  * <p>任务在创建/重试事务提交后异步派发；未装配 TaskSubmitter（单元测试）时只登记不派发。</p>
  */
@@ -55,9 +65,27 @@ public class KnowledgeAnalysisExecutionService {
     private static final long MAX_TASK_TIMEOUT_MS = 2 * 60 * 60 * 1000L;
     private static final int ERROR_CLIP = 2000;
 
+    /** FR-18 分项输入标签（顺序即失效原因的展示顺序）。 */
+    private static final Map<String, String> FINGERPRINT_LABELS;
+
+    static {
+        Map<String, String> labels = new LinkedHashMap<>();
+        labels.put("revisions", "资料修订或内容摘要");
+        labels.put("authorization", "授权范围或敏感级");
+        labels.put("plugin", "插件版本");
+        labels.put("promptVersion", "提示词版本");
+        labels.put("template", "模板版本");
+        labels.put("config", "步骤配置");
+        labels.put("ai", "AI 端点或模型");
+        labels.put("base", "基础解析产物");
+        labels.put("upstream", "上游产物");
+        FINGERPRINT_LABELS = Collections.unmodifiableMap(labels);
+    }
+
     private final KnowledgeAnalysisRunRepository runs;
     private final KnowledgeAnalysisStepRunRepository stepRuns;
     private final KnowledgeMaterialRevisionRepository revisions;
+    private final KnowledgeMaterialRepository materials;
     private final KnowledgeArtifactService artifactService;
     private final KnowledgeAnalysisPluginRegistry registry;
     private final ObjectProvider<TaskSubmitter> taskSubmitter;
@@ -68,6 +96,7 @@ public class KnowledgeAnalysisExecutionService {
     public KnowledgeAnalysisExecutionService(KnowledgeAnalysisRunRepository runs,
                                              KnowledgeAnalysisStepRunRepository stepRuns,
                                              KnowledgeMaterialRevisionRepository revisions,
+                                             KnowledgeMaterialRepository materials,
                                              KnowledgeArtifactService artifactService,
                                              KnowledgeAnalysisPluginRegistry registry,
                                              ObjectProvider<TaskSubmitter> taskSubmitter,
@@ -77,6 +106,7 @@ public class KnowledgeAnalysisExecutionService {
         this.runs = runs;
         this.stepRuns = stepRuns;
         this.revisions = revisions;
+        this.materials = materials;
         this.artifactService = artifactService;
         this.registry = registry;
         this.taskSubmitter = taskSubmitter;
@@ -183,12 +213,22 @@ public class KnowledgeAnalysisExecutionService {
                 break;
             }
             if (KnowledgeAnalysisStepRunEntity.STATUS_SUCCEEDED.equals(step.getStatus())) {
-                Map<String, Object> reused = reuseSucceeded(step);
-                if (reused != null) {
-                    outputs.putAll(reused);
-                    continue;
+                // FR-18：成功步骤也要重新核对分项输入，任一分项（含权限）变化即失效重算
+                StepFingerprint fp = fingerprintOf(run, inputs, step, outputs);
+                if (fp.value().equals(step.getInputFingerprint())) {
+                    Map<String, Object> reused = reuseSucceeded(step);
+                    if (reused != null) {
+                        outputs.putAll(reused);
+                        continue;
+                    }
+                    step.setInvalidatedReason("此前产物缺失，重新执行");
+                } else {
+                    String reason = invalidationReason(run, step, fp.inputsJson());
+                    if (reason == null && step.getInputFingerprint() == null) {
+                        reason = "缺少历史输入指纹记录，重新执行";
+                    }
+                    step.setInvalidatedReason(reason);
                 }
-                // 产物丢失：按未完成步骤重跑
                 step.setStatus(KnowledgeAnalysisStepRunEntity.STATUS_PENDING);
                 step.setArtifactId(null);
             }
@@ -263,10 +303,19 @@ public class KnowledgeAnalysisExecutionService {
                 staticFields(revision), step.getAiRoute(), step.getModelEndpointId(),
                 step.getTimeoutSeconds(), readMap(step.getConfigJson()), inputs.materials(),
                 new LinkedHashMap<>(outputs));
-        String fingerprint = fingerprint(inputs, step);
+        StepFingerprint fingerprint = fingerprintOf(run, inputs, step, outputs);
 
+        // FR-18：指纹完全一致的历史成功步骤直接复用，不再执行插件
+        Map<String, Object> reused = reusePriorStep(run, inputs, revision, step, fingerprint);
+        if (reused != null) {
+            return StepOutcome.ok(reused);
+        }
+
+        step.setInvalidatedReason(invalidationReason(run, step, fingerprint.inputsJson()));
+        step.setFingerprintInputsJson(fingerprint.inputsJson());
+        step.setReuseSourceStepRunId(null);
         step.setStatus(KnowledgeAnalysisStepRunEntity.STATUS_RUNNING);
-        step.setInputFingerprint(fingerprint);
+        step.setInputFingerprint(fingerprint.value());
         step.setError(null);
         step.setStartedAt(Instant.now());
         step.setFinishedAt(null);
@@ -290,7 +339,7 @@ public class KnowledgeAnalysisExecutionService {
                 // FR-14：产物落库前重新校验授权，权限收回后不得落盘
                 verifyReadable(run, inputs);
                 KnowledgeArtifactEntity artifact = artifactService.recordStepOutput(
-                        revision, step.getId(), attempts, result.body(), fingerprint);
+                        revision, step.getId(), attempts, result.body(), fingerprint.value());
                 step.setArtifactId(artifact.getId());
                 // FR-13：AI 步骤记录实际调用的端点/模型/参数，结构化步骤为空
                 step.setAiEndpointId(result.aiEndpointId());
@@ -301,7 +350,6 @@ public class KnowledgeAnalysisExecutionService {
                 step.setStatus(KnowledgeAnalysisStepRunEntity.STATUS_SUCCEEDED);
                 step.setError(null);
                 step.setFinishedAt(Instant.now());
-                stepRuns.save(step);
                 Map<String, Object> out = new LinkedHashMap<>();
                 if (result.outputs() != null) {
                     out.putAll(result.outputs());
@@ -312,6 +360,9 @@ public class KnowledgeAnalysisExecutionService {
                         out.putIfAbsent(type, parsed);
                     }
                 }
+                // FR-18：按输出类型保存产物，供下游指纹与后续任务复用
+                step.setOutputsJson(canonicalJson(out));
+                stepRuns.save(step);
                 recordSuggestions(revision, result.outputs());
                 return StepOutcome.ok(out);
             } catch (RuntimeException e) {
@@ -328,27 +379,91 @@ public class KnowledgeAnalysisExecutionService {
         return StepOutcome.fail(lastError + "（已尝试 " + attempts + " 次）");
     }
 
-    /** 复用已完成步骤：指纹一致且产物存在时返回按输出类型重建的结果。 */
+    /** 复用已完成步骤：指纹一致且产物存在时返回该步骤保存的输出映射。 */
     private Map<String, Object> reuseSucceeded(KnowledgeAnalysisStepRunEntity step) {
         KnowledgeArtifactEntity artifact = step.getArtifactId() == null ? null
                 : artifactService.stepArtifact(step.getId()).orElse(null);
         if (artifact == null) {
             return null;
         }
-        Map<String, Object> parsed;
         try {
-            parsed = parseObject(artifact.getBody());
+            Map<String, Object> out = outputsOf(step, artifact);
+            log.info("知识分析步骤复用: runId={} step={} artifact={}",
+                    step.getRunId(), step.getStepKey(), artifact.getId());
+            return out;
         } catch (RuntimeException e) {
             return null;
         }
+    }
+
+    /**
+     * FR-18 跨任务复用：按输入指纹查找最近的成功步骤；产物存在时复制产物与执行快照到当前步骤，
+     * 不执行插件、不计尝试次数。目标步骤记录复用来源便于追溯。
+     */
+    private Map<String, Object> reusePriorStep(KnowledgeAnalysisRunEntity run, RunInputs inputs,
+                                               KnowledgeMaterialRevisionEntity revision,
+                                               KnowledgeAnalysisStepRunEntity step,
+                                               StepFingerprint fingerprint) {
+        List<KnowledgeAnalysisStepRunEntity> candidates =
+                stepRuns.findTop5ByInputFingerprintAndStatusOrderByFinishedAtDesc(
+                        fingerprint.value(), KnowledgeAnalysisStepRunEntity.STATUS_SUCCEEDED);
+        for (KnowledgeAnalysisStepRunEntity candidate : candidates) {
+            if (candidate.getId().equals(step.getId())) {
+                continue;
+            }
+            KnowledgeArtifactEntity artifact = artifactService.stepArtifact(candidate.getId())
+                    .orElse(null);
+            if (artifact == null) {
+                continue;
+            }
+            try {
+                // 复用同样会在本任务下新落一份产物，落库前重新校验授权
+                verifyReadable(run, inputs);
+            } catch (RuntimeException e) {
+                log.warn("知识分析复用前权限校验失败，改为重新执行: runId={} step={} err={}",
+                        run.getId(), step.getStepKey(), e.getMessage());
+                return null;
+            }
+            KnowledgeArtifactEntity copied = artifactService.recordStepOutput(revision, step.getId(),
+                    Math.max(0, step.getAttempts()), artifact.getBody(), fingerprint.value());
+            step.setArtifactId(copied.getId());
+            step.setAiEndpointId(candidate.getAiEndpointId());
+            step.setAiModel(candidate.getAiModel());
+            step.setAiParamsJson(candidate.getAiParamsJson());
+            step.setAiSessionId(candidate.getAiSessionId());
+            step.setOutputsJson(candidate.getOutputsJson());
+            step.setStatus(KnowledgeAnalysisStepRunEntity.STATUS_SUCCEEDED);
+            step.setInputFingerprint(fingerprint.value());
+            step.setFingerprintInputsJson(fingerprint.inputsJson());
+            step.setReuseSourceStepRunId(candidate.getId());
+            step.setInvalidatedReason(null);
+            step.setError(null);
+            Instant now = Instant.now();
+            if (step.getStartedAt() == null) {
+                step.setStartedAt(now);
+            }
+            step.setFinishedAt(now);
+            stepRuns.save(step);
+            log.info("知识分析步骤跨任务复用: runId={} step={} source={} artifact={}",
+                    run.getId(), step.getStepKey(), candidate.getId(), copied.getId());
+            return outputsOf(step, copied);
+        }
+        return null;
+    }
+
+    /** 步骤输出映射：优先取 FR-18 保存的 outputs_json，旧数据按插件输出类型以整份正文重建。 */
+    private Map<String, Object> outputsOf(KnowledgeAnalysisStepRunEntity step,
+                                          KnowledgeArtifactEntity artifact) {
+        if (step.getOutputsJson() != null && !step.getOutputsJson().isBlank()) {
+            return parseObject(step.getOutputsJson());
+        }
+        Map<String, Object> parsed = parseObject(artifact.getBody());
         Map<String, Object> out = new LinkedHashMap<>();
         registry.find(step.getPluginId(), step.getPluginVersion()).ifPresentOrElse(plugin -> {
             for (String type : plugin.producedOutputs()) {
                 out.put(type, parsed);
             }
         }, () -> out.put(AnalysisContracts.OUTPUT_ANALYSIS, parsed));
-        log.info("知识分析步骤复用: runId={} step={} artifact={}",
-                step.getRunId(), step.getStepKey(), artifact.getId());
         return out;
     }
 
@@ -414,23 +529,150 @@ public class KnowledgeAnalysisExecutionService {
         }
     }
 
-    /** 输入指纹：全部授权资料内容摘要（按授权顺序）+ 插件版本 + 规范化配置；重试据此复用成功步骤。 */
-    private String fingerprint(RunInputs inputs, KnowledgeAnalysisStepRunEntity step) {
-        Map<String, String> config = new TreeMap<>(readMap(step.getConfigJson()));
-        StringBuilder canonical = new StringBuilder();
+    /**
+     * FR-18 输入指纹：分项输入规范化为 JSON 后取 SHA-256；任一分项变化即整体失效。
+     * 分项覆盖资料修订/内容摘要、授权范围与敏感级、插件/提示词/模板版本、步骤配置、
+     * AI 端点/模型、基础解析产物与上游产物哈希。
+     */
+    private StepFingerprint fingerprintOf(KnowledgeAnalysisRunEntity run, RunInputs inputs,
+                                          KnowledgeAnalysisStepRunEntity step,
+                                          Map<String, Object> outputs) {
+        KnowledgeAnalysisPlugin plugin = registry.find(step.getPluginId(), step.getPluginVersion())
+                .orElse(null);
+        Map<String, Object> parts = new LinkedHashMap<>();
+
+        List<Map<String, Object>> revisionParts = new ArrayList<>();
         for (String id : inputs.revisionIds()) {
-            if (canonical.length() > 0) {
-                canonical.append('\n');
-            }
-            KnowledgeMaterialRevisionEntity revision = inputs.revisions().stream()
-                    .filter(r -> r.getId().equals(id)).findFirst().orElse(null);
-            canonical.append(id).append(':').append(revision == null ? "missing"
-                    : revision.getContentDigest() == null ? revision.getId()
-                    : revision.getContentDigest());
+            KnowledgeMaterialRevisionEntity revision = revisionOf(inputs, id);
+            Map<String, Object> row = new LinkedHashMap<>();
+            row.put("revisionId", id);
+            row.put("contentDigest", revision == null ? "missing"
+                    : revision.getContentDigest() == null ? id : revision.getContentDigest());
+            revisionParts.add(row);
         }
-        canonical.append('|').append(step.getPluginId()).append('@').append(step.getPluginVersion())
-                .append('|').append(mapper.writeValueAsString(config));
-        return sha256(canonical.toString());
+        parts.put("revisions", revisionParts);
+
+        Map<String, Object> authorization = new LinkedHashMap<>();
+        authorization.put("actor", run.getCreatedBy() == null ? "" : run.getCreatedBy());
+        List<Map<String, Object>> scope = new ArrayList<>();
+        for (String id : inputs.revisionIds()) {
+            KnowledgeMaterialRevisionEntity revision = revisionOf(inputs, id);
+            KnowledgeMaterialEntity material = revision == null ? null
+                    : materials.findById(revision.getMaterialId()).orElse(null);
+            Map<String, Object> row = new LinkedHashMap<>();
+            row.put("revisionId", id);
+            row.put("accessMode", material == null || material.getAccessMode() == null
+                    ? "UNKNOWN" : material.getAccessMode());
+            row.put("sensitivity", material == null || material.getSensitivity() == null
+                    ? "UNKNOWN" : material.getSensitivity());
+            row.put("projectId", material == null || material.getProjectId() == null
+                    ? "" : material.getProjectId());
+            scope.add(row);
+        }
+        authorization.put("scope", scope);
+        parts.put("authorization", authorization);
+
+        parts.put("plugin", step.getPluginId() + '@' + step.getPluginVersion());
+        parts.put("promptVersion", plugin == null ? "" : plugin.promptVersion());
+        parts.put("template", run.getTemplateVersionId() != null ? run.getTemplateVersionId()
+                : (run.getTemplateKey() == null ? "" : run.getTemplateKey()) + '@'
+                + (run.getTemplateVersion() == null ? "" : run.getTemplateVersion()));
+        parts.put("config", new TreeMap<>(readMap(step.getConfigJson())));
+        parts.put("ai", plugin == null ? "" : plugin.executionComponent(step.getAiRoute(),
+                step.getModelEndpointId()));
+        parts.put("base", baseDigest(inputs.materials()));
+        parts.put("upstream", sha256(canonicalJson(outputs)));
+
+        String inputsJson = canonicalJson(parts);
+        return new StepFingerprint(sha256(inputsJson), inputsJson);
+    }
+
+    /** 基础解析产物哈希：各授权修订的正文摘要/目录/解析错误（解析器升级或重解析都会变化）。 */
+    private String baseDigest(List<AnalysisStepInput.MaterialInput> materialInputs) {
+        List<Map<String, Object>> rows = new ArrayList<>();
+        for (AnalysisStepInput.MaterialInput material : materialInputs) {
+            Map<String, Object> row = new LinkedHashMap<>();
+            row.put("revisionId", material.revisionId());
+            row.put("parseError", material.parseError());
+            row.put("textDigest", sha256(material.text() == null ? "" : material.text()));
+            row.put("outline", material.outline());
+            rows.add(row);
+        }
+        return sha256(canonicalJson(rows));
+    }
+
+    /**
+     * FR-18 失效原因：优先与当前步骤上一次执行的分项输入比对；没有则与同一资料修订、同一
+     * 步骤最近一次执行比对。返回中文原因标签；无法比对出变化时给出通用原因，无历史返回 null。
+     */
+    private String invalidationReason(KnowledgeAnalysisRunEntity run,
+                                      KnowledgeAnalysisStepRunEntity step,
+                                      String currentInputsJson) {
+        String previous = step.getFingerprintInputsJson();
+        if (previous != null && previous.equals(currentInputsJson)) {
+            // 本次失效后的重试：沿用首次失效原因，避免被重试覆盖
+            return step.getInvalidatedReason();
+        }
+        if (previous == null || previous.isBlank()) {
+            KnowledgeAnalysisStepRunEntity prior = stepRuns.findPriorExecutions(
+                            run.getRevisionId(), step.getStepKey(), step.getId(), PageRequest.of(0, 1))
+                    .stream().findFirst().orElse(null);
+            if (prior == null) {
+                return null;
+            }
+            previous = prior.getFingerprintInputsJson();
+            if (previous == null || previous.isBlank()) {
+                return "输入指纹与上一次执行不一致，重新执行";
+            }
+        }
+        return describeChanges(previous, currentInputsJson);
+    }
+
+    private String describeChanges(String previousInputsJson, String currentInputsJson) {
+        Map<String, Object> before;
+        Map<String, Object> after;
+        try {
+            before = parseObject(previousInputsJson);
+            after = parseObject(currentInputsJson);
+        } catch (RuntimeException e) {
+            return "输入指纹变化，重新执行";
+        }
+        List<String> changed = new ArrayList<>();
+        for (Map.Entry<String, String> entry : FINGERPRINT_LABELS.entrySet()) {
+            Object oldValue = before.get(entry.getKey());
+            Object newValue = after.get(entry.getKey());
+            if (!Objects.equals(canonicalJson(oldValue), canonicalJson(newValue))) {
+                changed.add(entry.getValue());
+            }
+        }
+        if (changed.isEmpty()) {
+            return "输入指纹变化，重新执行";
+        }
+        return "输入指纹变化（" + String.join("、", changed) + "），重新执行";
+    }
+
+    private static KnowledgeMaterialRevisionEntity revisionOf(RunInputs inputs, String revisionId) {
+        return inputs.revisions().stream()
+                .filter(r -> r.getId().equals(revisionId)).findFirst().orElse(null);
+    }
+
+    /** 规范化 JSON：对象按键排序、数组保持顺序，保证相同输入得到相同指纹。 */
+    private String canonicalJson(Object value) {
+        return mapper.writeValueAsString(canonicalize(value));
+    }
+
+    private static Object canonicalize(Object value) {
+        if (value instanceof Map<?, ?> map) {
+            Map<String, Object> sorted = new TreeMap<>();
+            map.forEach((key, item) -> sorted.put(String.valueOf(key), canonicalize(item)));
+            return sorted;
+        }
+        if (value instanceof List<?> list) {
+            List<Object> ordered = new ArrayList<>(list.size());
+            list.forEach(item -> ordered.add(canonicalize(item)));
+            return ordered;
+        }
+        return value;
     }
 
     // ---------------- FR-14 多资料与授权 ----------------
@@ -586,6 +828,10 @@ public class KnowledgeAnalysisExecutionService {
                              List<KnowledgeMaterialRevisionEntity> revisions,
                              List<String> revisionIds,
                              List<AnalysisStepInput.MaterialInput> materials) {
+    }
+
+    /** FR-18 步骤输入指纹：摘要值 + 分项输入 JSON（用于比对失效原因）。 */
+    private record StepFingerprint(String value, String inputsJson) {
     }
 
     private record StepOutcome(boolean ok, String error, Map<String, Object> outputs) {

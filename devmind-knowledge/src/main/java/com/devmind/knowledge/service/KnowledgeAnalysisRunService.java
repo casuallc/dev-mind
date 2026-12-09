@@ -350,7 +350,8 @@ public class KnowledgeAnalysisRunService {
             }
             steps.add(new AnalysisStepResultView(step.getId(), step.getStepKey(), step.getName(),
                     step.getStepOrder(), step.getPluginId(), step.getPluginVersion(),
-                    step.getStatus(), step.getAiRoute(), step.getAiSessionId(), body));
+                    step.getStatus(), step.getAiRoute(), step.getAiSessionId(),
+                    step.getInvalidatedReason(), step.getReuseSourceStepRunId(), body));
         }
         return new AnalysisResultView(run.getId(), run.getRevisionId(), run.getMaterialId(),
                 inputRevisionIds, run.getStatus(), run.getTemplateKey(), run.getTemplateVersion(),
@@ -592,7 +593,8 @@ public class KnowledgeAnalysisRunService {
                         s.getMaxAttempts(), s.getAiRoute(), s.getModelEndpointId(),
                         s.getAiEndpointId(), s.getAiModel(), s.getAiParamsJson(),
                         s.getAiSessionId(), s.getStatus(),
-                        s.getAttempts(), s.getInputFingerprint(), s.getArtifactId(), s.getError(),
+                        s.getAttempts(), s.getInputFingerprint(), s.getArtifactId(),
+                        s.getInvalidatedReason(), s.getReuseSourceStepRunId(), s.getError(),
                         s.getStartedAt(), s.getFinishedAt()))
                 .toList();
         return new AnalysisRunView(run.getId(), run.getMaterialId(), run.getRevisionId(),

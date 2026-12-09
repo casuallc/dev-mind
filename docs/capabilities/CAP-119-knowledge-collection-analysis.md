@@ -1,6 +1,6 @@
 # CAP-119 知识收集与分析底座
 
-> 能力 ID CAP-119 ｜ 分类 底座 ｜ 状态 **部分交付（M0 FR-01～06、M1 FR-07/08、M2 FR-10～15、M3 FR-16/17 已交付，2026-12-09；FR-09 顺延 M1.1）** ｜ 日期 2026-12-07
+> 能力 ID CAP-119 ｜ 分类 底座 ｜ 状态 **部分交付（M0 FR-01～06、M1 FR-07/08、M2 FR-10～15、M3 FR-16～18 已交付，2026-12-09；FR-09 顺延 M1.1）** ｜ 日期 2026-12-07
 >
 > 决策记录。
 > - **知识线重建**：CAP-04/44/45/46/84/85/86/92/94 的知识库实现已于 2026-12-07 随 `devmind-knowledge` 整体删除（de3b8ea6），本能力是重建立项并取代上述知识能力；旧 `kb_*` 表、附件与源文件只读留档，数据迁移与接口兼容另行立项。
@@ -19,6 +19,7 @@
 > - **M2 FR-15 交付（2026-12-09）**：分析成果回流审核——`POST /analysis-runs/{id}/drafts` 将已成功任务的选中候选（下标列表，空=全部）生成为新知识草稿，每个候选一份新条目/草稿，绝不改写既有条目；草稿保留上游 `upstreamAnalysisRunId`、证据（材料修订 + 定位 + 引文）与授权输入修订清单 `upstreamInputRevisionIds`（落 `knowledge_item_revision.upstream_input_revision_ids_json`，修订复制时随行继承），AI 分类只写 `SUGGESTED` 行、AI 适用性 `confirmed=false`、候选的待核实标记映射为草稿 `needsVerification`。回流前重读任务结果并按任务发起人重校验每份授权输入；证据修订必须在任务授权清单内，否则 400，越界候选下标 400，未成功任务/无候选 409。草稿仍走 FR-05 提交—审核—发布：未人工确认主分类或（操作指南/参数配置/故障案例）适用版本时发布被 409 拦截；已发布修订再次保存草稿 409。重跑分析只新增运行、结果与草稿，不覆盖历史。前端资料详情结果弹窗支持勾选候选并「回流为草稿」。登记用例 `knowledge-analysis-flowback`。
 > - **M3 FR-16 交付（2026-12-09；Runner 可用性校验已在 FR-17 交付）**：模板版本治理——版本状态机 `DRAFT → PUBLISHED → DISABLED`，版本行内容不可变；发布仅接受 DRAFT（已发布幂等、已停用 409 提示回退），停用仅接受 PUBLISHED（幂等，记 `disabled_by/disabled_at`），推荐与选链按最高 PUBLISHED 自动回落；回退以任一非草稿历史版本复制内容生成新的 PUBLISHED 版本（`note` 缺省记「回退自 vN」），同样走结构/端点发布校验且不改写历史；删除仅限 DRAFT/DISABLED，PUBLISHED（模板启用版本）与仍被 QUEUED/RUNNING 分析任务引用的版本 409 拒绝。试跑 `POST /analysis-template-versions/{id}/trial` 支持任意状态版本，取 1~10 份可读样本修订按选择顺序（首项为主资料）同步执行一次，产物按 `SOURCE_TRIAL` 落库但不进入资料修订分析历史；失败以 FAILED 结果返回而不报 500；响应含样本输入、聚合产物与相对当前启用版本的差异（范围变更标记 + 步骤级 ADDED/REMOVED/CHANGED/UNCHANGED 与变更字段）。前端模板详情提供试跑/停用/回退/删除操作与试跑结果（输入/产物/差异）展示。登记用例 `knowledge-template-governance`。
 > - **M3 FR-17 交付（2026-12-09）**：AI 步骤 Agent Runner 后端——`ai-summary` 插件按步骤 `aiRoute`（MODEL / RUNNER）分派，RUNNER 经 `OneShotAgentRunner`（`SessionOneShotRunner`）走平台默认 Agent 节点 one-shot 会话（权限模式 plan，只读、不读写文件、不调工具）；服务端把授权资料（目录 ref + 正文）、输出 Schema 与 FR-13 证据规则内联进 prompt，按 `maxInputTokens` 预算校验，超限即失败并要求缩小章节（正文不截断）；结果取 EOF 正文 JSON（容忍代码围栏），仍按 FR-13 校验形状、证据授权范围与目录引用。步骤新增可空列 `ai_session_id`（`ddl-auto` 自动加列）记录会话 ID，参数快照记 `route/sessionId/timeoutSeconds/structuredVia`，模型直连的 `ai_endpoint_id`/`ai_model` 为空；Runner 未装配、节点不可用或超时一律步骤失败，不自动切回模型直连。模板发布前校验 Runner 能力已装配且平台默认节点在线（补齐 FR-16 发布校验），同一步骤不允许 RUNNER 与模型端点并存。前端模板步骤编辑支持路由选择，试跑与资料分析结果展示路由与 Runner 会话 ID。登记用例 `knowledge-analysis-runner`（发布门禁/one-shot 执行/会话可回溯/FR-13 校验）。
+> - **M3 FR-18 交付（2026-12-09）**：输入指纹复用与受影响重算——指纹分量固定为资料修订 ID 与内容摘要、插件 ID@版本、提示词版本、模板版本、步骤配置、AI 端点/模型（模型直连记端点 ID+模型+baseUrl，Runner 记路由）、基础解析产物摘要、上游产物哈希与授权输入（修订、访问模式、敏感级、项目）及调用身份，键序规范化后 SHA-256；成功步骤另存规范化 `outputs_json`，供下游指纹与跨任务复用。执行前按指纹查历史 SUCCEEDED 步骤，命中且产物存在即复制产物与执行快照（端点/模型/参数/会话 ID/输出）并记 `reuse_source_step_run_id`，不执行插件、不计尝试；复用前与产物落库前均按任务发起人重校验授权，权限变化即使内容未变也失效。配置/版本/提示词/上游等任一变化即重新执行，并按分量对比写 `invalidated_reason`（如「输入指纹变化（模板版本、步骤配置），重新执行」），重试时保留既有理由；步骤视图与前端步骤表新增「复用 / 失效」列。登记用例 `knowledge-analysis-fingerprint`。
 
 ## 1. 目的
 
@@ -180,7 +181,7 @@ frontend/knowledge ──> REST /api/knowledge-ingest/**
 | `knowledge_business_domain` / `knowledge_content_type` | 编码唯一、名称、启停状态；平台维护的稳定分类 |
 | `knowledge_analysis_template` / `knowledge_analysis_template_version` | 模板标识；版本 FK、支持的内容类型/业务领域、有序步骤、插件版本、配置、发布状态（DRAFT/PUBLISHED/DISABLED）、发布人/时间、停用人/时间。唯一 `(template_key, version)` |
 | `knowledge_analysis_run` | `id` PK；资料修订 FK、授权输入修订清单、模板快照、状态、创建人、起止时间、错误 |
-| `knowledge_analysis_step_run` | `id` PK；运行 FK、步骤序号、插件 ID/版本、配置快照、AI 路由/指定端点、实际调用端点/模型/参数快照、Runner one-shot 会话 ID、输入指纹、状态、尝试次数、产物 FK、错误、起止时间 |
+| `knowledge_analysis_step_run` | `id` PK；运行 FK、步骤序号、插件 ID/版本、配置快照、AI 路由/指定端点、实际调用端点/模型/参数快照、Runner one-shot 会话 ID、输入指纹（含分量快照 JSON）、输出快照、失效原因、复用来源步骤 FK、状态、尝试次数、产物 FK、错误、起止时间 |
 | `knowledge_product` / `knowledge_product_version` | 产品、别名及产品下唯一的版本标识；`(product_id, version_label)` 唯一，保留归一化排序键 |
 | `knowledge_item` | `id` PK；主业务领域、主知识内容类型、产品 FK（可空）、状态、当前发布修订 FK、创建人、时间 |
 | `knowledge_item_revision` | `id` PK；条目 FK、修订号、结构化结论、适用性摘要、生效范围快照、敏感级、审核状态/人/时间、发布时间、上游分析运行 FK、上游授权输入修订清单（JSON）。唯一 `(item_id, revision_no)` |
@@ -240,7 +241,7 @@ frontend/knowledge ──> REST /api/knowledge-ingest/**
 | M0 | FR-01～06 | 上传和表单、托管附件与守卫、静态解析、双维分类与适用性确认、手工建草稿和审核发布、证据访问及基础检索。用现有样本完成手工闭环，另验缺证草稿流程 |
 | M1 | FR-07～09 | 采集插件 SPI、来源实例与连接测试/预览/游标/运行记录、修订判重与接收 inbox、一个业务系统增量来源（未选定则顺延 M1.1，不阻塞 M2） |
 | M2 | FR-10～15 | 线性分析模板、选链与任务固化、步骤执行/重试、模型直连与结构化结果、单/多资料分析、成果回流审核 |
-| M3 | FR-16～19 | 模板试跑/发布/停用/回退、Runner 双后端、输入指纹复用与受影响重算、批量任务与清单（FR-16、FR-17 已交付，2026-12-09） |
+| M3 | FR-16～19 | 模板试跑/发布/停用/回退、Runner 双后端、输入指纹复用与受影响重算、批量任务与清单（FR-16、FR-17、FR-18 已交付，2026-12-09） |
 | M4 | FR-20～21 | 链接/Wiki/目录/订阅/对话渠道、组合检索与权限化知识输出 |
 
 每个里程碑交付后在同一提交回写本 CAP 头部状态、`docs/capabilities/README.md` 与 `docs/design/system-overview.md`。

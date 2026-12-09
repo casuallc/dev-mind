@@ -34,6 +34,23 @@ public interface KnowledgeAnalysisPlugin {
         return "";
     }
 
+    /**
+     * 提示词版本（FR-18）：修改提示词、规则或输出契约时递增；参与输入指纹，版本变化即失效重算。
+     * 无提示词的规则插件返回空。
+     */
+    default String promptVersion() {
+        return "";
+    }
+
+    /**
+     * 执行依赖描述（FR-18）：参与输入指纹，标识本次执行实际依赖的 AI 端点/模型（如
+     * {@code model:12@gpt-4o}）或 Runner。必须稳定且不抛异常；端点不可用时以
+     * {@code unresolved} 表达，由执行阶段给出失败原因。无外部依赖的插件返回空。
+     */
+    default String executionComponent(String aiRoute, Long modelEndpointId) {
+        return "";
+    }
+
     /** 配置定义；空 = 无需配置。 */
     default List<AnalysisContracts.ConfigField> configSchema() {
         return List.of();

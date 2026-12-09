@@ -1408,6 +1408,26 @@ function TrialResult({ trial }: { trial: AnalysisTrialView }) {
               </Tag>
             ),
           },
+          {
+            title: '复用 / 失效',
+            key: 'reuse',
+            render: (_: unknown, s) =>
+              s.reuseSourceStepRunId ? (
+                <Typography.Text type="secondary" style={{ fontSize: 12 }} ellipsis>
+                  复用 {s.reuseSourceStepRunId}
+                </Typography.Text>
+              ) : s.invalidatedReason ? (
+                <Typography.Text
+                  type="warning"
+                  style={{ fontSize: 12 }}
+                  ellipsis={{ tooltip: s.invalidatedReason }}
+                >
+                  {s.invalidatedReason}
+                </Typography.Text>
+              ) : (
+                '—'
+              ),
+          },
         ]}
       />
     </>

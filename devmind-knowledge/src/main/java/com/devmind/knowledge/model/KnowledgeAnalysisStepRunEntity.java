@@ -17,7 +17,10 @@ import java.time.Instant;
  */
 @Entity
 @Table(name = "knowledge_analysis_step_run",
-        indexes = @Index(name = "ix_knowledge_step_run_run", columnList = "run_id"))
+        indexes = {
+                @Index(name = "ix_knowledge_step_run_run", columnList = "run_id"),
+                @Index(name = "ix_knowledge_step_run_fingerprint", columnList = "input_fingerprint")
+        })
 public class KnowledgeAnalysisStepRunEntity {
 
     public static final String STATUS_PENDING = "PENDING";
@@ -92,6 +95,37 @@ public class KnowledgeAnalysisStepRunEntity {
     @Column(name = "input_fingerprint", length = 64)
     private String inputFingerprint;
 
+    /**
+     * FR-18 输入指纹分项输入（JSON）：资料修订/内容摘要、授权范围与敏感级、插件与提示词版本、
+     * 模板版本、步骤配置、AI 端点/模型、基础解析与上游产物哈希。用于对比并记录失效原因。
+     */
+    @Lob
+    @JdbcTypeCode(SqlTypes.LONGVARCHAR)
+    @Column(name = "fingerprint_inputs_json", length = 16_777_216)
+    private String fingerprintInputsJson;
+
+    /**
+     * FR-18 失效原因：输入指纹与上一次执行不一致（权限、配置、版本或上游产物变化）导致重新执行时
+     * 记录；首次执行/复用为空。
+     */
+    @Lob
+    @JdbcTypeCode(SqlTypes.LONGVARCHAR)
+    @Column(name = "invalidated_reason", length = 16_777_216)
+    private String invalidatedReason;
+
+    /** FR-18 跨任务复用的来源步骤（本次未执行、直接复用此前成功产物时记录）。 */
+    @Column(name = "reuse_source_step_run_id", length = 32)
+    private String reuseSourceStepRunId;
+
+    /**
+     * FR-18 成功步骤按输出类型保存的产物（JSON），供下游指纹计算与跨任务复用使用；
+     * 与 artifact 正文一致但保留插件给出的类型映射，避免复用端重建产生歧义。
+     */
+    @Lob
+    @JdbcTypeCode(SqlTypes.LONGVARCHAR)
+    @Column(name = "outputs_json", length = 16_777_216)
+    private String outputsJson;
+
     /** 成功步骤产物 FK（knowledge_artifact）；未成功为空。 */
     @Column(name = "artifact_id", length = 32)
     private String artifactId;
@@ -148,6 +182,20 @@ public class KnowledgeAnalysisStepRunEntity {
     public void setAiSessionId(String aiSessionId) { this.aiSessionId = aiSessionId; }
     public String getInputFingerprint() { return inputFingerprint; }
     public void setInputFingerprint(String inputFingerprint) { this.inputFingerprint = inputFingerprint; }
+    public String getFingerprintInputsJson() { return fingerprintInputsJson; }
+    public void setFingerprintInputsJson(String fingerprintInputsJson) {
+        this.fingerprintInputsJson = fingerprintInputsJson;
+    }
+    public String getInvalidatedReason() { return invalidatedReason; }
+    public void setInvalidatedReason(String invalidatedReason) {
+        this.invalidatedReason = invalidatedReason;
+    }
+    public String getReuseSourceStepRunId() { return reuseSourceStepRunId; }
+    public void setReuseSourceStepRunId(String reuseSourceStepRunId) {
+        this.reuseSourceStepRunId = reuseSourceStepRunId;
+    }
+    public String getOutputsJson() { return outputsJson; }
+    public void setOutputsJson(String outputsJson) { this.outputsJson = outputsJson; }
     public String getArtifactId() { return artifactId; }
     public void setArtifactId(String artifactId) { this.artifactId = artifactId; }
     public String getStatus() { return status; }

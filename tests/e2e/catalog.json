@@ -278,6 +278,13 @@
       "cap": "CAP-119"
     },
     {
+      "id": "regression.knowledge-analysis-fingerprint",
+      "test": "Regression.test_knowledge_analysis_fingerprint",
+      "suite": "regression",
+      "owner": "knowledge",
+      "cap": "CAP-119"
+    },
+    {
       "id": "regression.knowledge-analysis-model",
       "test": "Regression.test_knowledge_analysis_model",
       "suite": "regression",

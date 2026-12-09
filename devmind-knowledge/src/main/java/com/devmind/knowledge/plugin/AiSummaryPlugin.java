@@ -48,6 +48,8 @@ public class AiSummaryPlugin implements KnowledgeAnalysisPlugin, KnowledgeAnalys
     static final String TOOL_NAME = "emit_analysis";
     static final int DEFAULT_MAX_INPUT_TOKENS = 12_000;
     static final double DEFAULT_TEMPERATURE = 0.2;
+    /** FR-18 提示词/输出契约版本：提示词或校验规则变化时递增，令历史分析产物失效重算。 */
+    static final String PROMPT_VERSION = "2026-12-09";
 
     private static final Set<String> LOCATOR_TYPES = Set.of("SECTION", "PAGE", "CELL", "LINE");
     private static final Set<String> DIFFERENCE_TYPES = Set.of("VERSION", "ENVIRONMENT", "OTHER");
@@ -73,6 +75,34 @@ public class AiSummaryPlugin implements KnowledgeAnalysisPlugin, KnowledgeAnalys
     @Override
     public String version() {
         return "1";
+    }
+
+    @Override
+    public String promptVersion() {
+        return PROMPT_VERSION;
+    }
+
+    /**
+     * FR-18 执行依赖：Runner 路由固定 {@code runner}；模型直连按与执行端一致的解析规则给出
+     * 端点 ID/模型/baseUrl（端点不可用时返回 unresolved，执行阶段仍会给出明确的失败原因）。
+     */
+    @Override
+    public String executionComponent(String aiRoute, Long modelEndpointId) {
+        String route = aiRoute == null || aiRoute.isBlank() ? AnalysisContracts.AI_ROUTE_MODEL
+                : aiRoute.trim().toUpperCase(Locale.ROOT);
+        if (AnalysisContracts.AI_ROUTE_RUNNER.equals(route)) {
+            return "runner";
+        }
+        if (!AnalysisContracts.AI_ROUTE_MODEL.equals(route)) {
+            return "route:" + route;
+        }
+        try {
+            ModelEndpointView endpoint = resolveEndpoint(modelEndpointId);
+            return "model:" + endpoint.id() + '@' + endpoint.model()
+                    + " | " + endpoint.baseUrl();
+        } catch (RuntimeException e) {
+            return "model:unresolved:" + (modelEndpointId == null ? "default" : modelEndpointId);
+        }
     }
 
     @Override

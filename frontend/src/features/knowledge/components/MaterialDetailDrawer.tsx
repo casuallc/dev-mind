@@ -572,6 +572,27 @@ export default function MaterialDetailDrawer({ materialId, open, onClose, initia
       width: 120,
       render: (_, s) => `${s.timeoutSeconds}s / ${s.maxAttempts} 次`,
     },
+    {
+      title: '复用 / 失效',
+      key: 'reuse',
+      width: 220,
+      render: (_, s) =>
+        s.reuseSourceStepRunId ? (
+          <Typography.Text type="secondary" style={{ fontSize: 12 }} ellipsis>
+            复用 {s.reuseSourceStepRunId}
+          </Typography.Text>
+        ) : s.invalidatedReason ? (
+          <Typography.Text
+            type="warning"
+            style={{ fontSize: 12 }}
+            ellipsis={{ tooltip: s.invalidatedReason }}
+          >
+            {s.invalidatedReason}
+          </Typography.Text>
+        ) : (
+          '-'
+        ),
+    },
     { title: '错误', dataIndex: 'error', render: (v: string | null) => v ?? '-' },
   ]
 

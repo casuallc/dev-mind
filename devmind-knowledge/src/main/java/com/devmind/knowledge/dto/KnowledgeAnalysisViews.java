@@ -97,6 +97,7 @@ public final class KnowledgeAnalysisViews {
                                       Long modelEndpointId, Long aiEndpointId, String aiModel,
                                       String aiParams, String aiSessionId, String status,
                                       int attempts, String inputFingerprint, String artifactId,
+                                      String invalidatedReason, String reuseSourceStepRunId,
                                       String error, Instant startedAt, Instant finishedAt) {
     }
 
@@ -115,6 +116,7 @@ public final class KnowledgeAnalysisViews {
     public record AnalysisStepResultView(String stepRunId, String stepKey, String name, int order,
                                          String pluginId, String pluginVersion, String status,
                                          String aiRoute, String aiSessionId,
+                                         String invalidatedReason, String reuseSourceStepRunId,
                                          Map<String, Object> result) {
     }
 

@@ -68,7 +68,7 @@ agent-runner 节点（瘦 jar 无 Spring，可 Windows 服务托管）
 
 ### 3.4 知识
 
-**CAP-119 M0（FR-01～06）/ M1（FR-07/08）/ M2 FR-10～15 / M3 FR-16/17 已交付（2026-12-09）**：旧知识库（CAP-04/44/45/46/84/85/86/92 的多库容器、Tika 摄入、Lucene BM25 检索、飞书导入、分诊与绑定问答）已于 de3b8ea6 随旧 `devmind-knowledge` 删除，`kb_*` 表与源文件只读留档。重建的 `devmind-knowledge` 落地 FR-01～06（见 [CAP-119](../capabilities/CAP-119-knowledge-collection-analysis.md)）：
+**CAP-119 M0（FR-01～06）/ M1（FR-07/08）/ M2 FR-10～15 / M3 FR-16～18 已交付（2026-12-09）**：旧知识库（CAP-04/44/45/46/84/85/86/92 的多库容器、Tika 摄入、Lucene BM25 检索、飞书导入、分诊与绑定问答）已于 de3b8ea6 随旧 `devmind-knowledge` 删除，`kb_*` 表与源文件只读留档。重建的 `devmind-knowledge` 落地 FR-01～06（见 [CAP-119](../capabilities/CAP-119-knowledge-collection-analysis.md)）：
 
 - **统一接收**：`/api/knowledge-ingest`（JSON/文件），协议版本、幂等键与内容摘要判重；稳定原记录 ID 下的源修订重放/追加/异内容异常，无源修订号时 A→B→A 保留新修订；接收回执在资料、修订、解析产物落库后返回。
 - **托管原件**：文件原件复用 CAP-32 `AttachmentStore`，经 `AttachmentReferenceGuard` 收敛列表/元数据/`/raw`/删除/清理路径；知识网关鉴权后读取原件，未授权一律 404。
@@ -94,6 +94,8 @@ agent-runner 节点（瘦 jar 无 Spring，可 Windows 服务托管）
 **M3 FR-16 已交付（2026-12-09；Runner 可用性校验已在 FR-17 交付）**：模板版本治理——版本状态机 `DRAFT → PUBLISHED → DISABLED`、内容不可变；发布仅 DRAFT、停用仅 PUBLISHED（均幂等，后者记 `disabled_by/disabled_at`），停用后推荐/选链回落到更低发布版本；回退复制任一非草稿版本生成新 PUBLISHED 版本并记录「回退自 vN」，不改写历史；删除仅限 DRAFT/DISABLED，PUBLISHED 或被 QUEUED/RUNNING 任务引用时 409；试跑支持任意状态版本，取 1~10 份可读样本修订同步执行（`SOURCE_TRIAL` 不进入修订分析历史），返回样本输入、聚合产物与相对当前启用版本的范围/步骤差异（ADDED/REMOVED/CHANGED/UNCHANGED + 变更字段），执行失败以 FAILED 结果返回；前端模板详情提供试跑/停用/回退/删除；E2E `knowledge-template-governance`。
 
 **M3 FR-17 已交付（2026-12-09）**：AI 步骤 Agent Runner 后端——`ai-summary` 按步骤 `aiRoute`（MODEL/RUNNER）分派，RUNNER 经 `OneShotAgentRunner`（`SessionOneShotRunner`）在平台默认节点起 one-shot 会话（plan 只读，不读写文件/不调工具）；授权资料、目录 ref、输出 Schema 与 FR-13 证据规则内联进 prompt，`maxInputTokens` 超限即失败不截断；EOF 正文 JSON（容忍围栏）按 FR-13 同口径校验；步骤记录可空列 `ai_session_id` 与参数快照（route/sessionId/timeoutSeconds/structuredVia），模型直连的端点/模型为空；Runner 未装配、节点不可用或超时即步骤失败，不回落模型直连；发布校验要求 Runner 能力已装配且默认节点在线，RUNNER 与模型端点互斥；前端步骤编辑支持路由选择，试跑/分析结果展示路由与会话 ID；E2E `knowledge-analysis-runner`。
+
+**M3 FR-18 已交付（2026-12-09）**：输入指纹复用与受影响重算——指纹分量含资料修订 ID 与内容摘要、插件 ID@版本、提示词版本、模板版本、步骤配置、AI 端点/模型（模型直连记端点+模型+baseUrl，Runner 记路由）、基础解析产物摘要、上游产物哈希与授权输入范围/敏感级/调用身份，规范键序 SHA-256；成功步骤另存规范化 `outputs_json` 供下游哈希与复用。执行前按指纹查历史 SUCCEEDED 步骤，命中且产物存在即复制产物与执行快照（端点/模型/参数/会话 ID/输出）并记 `reuse_source_step_run_id`，不执行插件、不计尝试；复用前按任务发起人重校验授权，权限变化即使内容未变也失效。配置/版本/提示词/上游任一变化即重算受影响步骤，并按指纹分量对比记录失效原因（「输入指纹变化（模板版本、步骤配置），重新执行」），重试时保留既有理由；前端步骤表新增「复用 / 失效」列；E2E `knowledge-analysis-fingerprint`。
 
 M1.1 首个业务增量来源按 CAP-119 规划推进；问答与场景的知识注入尚未恢复。
 
