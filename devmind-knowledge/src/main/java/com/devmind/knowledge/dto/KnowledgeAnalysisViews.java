@@ -67,6 +67,7 @@ public final class KnowledgeAnalysisViews {
                                       Map<String, String> config, boolean required,
                                       int timeoutSeconds, int maxAttempts, String aiRoute,
                                       Long modelEndpointId, String status, int attempts,
+                                      String inputFingerprint, String artifactId,
                                       String error, Instant startedAt, Instant finishedAt) {
     }
 

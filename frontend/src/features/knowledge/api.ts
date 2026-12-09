@@ -274,6 +274,10 @@ export const listRevisionAnalysisRuns = (revisionId: string) =>
 export const getAnalysisRun = (runId: string) =>
   api.get<AnalysisRunView>(`${BASE}/analysis-runs/${encodeURIComponent(runId)}`)
 
+/** FR-12 失败重试：成功步骤复用，未完成步骤重新执行。 */
+export const retryAnalysisRun = (runId: string) =>
+  api.post<AnalysisRunView>(`${BASE}/analysis-runs/${encodeURIComponent(runId)}/retry`)
+
 export const reselectAnalysisChain = (revisionId: string, templateVersionId: string) =>
   api.post<AnalysisRunView>(
     `${BASE}/material-revisions/${encodeURIComponent(revisionId)}/analysis-runs`,

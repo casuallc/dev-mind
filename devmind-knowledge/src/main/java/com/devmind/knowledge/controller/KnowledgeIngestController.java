@@ -210,6 +210,12 @@ public class KnowledgeIngestController {
         return analysisRuns.run(id);
     }
 
+    /** FR-12 失败重试：复用成功步骤，从未完成步骤继续执行。 */
+    @PostMapping("/analysis-runs/{id}/retry")
+    public AnalysisRunView retryAnalysisRun(@PathVariable String id) {
+        return analysisRuns.retry(id);
+    }
+
     // ---------------- 检索 / 异常 / 授权 ----------------
 
     @GetMapping("/search")

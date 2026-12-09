@@ -83,24 +83,60 @@ public class KnowledgeArtifactService {
         return artifacts.save(artifact);
     }
 
+    /** 基础解析产物列表（分析步骤产物按 step_run_id 单独读取，不混入解析历史）。 */
     public List<KnowledgeArtifactEntity> list(String revisionId) {
-        return artifacts.findByRevisionIdOrderByCreatedAtDesc(revisionId);
+        return parsedArtifacts(revisionId);
     }
 
-    /** 读取最新产物（含失败态，供页面展示错误并重试）。 */
+    /** 读取最新基础解析产物（含失败态，供页面展示错误并重试）。 */
     public Optional<KnowledgeArtifactEntity> latest(String revisionId) {
-        return artifacts.findByRevisionIdOrderByCreatedAtDesc(revisionId).stream().findFirst();
+        return parsedArtifacts(revisionId).stream().findFirst();
     }
 
-    /** 读取最近一次成功/部分成功产物（证据定位用）。 */
+    /** 读取最近一次成功/部分成功的基础解析产物（证据定位用）。 */
     public Optional<KnowledgeArtifactEntity> latestReadable(String revisionId) {
-        return artifacts.findByRevisionIdOrderByCreatedAtDesc(revisionId).stream()
+        return parsedArtifacts(revisionId).stream()
                 .filter(a -> !KnowledgeArtifactEntity.STATUS_FAILED.equals(a.getStatus()))
                 .findFirst();
     }
 
+    /** 读取某步骤最近一次产物（重试复用与视图展示用）。 */
+    public Optional<KnowledgeArtifactEntity> stepArtifact(String stepRunId) {
+        return artifacts.findFirstByStepRunIdOrderByCreatedAtDesc(stepRunId);
+    }
+
+    /**
+     * FR-12 持久化步骤产物。产物归属资料修订并关联步骤执行；分析步骤产物不参与
+     * 正文/目录读取（读取只取 {@link KnowledgeArtifactEntity#TYPE_PARSED_TEXT}）。
+     */
+    public KnowledgeArtifactEntity recordStepOutput(KnowledgeMaterialRevisionEntity revision,
+                                                    String stepRunId, int attempts, String body,
+                                                    String inputFingerprint) {
+        Instant now = Instant.now();
+        KnowledgeArtifactEntity artifact = new KnowledgeArtifactEntity();
+        artifact.setId(KnowledgeIds.of("art"));
+        artifact.setRevisionId(revision.getId());
+        artifact.setStepRunId(stepRunId);
+        artifact.setArtifactType(KnowledgeArtifactEntity.TYPE_ANALYSIS_STEP);
+        artifact.setStructureVersion(KnowledgeArtifactEntity.STRUCTURE_VERSION);
+        artifact.setBody(body == null ? "{}" : body);
+        artifact.setOutlineJson("{}");
+        artifact.setStatus(KnowledgeArtifactEntity.STATUS_SUCCEEDED);
+        artifact.setInputDigest(inputFingerprint);
+        artifact.setAttemptCount(attempts);
+        artifact.setCreatedAt(now);
+        artifact.setUpdatedAt(now);
+        return artifacts.save(artifact);
+    }
+
+    private List<KnowledgeArtifactEntity> parsedArtifacts(String revisionId) {
+        return artifacts.findByRevisionIdOrderByCreatedAtDesc(revisionId).stream()
+                .filter(a -> KnowledgeArtifactEntity.TYPE_PARSED_TEXT.equals(a.getArtifactType()))
+                .toList();
+    }
+
     private int previousAttempts(String revisionId) {
-        return (int) artifacts.findByRevisionIdOrderByCreatedAtDesc(revisionId).stream()
+        return parsedArtifacts(revisionId).stream()
                 .mapToInt(KnowledgeArtifactEntity::getAttemptCount).max().orElse(0);
     }
 

@@ -60,6 +60,7 @@ public class KnowledgeAnalysisRunService {
     private final KnowledgeAccessGateway gateway;
     private final IdentityService identityService;
     private final KnowledgeAuditService audit;
+    private final KnowledgeAnalysisExecutionService executionService;
     private final ObjectMapper mapper;
 
     public KnowledgeAnalysisRunService(KnowledgeAnalysisTemplateRepository templates,
@@ -74,6 +75,7 @@ public class KnowledgeAnalysisRunService {
                                        KnowledgeAccessGateway gateway,
                                        IdentityService identityService,
                                        KnowledgeAuditService audit,
+                                       KnowledgeAnalysisExecutionService executionService,
                                        ObjectMapper mapper) {
         this.templates = templates;
         this.versions = versions;
@@ -87,6 +89,7 @@ public class KnowledgeAnalysisRunService {
         this.gateway = gateway;
         this.identityService = identityService;
         this.audit = audit;
+        this.executionService = executionService;
         this.mapper = mapper;
     }
 
@@ -202,7 +205,7 @@ public class KnowledgeAnalysisRunService {
 
     // ---------------- 任务固化 ----------------
 
-    /** 固化任务：运行与步骤快照在同一事务提交；M2 FR-11 只落 QUEUED/PENDING。 */
+    /** 固化任务：运行与步骤快照在同一事务提交，提交后由执行服务异步派发（FR-12）。 */
     @Transactional
     public KnowledgeAnalysisRunEntity createRun(KnowledgeMaterialRevisionEntity revision,
                                                 String submissionId, Selection selection, String actor) {
@@ -253,6 +256,7 @@ public class KnowledgeAnalysisRunService {
             stepRun.setStatus(KnowledgeAnalysisStepRunEntity.STATUS_PENDING);
             stepRuns.save(stepRun);
         }
+        executionService.scheduleAfterCommit(run.getId());
         return run;
     }
 
@@ -319,6 +323,44 @@ public class KnowledgeAnalysisRunService {
         return toView(run);
     }
 
+    /**
+     * FR-12 失败重试：复位未成功步骤（保留尝试次数）后重新派发；已成功步骤按输入指纹复用，
+     * 不重跑。排队/执行中或已成功的运行不可重试，防止并发重复执行。
+     */
+    @Transactional
+    public AnalysisRunView retry(String runId) {
+        KnowledgeAnalysisRunEntity run = runs.findById(runId)
+                .orElseThrow(() -> new DevMindException(ErrorCode.NOT_FOUND, "分析任务不存在: " + runId));
+        gateway.revision(run.getRevisionId());
+        if (KnowledgeAnalysisRunEntity.STATUS_QUEUED.equals(run.getStatus())
+                || KnowledgeAnalysisRunEntity.STATUS_RUNNING.equals(run.getStatus())) {
+            throw new DevMindException(ErrorCode.CONFLICT, "分析任务正在排队或执行，不能重试: " + runId);
+        }
+        if (KnowledgeAnalysisRunEntity.STATUS_SUCCEEDED.equals(run.getStatus())) {
+            throw new DevMindException(ErrorCode.CONFLICT, "分析任务已成功，无需重试: " + runId);
+        }
+        for (KnowledgeAnalysisStepRunEntity step : stepRuns.findByRunIdOrderByStepOrderAsc(runId)) {
+            if (KnowledgeAnalysisStepRunEntity.STATUS_SUCCEEDED.equals(step.getStatus())) {
+                continue;
+            }
+            step.setStatus(KnowledgeAnalysisStepRunEntity.STATUS_PENDING);
+            step.setError(null);
+            step.setStartedAt(null);
+            step.setFinishedAt(null);
+            stepRuns.save(step);
+        }
+        run.setStatus(KnowledgeAnalysisRunEntity.STATUS_QUEUED);
+        run.setError(null);
+        run.setStartedAt(null);
+        run.setFinishedAt(null);
+        runs.save(run);
+        String actor = identityService.currentActor();
+        audit.record(actor, "analysis-run", runId, "RETRY_ANALYSIS", true,
+                "revision=" + run.getRevisionId() + " template=" + run.getTemplateKey());
+        executionService.scheduleAfterCommit(runId);
+        return toView(run);
+    }
+
     // ---------------- 视图 / 工具 ----------------
 
     private AnalysisRunView toView(KnowledgeAnalysisRunEntity run) {
@@ -327,7 +369,8 @@ public class KnowledgeAnalysisRunService {
                         s.getStepOrder(), s.getPluginId(), s.getPluginVersion(), s.getPluginType(),
                         readMap(s.getConfigJson()), s.isRequired(), s.getTimeoutSeconds(),
                         s.getMaxAttempts(), s.getAiRoute(), s.getModelEndpointId(), s.getStatus(),
-                        s.getAttempts(), s.getError(), s.getStartedAt(), s.getFinishedAt()))
+                        s.getAttempts(), s.getInputFingerprint(), s.getArtifactId(), s.getError(),
+                        s.getStartedAt(), s.getFinishedAt()))
                 .toList();
         return new AnalysisRunView(run.getId(), run.getMaterialId(), run.getRevisionId(),
                 run.getSubmissionId(), run.getMode(), run.getTemplateId(), run.getTemplateKey(),

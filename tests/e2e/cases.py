@@ -2501,6 +2501,16 @@ exit 1
         return (client or self.api).upload("/knowledge-ingest/submissions/upload", filename,
                                            content, fields=payload, expected=expected)
 
+    def _kn_wait_analysis_run(self, run_id, timeout=90):
+        deadline = time.monotonic() + timeout
+        while True:
+            run = self.api.request("GET", "/knowledge-ingest/analysis-runs/" + run_id)
+            if run["status"] not in ("QUEUED", "RUNNING"):
+                return run
+            self.assertLess(time.monotonic(), deadline,
+                            f"分析运行 {run_id} 未在 {timeout}s 内结束")
+            time.sleep(1)
+
     @staticmethod
     def _kn_evidence(revision_id, locator="L1", quote=None):
         return {"materialRevisionId": revision_id, "locatorType": "SECTION",
@@ -3131,9 +3141,9 @@ exit 1
         runs = self.api.request(
             "GET", f"/knowledge-ingest/material-revisions/{revision_id}/analysis-runs")
         self.assertEqual([run_id], [r["id"] for r in runs])
-        run = self.api.request("GET", "/knowledge-ingest/analysis-runs/" + run_id)
+        run = self._kn_wait_analysis_run(run_id)
         self.assertEqual("TEMPLATE", run["mode"])
-        self.assertEqual("QUEUED", run["status"])
+        self.assertEqual("SUCCEEDED", run["status"])
         self.assertEqual("MANUAL", run["selectionSource"])
         self.assertEqual([revision_id], run["inputRevisionIds"])
         self.assertEqual("admin", run["createdBy"])
@@ -3142,7 +3152,10 @@ exit 1
         self.assertEqual("structure", step["stepKey"])
         self.assertEqual("structure-basic", step["pluginId"])
         self.assertEqual("STRUCTURED", step["pluginType"])
-        self.assertEqual("PENDING", step["status"])
+        self.assertEqual("SUCCEEDED", step["status"])
+        self.assertEqual(1, step["attempts"])
+        self.assertTrue(step["artifactId"])
+        self.assertEqual(64, len(step["inputFingerprint"]))
         self.assertEqual("50", step["config"]["maxSections"])
         self.assertEqual(300, step["timeoutSeconds"])
 
@@ -3187,6 +3200,97 @@ exit 1
         self.assertEqual([], self.api.request(
             "GET",
             f"/knowledge-ingest/material-revisions/{basic['revisionId']}/analysis-runs"))
+
+    def test_knowledge_analysis_execution(self):
+        """CAP-119 FR-12：顺序执行落产物、必要失败暂停、非必要跳过理由、重试复用成功步骤。"""
+        token = "E2E-KN-RUN-" + uuid.uuid4().hex[:8].upper()
+        key = token.lower()
+        text = (f"# 第一节\n\n{token} 内容一。\n\n"
+                f"## 子节\n\n{token} 内容二。\n\n"
+                f"# 第三节\n\n{token} 内容三。\n")
+
+        def create_template(suffix, steps):
+            tpl = self.api.request("POST", "/knowledge-ingest/analysis-templates", {
+                "templateKey": key + suffix, "name": token + suffix, "steps": steps})
+            version_id = tpl["versions"][0]["id"]
+            self.api.request(
+                "POST", f"/knowledge-ingest/analysis-template-versions/{version_id}/publish")
+            return version_id
+
+        ok_step = {"stepKey": "structure", "name": "结构整理",
+                   "pluginId": "structure-basic", "pluginVersion": "1",
+                   "config": {"maxSections": "2"}}
+
+        # 顺序执行：两步都成功，逐步落产物与输入指纹
+        version_ok = create_template("-ok", [
+            ok_step,
+            {"stepKey": "structure2", "name": "二次整理", "pluginId": "structure-basic",
+             "pluginVersion": "1", "config": {"maxSections": "1"}, "maxAttempts": 2},
+        ])
+        receipt = self._kn_submit(token + "-ok", token + " 顺序资料", text,
+                                  analysis_template_version_id=version_ok)
+        run = self._kn_wait_analysis_run(receipt["analysisRunId"])
+        self.assertEqual("SUCCEEDED", run["status"])
+        self.assertEqual(["SUCCEEDED", "SUCCEEDED"], [s["status"] for s in run["steps"]])
+        for step in run["steps"]:
+            self.assertEqual(1, step["attempts"])
+            self.assertTrue(step["artifactId"])
+            self.assertEqual(64, len(step["inputFingerprint"]))
+            self.assertIsNone(step["error"])
+        # 分析步骤产物按步骤单独读取，不混入基础解析产物
+        artifacts = self.api.request(
+            "GET", f"/knowledge-ingest/material-revisions/{receipt['revisionId']}/artifacts")
+        self.assertEqual(["PARSED_TEXT"], [a["artifactType"] for a in artifacts])
+        self.api.request("POST", f"/knowledge-ingest/analysis-runs/{run['id']}/retry", expected=409)
+
+        # 必要步骤失败：重试达上限后失败，运行失败
+        version_fail = create_template("-fail", [
+            {"stepKey": "structure", "name": "结构整理", "pluginId": "structure-basic",
+             "pluginVersion": "1", "config": {"maxSections": "2"}},
+            {"stepKey": "broken", "name": "坏步骤", "pluginId": "structure-basic",
+             "pluginVersion": "1", "config": {"maxSections": "abc"}, "maxAttempts": 2},
+        ])
+        receipt_fail = self._kn_submit(token + "-fail", token + " 失败资料", text,
+                                       analysis_template_version_id=version_fail)
+        failed = self._kn_wait_analysis_run(receipt_fail["analysisRunId"])
+        self.assertEqual("FAILED", failed["status"])
+        self.assertIn("必要步骤", failed["error"])
+        first, broken = failed["steps"]
+        self.assertEqual("SUCCEEDED", first["status"])
+        self.assertEqual(1, first["attempts"])
+        self.assertEqual("FAILED", broken["status"])
+        self.assertEqual(2, broken["attempts"])
+        self.assertIn("maxSections", broken["error"])
+
+        # 重试：已成功步骤复用（尝试次数与产物不变），坏步骤从未完成状态继续
+        retried = self.api.request(
+            "POST", f"/knowledge-ingest/analysis-runs/{failed['id']}/retry")
+        self.assertEqual("QUEUED", retried["status"])
+        self.assertEqual("SUCCEEDED", retried["steps"][0]["status"])
+        self.assertEqual("PENDING", retried["steps"][1]["status"])
+        retried_done = self._kn_wait_analysis_run(failed["id"])
+        self.assertEqual("FAILED", retried_done["status"])
+        self.assertEqual(1, retried_done["steps"][0]["attempts"])
+        self.assertEqual(first["artifactId"], retried_done["steps"][0]["artifactId"])
+        self.assertGreater(retried_done["steps"][1]["attempts"], 2)
+
+        # 非必要步骤失败：记跳过理由并继续后续步骤
+        version_optional = create_template("-opt", [
+            {"stepKey": "structure", "name": "结构整理", "pluginId": "structure-basic",
+             "pluginVersion": "1", "config": {"maxSections": "2"}},
+            {"stepKey": "optional", "name": "可选项", "pluginId": "structure-basic",
+             "pluginVersion": "1", "config": {"maxSections": "x"}, "required": False},
+            {"stepKey": "tail", "name": "收尾", "pluginId": "structure-basic",
+             "pluginVersion": "1", "config": {"maxSections": "1"}},
+        ])
+        receipt_opt = self._kn_submit(token + "-opt", token + " 可选资料", text,
+                                      analysis_template_version_id=version_optional)
+        optional_run = self._kn_wait_analysis_run(receipt_opt["analysisRunId"])
+        self.assertEqual("SUCCEEDED", optional_run["status"])
+        self.assertEqual(["SUCCEEDED", "SKIPPED", "SUCCEEDED"],
+                         [s["status"] for s in optional_run["steps"]])
+        self.assertIn("非必要步骤执行失败", optional_run["steps"][1]["error"])
+        self.assertTrue(optional_run["steps"][2]["artifactId"])
 
     def test_knowledge_evidence_access(self):
         token = "E2E-KN-ACCESS-" + uuid.uuid4().hex[:8].upper()

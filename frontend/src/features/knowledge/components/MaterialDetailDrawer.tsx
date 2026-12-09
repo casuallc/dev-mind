@@ -32,6 +32,7 @@ import {
   listRevisionAnalysisRuns,
   removeMaterialGrant,
   reselectAnalysisChain,
+  retryAnalysisRun,
   retryParse,
 } from '../api'
 import type {
@@ -102,6 +103,7 @@ export default function MaterialDetailDrawer({ materialId, open, onClose, initia
   const [reselectLoading, setReselectLoading] = useState(false)
   const [reselectValue, setReselectValue] = useState<string | undefined>()
   const [reselection, setReselection] = useState(false)
+  const [retryingRunId, setRetryingRunId] = useState<string | null>(null)
 
   const load = useCallback(() => {
     if (!materialId) return
@@ -176,6 +178,19 @@ export default function MaterialDetailDrawer({ materialId, open, onClose, initia
       .then(setReselectOptions)
       .catch(() => setReselectOptions([]))
       .finally(() => setReselectLoading(false))
+  }
+
+  const onRetryRun = async (run: AnalysisRunView) => {
+    setRetryingRunId(run.id)
+    try {
+      await retryAnalysisRun(run.id)
+      message.success('已重新提交分析任务，成功步骤将复用')
+      loadAnalysisRuns()
+    } catch (e) {
+      showError(e, '重试分析任务失败')
+    } finally {
+      setRetryingRunId(null)
+    }
   }
 
   const doReselect = async () => {
@@ -444,6 +459,23 @@ export default function MaterialDetailDrawer({ materialId, open, onClose, initia
       dataIndex: 'finishedAt',
       width: 170,
       render: (v: string | null) => (v ? fmtTime(v) : '-'),
+    },
+    {
+      title: '操作',
+      key: 'actions',
+      width: 90,
+      render: (_, r) =>
+        (r.status === 'FAILED' || r.status === 'SKIPPED') && canContribute ? (
+          <Button
+            size="small"
+            loading={retryingRunId === r.id}
+            onClick={() => onRetryRun(r)}
+          >
+            重试
+          </Button>
+        ) : (
+          '-'
+        ),
     },
   ]
 

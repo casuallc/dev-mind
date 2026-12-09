@@ -69,6 +69,7 @@ class KnowledgeAnalysisRunServiceTest {
     @Mock KnowledgeAccessGateway gateway;
     @Mock IdentityService identityService;
     @Mock KnowledgeAuditService audit;
+    @Mock KnowledgeAnalysisExecutionService executionService;
 
     private final ObjectMapper mapper = JsonMapper.builder().build();
     private final Map<String, KnowledgeAnalysisTemplateEntity> templateMap = new LinkedHashMap<>();
@@ -124,7 +125,7 @@ class KnowledgeAnalysisRunServiceTest {
 
         service = new KnowledgeAnalysisRunService(templates, versions, runs, stepRuns, revisions,
                 revisionDomains, revisionContentTypes, templateService, registry, gateway,
-                identityService, audit, mapper);
+                identityService, audit, executionService, mapper);
     }
 
     @Test
@@ -253,6 +254,72 @@ class KnowledgeAnalysisRunServiceTest {
     }
 
     @Test
+    void retryResetsUnfinishedStepsAndDispatches() {
+        KnowledgeMaterialRevisionEntity revision = revision("rev_1", "GUIDE", "TECH");
+        KnowledgeAnalysisRunEntity run = new KnowledgeAnalysisRunEntity();
+        run.setId("aran_1");
+        run.setRevisionId(revision.getId());
+        run.setMaterialId("mat_1");
+        run.setMode(KnowledgeAnalysisRunEntity.MODE_TEMPLATE);
+        run.setTemplateKey("guide");
+        run.setSelectionSource(KnowledgeAnalysisRunEntity.SOURCE_MANUAL);
+        run.setStatus(KnowledgeAnalysisRunEntity.STATUS_FAILED);
+        run.setError("boom");
+        run.setStartedAt(Instant.now());
+        run.setFinishedAt(Instant.now());
+        runMap.put(run.getId(), run);
+        KnowledgeAnalysisStepRunEntity done = stepRow("asr_1", 1,
+                KnowledgeAnalysisStepRunEntity.STATUS_SUCCEEDED);
+        done.setArtifactId("art_1");
+        KnowledgeAnalysisStepRunEntity failed = stepRow("asr_2", 2,
+                KnowledgeAnalysisStepRunEntity.STATUS_FAILED);
+        failed.setAttempts(2);
+        failed.setError("step boom");
+        failed.setStartedAt(Instant.now());
+        failed.setFinishedAt(Instant.now());
+        KnowledgeAnalysisStepRunEntity skipped = stepRow("asr_3", 3,
+                KnowledgeAnalysisStepRunEntity.STATUS_SKIPPED);
+        skipped.setError("前序步骤失败");
+
+        AnalysisRunView view = service.retry("aran_1");
+
+        assertThat(view.status()).isEqualTo(KnowledgeAnalysisRunEntity.STATUS_QUEUED);
+        assertThat(done.getStatus()).isEqualTo(KnowledgeAnalysisStepRunEntity.STATUS_SUCCEEDED);
+        assertThat(done.getArtifactId()).isEqualTo("art_1");
+        assertThat(failed.getStatus()).isEqualTo(KnowledgeAnalysisStepRunEntity.STATUS_PENDING);
+        assertThat(failed.getAttempts()).isEqualTo(2);
+        assertThat(failed.getError()).isNull();
+        assertThat(failed.getStartedAt()).isNull();
+        assertThat(skipped.getStatus()).isEqualTo(KnowledgeAnalysisStepRunEntity.STATUS_PENDING);
+        assertThat(skipped.getError()).isNull();
+        assertThat(run.getError()).isNull();
+        assertThat(run.getStartedAt()).isNull();
+        verify(executionService, times(1)).scheduleAfterCommit("aran_1");
+        verify(audit, times(1)).record(eq("alice"), eq("analysis-run"), eq("aran_1"),
+                eq("RETRY_ANALYSIS"), eq(true), anyString());
+    }
+
+    @Test
+    void retryRejectsRunningOrSucceededRuns() {
+        KnowledgeMaterialRevisionEntity revision = revision("rev_1", "GUIDE", "TECH");
+        KnowledgeAnalysisRunEntity run = new KnowledgeAnalysisRunEntity();
+        run.setId("aran_1");
+        run.setRevisionId(revision.getId());
+        run.setStatus(KnowledgeAnalysisRunEntity.STATUS_RUNNING);
+        runMap.put(run.getId(), run);
+
+        assertThatThrownBy(() -> service.retry("aran_1"))
+                .isInstanceOf(DevMindException.class)
+                .satisfies(e -> assertThat(((DevMindException) e).getErrorCode())
+                        .isEqualTo(ErrorCode.CONFLICT));
+
+        run.setStatus(KnowledgeAnalysisRunEntity.STATUS_SUCCEEDED);
+        assertThatThrownBy(() -> service.retry("aran_1"))
+                .isInstanceOf(DevMindException.class)
+                .hasMessageContaining("无需重试");
+    }
+
+    @Test
     void basicSelectionClearsTemplatePointers() {
         KnowledgeMaterialRevisionEntity revision = revision("rev_1", "GUIDE", "TECH");
         revision.setAnalysisMode(KnowledgeAnalysisRunEntity.MODE_TEMPLATE);
@@ -277,6 +344,20 @@ class KnowledgeAnalysisRunServiceTest {
     }
 
     // ---------------- 工具 ----------------
+
+    private KnowledgeAnalysisStepRunEntity stepRow(String id, int order, String status) {
+        KnowledgeAnalysisStepRunEntity step = new KnowledgeAnalysisStepRunEntity();
+        step.setId(id);
+        step.setRunId("aran_1");
+        step.setStepKey(id);
+        step.setName(id);
+        step.setStepOrder(order);
+        step.setPluginId("structure-basic");
+        step.setPluginVersion("1");
+        step.setStatus(status);
+        stepRunRows.add(step);
+        return step;
+    }
 
     private KnowledgeMaterialRevisionEntity revision(String id, String contentType, String domain) {
         KnowledgeMaterialRevisionEntity revision = new KnowledgeMaterialRevisionEntity();

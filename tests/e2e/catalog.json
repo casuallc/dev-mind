@@ -271,6 +271,13 @@
       "cap": "CAP-119"
     },
     {
+      "id": "regression.knowledge-analysis-execution",
+      "test": "Regression.test_knowledge_analysis_execution",
+      "suite": "regression",
+      "owner": "knowledge",
+      "cap": "CAP-119"
+    },
+    {
       "id": "regression.knowledge-evidence-access",
       "test": "Regression.test_knowledge_evidence_access",
       "suite": "regression",

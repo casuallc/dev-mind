@@ -10,4 +10,5 @@ public interface KnowledgeArtifactRepository extends JpaRepository<KnowledgeArti
     List<KnowledgeArtifactEntity> findByRevisionIdOrderByCreatedAtDesc(String revisionId);
     Optional<KnowledgeArtifactEntity> findFirstByRevisionIdAndArtifactTypeOrderByCreatedAtDesc(
             String revisionId, String artifactType);
+    Optional<KnowledgeArtifactEntity> findFirstByStepRunIdOrderByCreatedAtDesc(String stepRunId);
 }

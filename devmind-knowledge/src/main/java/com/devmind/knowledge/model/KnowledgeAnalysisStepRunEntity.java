@@ -13,7 +13,7 @@ import java.time.Instant;
 
 /**
  * CAP-119 FR-11/FR-12 分析任务步骤快照：选链固化时从模板版本复制插件、配置、超时与重试，
- * 后续模板升级不影响已提交任务。M2 FR-11 只落 PENDING；顺序执行与产物在 FR-12。
+ * 后续模板升级不影响已提交任务。FR-12 由编排器逐步更新状态、尝试次数、输入指纹与产物指针。
  */
 @Entity
 @Table(name = "knowledge_analysis_step_run",
@@ -74,6 +74,10 @@ public class KnowledgeAnalysisStepRunEntity {
     @Column(name = "input_fingerprint", length = 64)
     private String inputFingerprint;
 
+    /** 成功步骤产物 FK（knowledge_artifact）；未成功为空。 */
+    @Column(name = "artifact_id", length = 32)
+    private String artifactId;
+
     @Column(length = 16, nullable = false)
     private String status = STATUS_PENDING;
 
@@ -118,6 +122,8 @@ public class KnowledgeAnalysisStepRunEntity {
     public void setModelEndpointId(Long modelEndpointId) { this.modelEndpointId = modelEndpointId; }
     public String getInputFingerprint() { return inputFingerprint; }
     public void setInputFingerprint(String inputFingerprint) { this.inputFingerprint = inputFingerprint; }
+    public String getArtifactId() { return artifactId; }
+    public void setArtifactId(String artifactId) { this.artifactId = artifactId; }
     public String getStatus() { return status; }
     public void setStatus(String status) { this.status = status; }
     public int getAttempts() { return attempts; }

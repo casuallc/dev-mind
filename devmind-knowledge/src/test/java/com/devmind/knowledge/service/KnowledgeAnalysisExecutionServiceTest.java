@@ -1,0 +1,366 @@
+package com.devmind.knowledge.service;
+
+import com.devmind.knowledge.model.KnowledgeAnalysisRunEntity;
+import com.devmind.knowledge.model.KnowledgeAnalysisStepRunEntity;
+import com.devmind.knowledge.model.KnowledgeArtifactEntity;
+import com.devmind.knowledge.model.KnowledgeMaterialRevisionEntity;
+import com.devmind.knowledge.plugin.AnalysisContracts;
+import com.devmind.knowledge.plugin.AnalysisStepInput;
+import com.devmind.knowledge.plugin.AnalysisStepResult;
+import com.devmind.knowledge.plugin.KnowledgeAnalysisPlugin;
+import com.devmind.knowledge.plugin.KnowledgeAnalysisPluginRegistry;
+import com.devmind.knowledge.plugin.KnowledgeAnalysisStepExecutor;
+import com.devmind.knowledge.repo.KnowledgeAnalysisRunRepository;
+import com.devmind.knowledge.repo.KnowledgeAnalysisStepRunRepository;
+import com.devmind.knowledge.repo.KnowledgeMaterialRevisionRepository;
+import com.devmind.task.api.NonRetryableTaskException;
+import com.devmind.task.api.TaskContext;
+import com.devmind.task.api.TaskSubmitter;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.Mock;
+import org.mockito.junit.jupiter.MockitoExtension;
+import org.mockito.junit.jupiter.MockitoSettings;
+import org.mockito.quality.Strictness;
+import org.springframework.beans.factory.ObjectProvider;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
+
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Function;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.when;
+
+/**
+ * CAP-119 FR-12：顺序执行、失败暂停、非必要跳过、成功步骤复用与产物落库。
+ */
+@ExtendWith(MockitoExtension.class)
+@MockitoSettings(strictness = Strictness.LENIENT)
+class KnowledgeAnalysisExecutionServiceTest {
+
+    @Mock KnowledgeAnalysisRunRepository runs;
+    @Mock KnowledgeAnalysisStepRunRepository stepRuns;
+    @Mock KnowledgeMaterialRevisionRepository revisions;
+    @Mock KnowledgeArtifactService artifactService;
+    @Mock KnowledgeAnalysisPluginRegistry registry;
+    @Mock ObjectProvider<TaskSubmitter> taskSubmitter;
+
+    private final ObjectMapper mapper = JsonMapper.builder().build();
+    private final Map<String, KnowledgeAnalysisRunEntity> runMap = new LinkedHashMap<>();
+    private final List<KnowledgeAnalysisStepRunEntity> stepRows = new ArrayList<>();
+    private final Map<String, KnowledgeArtifactEntity> artifactRows = new LinkedHashMap<>();
+    private final AtomicInteger artifactSeq = new AtomicInteger();
+
+    private KnowledgeAnalysisExecutionService service;
+
+    private static final TaskContext CTX = new TaskContext() {
+        @Override public String taskId() { return "task_1"; }
+        @Override public String runId() { return "run_1"; }
+        @Override public int runSeq() { return 1; }
+        @Override public int attempt() { return 1; }
+        @Override public void log(String line) { }
+        @Override public void progress(String message) { }
+        @Override public boolean isCancelled() { return false; }
+    };
+
+    @BeforeEach
+    void setUp() {
+        when(runs.findById(anyString()))
+                .thenAnswer(inv -> Optional.ofNullable(runMap.get(inv.getArgument(0))));
+        when(runs.save(any())).thenAnswer(inv -> {
+            KnowledgeAnalysisRunEntity r = inv.getArgument(0);
+            runMap.put(r.getId(), r);
+            return r;
+        });
+        when(stepRuns.findByRunIdOrderByStepOrderAsc(anyString())).thenAnswer(inv -> stepRows.stream()
+                .filter(s -> s.getRunId().equals(inv.getArgument(0)))
+                .sorted(Comparator.comparingInt(KnowledgeAnalysisStepRunEntity::getStepOrder))
+                .toList());
+        when(stepRuns.save(any())).thenAnswer(inv -> inv.getArgument(0));
+        when(revisions.findById(anyString()))
+                .thenAnswer(inv -> Optional.ofNullable(revisionMap.get(inv.getArgument(0))));
+        when(artifactService.latestReadable(anyString()))
+                .thenAnswer(inv -> Optional.ofNullable(baseArtifact.get(inv.getArgument(0))));
+        when(artifactService.recordStepOutput(any(), anyString(), anyInt(), anyString(), anyString()))
+                .thenAnswer(inv -> {
+                    KnowledgeArtifactEntity artifact = new KnowledgeArtifactEntity();
+                    artifact.setId("art_" + artifactSeq.incrementAndGet());
+                    artifact.setStepRunId(inv.getArgument(1));
+                    artifact.setBody(inv.getArgument(3));
+                    artifact.setInputDigest(inv.getArgument(4));
+                    artifact.setAttemptCount(inv.getArgument(2));
+                    artifactRows.put(inv.getArgument(1), artifact);
+                    return artifact;
+                });
+        when(artifactService.stepArtifact(anyString()))
+                .thenAnswer(inv -> Optional.ofNullable(artifactRows.get(inv.getArgument(0))));
+        when(taskSubmitter.getIfAvailable()).thenReturn(null);
+
+        service = new KnowledgeAnalysisExecutionService(runs, stepRuns, revisions, artifactService,
+                registry, taskSubmitter, mapper);
+    }
+
+    private final Map<String, KnowledgeMaterialRevisionEntity> revisionMap = new LinkedHashMap<>();
+    private final Map<String, KnowledgeArtifactEntity> baseArtifact = new LinkedHashMap<>();
+
+    @Test
+    void executesStepsInOrderAndPersistsArtifactsWithFingerprint() {
+        run("run_1", "rev_1", KnowledgeAnalysisRunEntity.STATUS_QUEUED);
+        revision("rev_1");
+        baseArtifact("rev_1", "hello world");
+        List<AnalysisStepInput> seen = new ArrayList<>();
+        FakePlugin first = new FakePlugin("p1", "1", List.of(AnalysisContracts.OUTPUT_SECTION_MAP),
+                input -> {
+                    seen.add(input);
+                    return new AnalysisStepResult("{\"sectionCount\":1}", Map.of(
+                            AnalysisContracts.OUTPUT_SECTION_MAP, List.of(Map.of("ref", "s1"))));
+                });
+        FakePlugin second = new FakePlugin("p2", "1", List.of(AnalysisContracts.OUTPUT_ANALYSIS),
+                input -> {
+                    seen.add(input);
+                    return AnalysisStepResult.of("{\"summary\":\"ok\"}");
+                });
+        step("s1", 1, "p1", "1", true, 2);
+        step("s2", 2, "p2", "1", true, 2);
+
+        service.executeRun("run_1", CTX);
+
+        KnowledgeAnalysisRunEntity run = runMap.get("run_1");
+        assertThat(run.getStatus()).isEqualTo(KnowledgeAnalysisRunEntity.STATUS_SUCCEEDED);
+        assertThat(run.getFinishedAt()).isNotNull();
+        KnowledgeAnalysisStepRunEntity s1 = stepBy("s1");
+        KnowledgeAnalysisStepRunEntity s2 = stepBy("s2");
+        assertThat(s1.getStatus()).isEqualTo(KnowledgeAnalysisStepRunEntity.STATUS_SUCCEEDED);
+        assertThat(s1.getAttempts()).isEqualTo(1);
+        assertThat(s1.getInputFingerprint()).hasSize(64);
+        assertThat(s1.getArtifactId()).isEqualTo("art_1");
+        assertThat(s2.getStatus()).isEqualTo(KnowledgeAnalysisStepRunEntity.STATUS_SUCCEEDED);
+        assertThat(artifactRows.get("s1").getInputDigest()).isEqualTo(s1.getInputFingerprint());
+        // 第二步能读到第一步产物
+        assertThat(seen).hasSize(2);
+        assertThat(seen.get(1).outputs()).containsKey(AnalysisContracts.OUTPUT_SECTION_MAP);
+    }
+
+    @Test
+    void requiredFailureRetriesThenPausesDependents() {
+        run("run_1", "rev_1", KnowledgeAnalysisRunEntity.STATUS_QUEUED);
+        revision("rev_1");
+        baseArtifact("rev_1", "hello");
+        FakePlugin failing = new FakePlugin("p1", "1", List.of(AnalysisContracts.OUTPUT_ANALYSIS),
+                input -> {
+                    throw new IllegalArgumentException("插件炸了");
+                });
+        FakePlugin downstream = new FakePlugin("p2", "1", List.of(AnalysisContracts.OUTPUT_ANALYSIS),
+                input -> AnalysisStepResult.of("{}"));
+        step("s1", 1, "p1", "1", true, 2);
+        step("s2", 2, "p2", "1", true, 1);
+
+        assertThatThrownBy(() -> service.executeRun("run_1", CTX))
+                .isInstanceOf(NonRetryableTaskException.class)
+                .hasMessageContaining("必要步骤");
+
+        assertThat(stepBy("s1").getStatus()).isEqualTo(KnowledgeAnalysisStepRunEntity.STATUS_FAILED);
+        assertThat(stepBy("s1").getAttempts()).isEqualTo(2);
+        assertThat(stepBy("s1").getError()).contains("插件炸了");
+        assertThat(stepBy("s2").getStatus()).isEqualTo(KnowledgeAnalysisStepRunEntity.STATUS_SKIPPED);
+        assertThat(stepBy("s2").getError()).contains("前序步骤失败");
+        assertThat(downstream.calls()).isZero();
+        assertThat(runMap.get("run_1").getStatus()).isEqualTo(KnowledgeAnalysisRunEntity.STATUS_FAILED);
+        assertThat(runMap.get("run_1").getError()).contains("必要步骤");
+    }
+
+    @Test
+    void optionalFailureSkipsWithReasonAndContinues() {
+        run("run_1", "rev_1", KnowledgeAnalysisRunEntity.STATUS_QUEUED);
+        revision("rev_1");
+        baseArtifact("rev_1", "hello");
+        new FakePlugin("p1", "1", List.of(AnalysisContracts.OUTPUT_ANALYSIS),
+                input -> AnalysisStepResult.of("{}"));
+        new FakePlugin("p2", "1", List.of(AnalysisContracts.OUTPUT_ANALYSIS),
+                input -> {
+                    throw new IllegalStateException("可选步骤炸了");
+                });
+        new FakePlugin("p3", "1", List.of(AnalysisContracts.OUTPUT_ANALYSIS),
+                input -> AnalysisStepResult.of("{\"done\":true}"));
+        step("s1", 1, "p1", "1", true, 1);
+        step("s2", 2, "p2", "1", false, 1);
+        step("s3", 3, "p3", "1", true, 1);
+
+        service.executeRun("run_1", CTX);
+
+        assertThat(stepBy("s2").getStatus()).isEqualTo(KnowledgeAnalysisStepRunEntity.STATUS_SKIPPED);
+        assertThat(stepBy("s2").getError()).contains("非必要步骤执行失败").contains("可选步骤炸了");
+        assertThat(stepBy("s3").getStatus()).isEqualTo(KnowledgeAnalysisStepRunEntity.STATUS_SUCCEEDED);
+        assertThat(runMap.get("run_1").getStatus()).isEqualTo(KnowledgeAnalysisRunEntity.STATUS_SUCCEEDED);
+    }
+
+    @Test
+    void reusesSucceededStepWithoutRerunning() {
+        run("run_1", "rev_1", KnowledgeAnalysisRunEntity.STATUS_RUNNING);
+        revision("rev_1");
+        baseArtifact("rev_1", "hello");
+        FakePlugin done = new FakePlugin("p1", "1", List.of(AnalysisContracts.OUTPUT_ANALYSIS),
+                input -> AnalysisStepResult.of("{}"));
+        new FakePlugin("p2", "1", List.of(AnalysisContracts.OUTPUT_ANALYSIS),
+                input -> AnalysisStepResult.of("{\"x\":1}"));
+        KnowledgeAnalysisStepRunEntity succeeded = step("s1", 1, "p1", "1", true, 1);
+        succeeded.setStatus(KnowledgeAnalysisStepRunEntity.STATUS_SUCCEEDED);
+        succeeded.setArtifactId("art_old");
+        artifactRows.put("s1", artifact("art_old", "s1", "{\"cached\":true}"));
+        step("s2", 2, "p2", "1", true, 1);
+
+        service.executeRun("run_1", CTX);
+
+        assertThat(done.calls()).isZero();
+        assertThat(succeeded.getStatus()).isEqualTo(KnowledgeAnalysisStepRunEntity.STATUS_SUCCEEDED);
+        assertThat(succeeded.getArtifactId()).isEqualTo("art_old");
+        assertThat(stepBy("s2").getStatus()).isEqualTo(KnowledgeAnalysisStepRunEntity.STATUS_SUCCEEDED);
+        assertThat(runMap.get("run_1").getStatus()).isEqualTo(KnowledgeAnalysisRunEntity.STATUS_SUCCEEDED);
+    }
+
+    @Test
+    void pluginWithoutExecutorFailsWithActionableMessage() {
+        run("run_1", "rev_1", KnowledgeAnalysisRunEntity.STATUS_QUEUED);
+        revision("rev_1");
+        baseArtifact("rev_1", "hello");
+        step("s1", 1, "ai", "1", true, 1);
+        when(registry.find("ai", "1")).thenReturn(Optional.of(new MetadataOnlyPlugin("ai", "1")));
+
+        assertThatThrownBy(() -> service.executeRun("run_1", CTX))
+                .isInstanceOf(NonRetryableTaskException.class);
+
+        assertThat(stepBy("s1").getStatus()).isEqualTo(KnowledgeAnalysisStepRunEntity.STATUS_FAILED);
+        assertThat(stepBy("s1").getError()).contains("插件未提供执行器");
+    }
+
+    @Test
+    void terminalRunIsIdempotent() {
+        run("run_1", "rev_1", KnowledgeAnalysisRunEntity.STATUS_SUCCEEDED);
+        FakePlugin plugin = new FakePlugin("p1", "1", List.of(AnalysisContracts.OUTPUT_ANALYSIS),
+                input -> AnalysisStepResult.of("{}"));
+        step("s1", 1, "p1", "1", true, 1);
+
+        service.executeRun("run_1", CTX);
+
+        assertThat(plugin.calls()).isZero();
+        assertThat(stepBy("s1").getStatus()).isEqualTo(KnowledgeAnalysisStepRunEntity.STATUS_PENDING);
+    }
+
+    // ---------------- 工具 ----------------
+
+    private void run(String id, String revisionId, String status) {
+        KnowledgeAnalysisRunEntity run = new KnowledgeAnalysisRunEntity();
+        run.setId(id);
+        run.setRevisionId(revisionId);
+        run.setMaterialId("mat_1");
+        run.setMode(KnowledgeAnalysisRunEntity.MODE_TEMPLATE);
+        run.setSelectionSource(KnowledgeAnalysisRunEntity.SOURCE_MANUAL);
+        run.setStatus(status);
+        runMap.put(id, run);
+    }
+
+    private void revision(String id) {
+        KnowledgeMaterialRevisionEntity revision = new KnowledgeMaterialRevisionEntity();
+        revision.setId(id);
+        revision.setMaterialId("mat_1");
+        revision.setRevisionNo(1);
+        revision.setTitle("标题");
+        revision.setFormat("TEXT");
+        revision.setContentDigest("digest-1");
+        revisionMap.put(id, revision);
+    }
+
+    private void baseArtifact(String revisionId, String body) {
+        KnowledgeArtifactEntity artifact = new KnowledgeArtifactEntity();
+        artifact.setId("art_base");
+        artifact.setRevisionId(revisionId);
+        artifact.setBody(body);
+        artifact.setOutlineJson("[{\"ref\":\"s1\",\"label\":\"S1\",\"start\":0}]");
+        baseArtifact.put(revisionId, artifact);
+    }
+
+    private KnowledgeAnalysisStepRunEntity step(String id, int order, String pluginId,
+                                                String pluginVersion, boolean required,
+                                                int maxAttempts) {
+        KnowledgeAnalysisStepRunEntity step = new KnowledgeAnalysisStepRunEntity();
+        step.setId(id);
+        step.setRunId("run_1");
+        step.setStepKey(id);
+        step.setName(id);
+        step.setStepOrder(order);
+        step.setPluginId(pluginId);
+        step.setPluginVersion(pluginVersion);
+        step.setPluginType(AnalysisContracts.TYPE_STRUCTURED);
+        step.setConfigJson("{}");
+        step.setRequired(required);
+        step.setMaxAttempts(maxAttempts);
+        step.setStatus(KnowledgeAnalysisStepRunEntity.STATUS_PENDING);
+        stepRows.add(step);
+        return step;
+    }
+
+    private KnowledgeAnalysisStepRunEntity stepBy(String id) {
+        return stepRows.stream().filter(s -> s.getId().equals(id)).findFirst().orElseThrow();
+    }
+
+    private KnowledgeArtifactEntity artifact(String id, String stepRunId, String body) {
+        KnowledgeArtifactEntity artifact = new KnowledgeArtifactEntity();
+        artifact.setId(id);
+        artifact.setStepRunId(stepRunId);
+        artifact.setBody(body);
+        return artifact;
+    }
+
+    private void register(FakePlugin plugin) {
+        when(registry.find(plugin.pluginId(), plugin.version())).thenReturn(Optional.of(plugin));
+    }
+
+    private final class FakePlugin implements KnowledgeAnalysisPlugin, KnowledgeAnalysisStepExecutor {
+        private final String id;
+        private final String version;
+        private final List<String> produced;
+        private final Function<AnalysisStepInput, AnalysisStepResult> fn;
+        private int calls;
+
+        private FakePlugin(String id, String version, List<String> produced,
+                           Function<AnalysisStepInput, AnalysisStepResult> fn) {
+            this.id = id;
+            this.version = version;
+            this.produced = produced;
+            this.fn = fn;
+            register(this);
+        }
+
+        @Override public String pluginId() { return id; }
+        @Override public String version() { return version; }
+        @Override public String type() { return AnalysisContracts.TYPE_STRUCTURED; }
+        @Override public List<String> producedOutputs() { return produced; }
+
+        @Override
+        public AnalysisStepResult execute(AnalysisStepInput input) {
+            calls++;
+            return fn.apply(input);
+        }
+
+        int calls() {
+            return calls;
+        }
+    }
+
+    private record MetadataOnlyPlugin(String pluginId, String version)
+            implements KnowledgeAnalysisPlugin {
+        @Override public String type() { return AnalysisContracts.TYPE_AI; }
+    }
+}
