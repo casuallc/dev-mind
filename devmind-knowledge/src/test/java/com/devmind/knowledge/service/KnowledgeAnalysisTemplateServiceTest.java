@@ -5,6 +5,7 @@ import com.devmind.common.model.ModelEndpointProvider;
 import com.devmind.common.model.ModelEndpointView;
 import com.devmind.knowledge.dto.KnowledgeAnalysisCommands.AnalysisStepRequest;
 import com.devmind.knowledge.dto.KnowledgeAnalysisCommands.PublishRequest;
+import com.devmind.knowledge.dto.KnowledgeAnalysisCommands.RollbackRequest;
 import com.devmind.knowledge.dto.KnowledgeAnalysisCommands.TemplateCreateRequest;
 import com.devmind.knowledge.dto.KnowledgeAnalysisCommands.TemplateVersionRequest;
 import com.devmind.knowledge.dto.KnowledgeAnalysisViews.AnalysisTemplateDetailView;
@@ -16,6 +17,7 @@ import com.devmind.knowledge.model.KnowledgeContentTypeEntity;
 import com.devmind.knowledge.plugin.AnalysisContracts;
 import com.devmind.knowledge.plugin.KnowledgeAnalysisPlugin;
 import com.devmind.knowledge.plugin.KnowledgeAnalysisPluginRegistry;
+import com.devmind.knowledge.repo.KnowledgeAnalysisRunRepository;
 import com.devmind.knowledge.repo.KnowledgeAnalysisTemplateRepository;
 import com.devmind.knowledge.repo.KnowledgeAnalysisTemplateVersionRepository;
 import com.devmind.knowledge.repo.KnowledgeBusinessDomainRepository;
@@ -51,6 +53,7 @@ class KnowledgeAnalysisTemplateServiceTest {
 
     @Mock KnowledgeAnalysisTemplateRepository templates;
     @Mock KnowledgeAnalysisTemplateVersionRepository versions;
+    @Mock KnowledgeAnalysisRunRepository runs;
     @Mock KnowledgeBusinessDomainRepository domains;
     @Mock KnowledgeContentTypeRepository contentTypes;
     @Mock ObjectProvider<ModelEndpointProvider> endpointProvider;
@@ -113,6 +116,11 @@ class KnowledgeAnalysisTemplateServiceTest {
                         .filter(x -> x.getTemplateId().equals(inv.getArgument(0))
                                 && x.getStatus().equals(inv.getArgument(1)))
                         .max((a, b) -> Integer.compare(a.getVersion(), b.getVersion())));
+        lenient().doAnswer(inv -> {
+            KnowledgeAnalysisTemplateVersionEntity e = inv.getArgument(0);
+            versionStore.removeIf(x -> x.getId().equals(e.getId()));
+            return null;
+        }).when(versions).delete(any());
 
         lenient().when(domains.findById(any())).thenAnswer(inv -> "TECH".equals(inv.getArgument(0))
                 ? Optional.of(new KnowledgeBusinessDomainEntity("TECH", "技术", 10)) : Optional.empty());
@@ -126,7 +134,7 @@ class KnowledgeAnalysisTemplateServiceTest {
         lenient().when(provider.activeEndpoint(9L)).thenReturn(Optional.empty());
         lenient().when(endpointProvider.getIfAvailable()).thenReturn(provider);
 
-        service = new KnowledgeAnalysisTemplateService(templates, versions, domains, contentTypes,
+        service = new KnowledgeAnalysisTemplateService(templates, versions, runs, domains, contentTypes,
                 new KnowledgeAnalysisPluginRegistry(List.of(STRUCTURED, AI, DEPENDENT, IMPOSSIBLE_INPUT,
                         missingDep())),
                 endpointProvider, JsonMapper.shared());
@@ -302,6 +310,156 @@ class KnowledgeAnalysisTemplateServiceTest {
         assertThatThrownBy(() -> service.create(createRequest("tpl-runner", List.of(ai)), "admin"))
                 .isInstanceOf(DevMindException.class)
                 .hasMessageContaining("仅支持模型直连");
+    }
+
+    // ---------------- FR-16 停用 / 回退 / 删除 / 试跑差异 ----------------
+
+    @Test
+    void disablePublishedVersionFallsBackToPreviousPublished() {
+        AnalysisTemplateDetailView detail = service.create(
+                createRequest("tpl-disable", List.of(step("s1", "demo-structured"))), "admin");
+        String templateId = detail.template().id();
+        service.publish(detail.versions().get(0).id(), null, "admin");
+        AnalysisTemplateVersionView v2 = service.createVersion(templateId,
+                new TemplateVersionRequest(List.of("TECH"), List.of("GUIDE"),
+                        List.of(step("s1", "demo-structured")), "第二版"), "admin");
+        service.publish(v2.id(), null, "admin");
+
+        AnalysisTemplateVersionView disabled = service.disable(v2.id(), "ops");
+        assertThat(disabled.status()).isEqualTo(KnowledgeAnalysisTemplateVersionEntity.STATUS_DISABLED);
+        assertThat(disabled.disabledBy()).isEqualTo("ops");
+        assertThat(disabled.disabledAt()).isNotNull();
+        assertThat(service.getTemplate(templateId).template().publishedVersion()).isEqualTo(1);
+
+        // 幂等
+        AnalysisTemplateVersionView again = service.disable(v2.id(), "other");
+        assertThat(again.disabledBy()).isEqualTo("ops");
+
+        // 停用版本不可重新发布，须回退生成新版本
+        assertThatThrownBy(() -> service.publish(v2.id(), null, "admin"))
+                .isInstanceOf(DevMindException.class)
+                .hasMessageContaining("已停用版本不可重新发布");
+    }
+
+    @Test
+    void disableDraftVersionRejected() {
+        AnalysisTemplateDetailView detail = service.create(
+                createRequest("tpl-disable-draft", List.of(step("s1", "demo-structured"))), "admin");
+        assertThatThrownBy(() -> service.disable(detail.versions().get(0).id(), "admin"))
+                .isInstanceOf(DevMindException.class)
+                .hasMessageContaining("仅已发布版本可停用");
+    }
+
+    @Test
+    void rollbackCreatesNewPublishedVersionFromHistory() {
+        AnalysisTemplateDetailView detail = service.create(
+                createRequest("tpl-rollback", List.of(step("s1", "demo-structured"))), "admin");
+        String templateId = detail.template().id();
+        String v1Id = detail.versions().get(0).id();
+        service.publish(v1Id, null, "admin");
+        AnalysisTemplateVersionView v2 = service.createVersion(templateId,
+                new TemplateVersionRequest(List.of("TECH"), List.of("GUIDE"),
+                        List.of(step("s1", "demo-structured"), step("s2", "demo-dependent")), "第二版"),
+                "admin");
+        assertThat(v2.status()).isEqualTo(KnowledgeAnalysisTemplateVersionEntity.STATUS_DRAFT);
+
+        AnalysisTemplateVersionView rolledBack = service.rollback(v1Id,
+                new RollbackRequest("紧急回退"), "ops");
+        assertThat(rolledBack.version()).isEqualTo(3);
+        assertThat(rolledBack.status()).isEqualTo(KnowledgeAnalysisTemplateVersionEntity.STATUS_PUBLISHED);
+        assertThat(rolledBack.publishedBy()).isEqualTo("ops");
+        assertThat(rolledBack.steps()).hasSize(1);
+        assertThat(rolledBack.note()).contains("紧急回退").contains("回退自 v1");
+        // 历史版本保持不可变
+        assertThat(versionStore.stream().filter(v -> v.getId().equals(v1Id)).findFirst()
+                .orElseThrow().getStatus()).isEqualTo(KnowledgeAnalysisTemplateVersionEntity.STATUS_PUBLISHED);
+        assertThat(v2.status()).isEqualTo(KnowledgeAnalysisTemplateVersionEntity.STATUS_DRAFT);
+        assertThat(service.getTemplate(templateId).template().publishedVersion()).isEqualTo(3);
+    }
+
+    @Test
+    void rollbackDraftVersionRejected() {
+        AnalysisTemplateDetailView detail = service.create(
+                createRequest("tpl-rollback-draft", List.of(step("s1", "demo-structured"))), "admin");
+        assertThatThrownBy(() -> service.rollback(detail.versions().get(0).id(), null, "admin"))
+                .isInstanceOf(DevMindException.class)
+                .hasMessageContaining("草稿版本不能作为回退目标");
+    }
+
+    @Test
+    void deleteDraftAndDisabledVersionsAllowed() {
+        AnalysisTemplateDetailView detail = service.create(
+                createRequest("tpl-delete", List.of(step("s1", "demo-structured"))), "admin");
+        String templateId = detail.template().id();
+        String v1Id = detail.versions().get(0).id();
+        AnalysisTemplateVersionView v2 = service.createVersion(templateId,
+                new TemplateVersionRequest(List.of("TECH"), List.of("GUIDE"),
+                        List.of(step("s1", "demo-structured")), "待删草稿"), "admin");
+        service.deleteVersion(v2.id());
+        assertThat(service.getTemplate(templateId).versions()).hasSize(1);
+
+        service.publish(v1Id, null, "admin");
+        service.disable(v1Id, "admin");
+        service.deleteVersion(v1Id);
+        assertThat(service.getTemplate(templateId).versions()).isEmpty();
+        assertThat(service.getTemplate(templateId).template().publishedVersion()).isNull();
+    }
+
+    @Test
+    void deletePublishedVersionRejected() {
+        AnalysisTemplateDetailView detail = service.create(
+                createRequest("tpl-delete-published", List.of(step("s1", "demo-structured"))), "admin");
+        String versionId = detail.versions().get(0).id();
+        service.publish(versionId, null, "admin");
+        assertThatThrownBy(() -> service.deleteVersion(versionId))
+                .isInstanceOf(DevMindException.class)
+                .hasMessageContaining("已发布版本为模板启用版本");
+    }
+
+    @Test
+    void deleteVersionReferencedByRunningTaskRejected() {
+        AnalysisTemplateDetailView detail = service.create(
+                createRequest("tpl-delete-running", List.of(step("s1", "demo-structured"))), "admin");
+        String versionId = detail.versions().get(0).id();
+        when(runs.existsByTemplateVersionIdAndStatusIn(versionId, List.of(
+                com.devmind.knowledge.model.KnowledgeAnalysisRunEntity.STATUS_QUEUED,
+                com.devmind.knowledge.model.KnowledgeAnalysisRunEntity.STATUS_RUNNING)))
+                .thenReturn(true);
+        assertThatThrownBy(() -> service.deleteVersion(versionId))
+                .isInstanceOf(DevMindException.class)
+                .hasMessageContaining("运行中的分析任务引用");
+    }
+
+    @Test
+    void trialDiffShowsScopeAndStepChangesAgainstCurrentPublished() {
+        AnalysisTemplateDetailView detail = service.create(
+                createRequest("tpl-diff", List.of(step("s1", "demo-structured"))), "admin");
+        String templateId = detail.template().id();
+        service.publish(detail.versions().get(0).id(), null, "admin");
+        AnalysisStepRequest renamed = new AnalysisStepRequest("s1", "新名称", "demo-structured", "1",
+                Map.of(), null, null, null, null, null);
+        AnalysisTemplateVersionView v2 = service.createVersion(templateId,
+                new TemplateVersionRequest(List.of(), List.of(),
+                        List.of(renamed, step("s2", "demo-dependent")), "试跑版"), "admin");
+
+        var diff = service.diffAgainstCurrent(v2.id());
+        assertThat(diff.baseVersion()).isEqualTo(1);
+        assertThat(diff.baseStatus()).isEqualTo(KnowledgeAnalysisTemplateVersionEntity.STATUS_PUBLISHED);
+        assertThat(diff.businessDomainsChanged()).isTrue();
+        assertThat(diff.contentTypesChanged()).isTrue();
+        assertThat(diff.steps()).extracting("stepKey", "change").containsExactly(
+                org.assertj.core.groups.Tuple.tuple("s1", "CHANGED"),
+                org.assertj.core.groups.Tuple.tuple("s2", "ADDED"));
+        assertThat(diff.steps().get(0).changedFields()).containsExactly("name");
+    }
+
+    @Test
+    void trialDiffEmptyWhenNoPublishedVersion() {
+        AnalysisTemplateDetailView detail = service.create(
+                createRequest("tpl-diff-empty", List.of(step("s1", "demo-structured"))), "admin");
+        var diff = service.diffAgainstCurrent(detail.versions().get(0).id());
+        assertThat(diff.baseVersionId()).isNull();
+        assertThat(diff.steps()).isEmpty();
     }
 
     // ---------------- 测试设施 ----------------

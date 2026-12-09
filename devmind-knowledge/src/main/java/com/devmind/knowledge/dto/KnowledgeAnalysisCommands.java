@@ -49,4 +49,15 @@ public final class KnowledgeAnalysisCommands {
     /** FR-15 分析成果回流：按候选下标选择要转成草稿的条目；空=全部候选。 */
     public record FlowBackRequest(List<Integer> candidateIndexes) {
     }
+
+    /**
+     * FR-16 模板试跑：对任意状态版本（含草稿）用样本输入同步执行一次，结果不进入资料修订的
+     * 分析历史。revisionIds 1~10 份，首项为主资料。
+     */
+    public record TemplateTrialRequest(List<String> revisionIds) {
+    }
+
+    /** FR-16 版本回退：note 可选，缺省记「回退自 vN」。 */
+    public record RollbackRequest(String note) {
+    }
 }

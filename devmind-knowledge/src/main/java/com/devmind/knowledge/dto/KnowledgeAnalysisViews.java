@@ -36,7 +36,32 @@ public final class KnowledgeAnalysisViews {
                                               List<String> businessDomains, List<String> contentTypes,
                                               List<AnalysisStepView> steps, String note,
                                               String createdBy, Instant createdAt,
-                                              String publishedBy, Instant publishedAt) {
+                                              String publishedBy, Instant publishedAt,
+                                              String disabledBy, Instant disabledAt) {
+    }
+
+    /** FR-16 试跑单步骤差异：change ∈ ADDED/REMOVED/CHANGED/UNCHANGED。 */
+    public record AnalysisTrialStepDiffView(String stepKey, String change,
+                                            List<String> changedFields) {
+    }
+
+    /**
+     * FR-16 试跑与当前启用版本（同模板最高已发布版本）的差异；模板尚无已发布版本时
+     * baseVersionId/baseVersion 为空、steps 为空。
+     */
+    public record AnalysisTrialDiffView(String baseVersionId, Integer baseVersion, String baseStatus,
+                                        boolean businessDomainsChanged, boolean contentTypesChanged,
+                                        List<AnalysisTrialStepDiffView> steps) {
+    }
+
+    /**
+     * FR-16 试跑结果：样本输入（授权修订清单）、执行状态、完整产物聚合（FR-14 视图）与
+     * 相对现版本的差异。试跑运行不进入资料修订的分析历史。
+     */
+    public record AnalysisTrialView(String runId, String templateVersionId, int templateVersion,
+                                    String versionStatus, String status, String error,
+                                    List<String> inputRevisionIds,
+                                    AnalysisResultView result, AnalysisTrialDiffView diff) {
     }
 
     public record AnalysisTemplateDetailView(AnalysisTemplateView template,

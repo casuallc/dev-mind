@@ -6,6 +6,7 @@ import com.devmind.common.model.ModelEndpointProvider;
 import com.devmind.common.model.ModelEndpointView;
 import com.devmind.knowledge.dto.KnowledgeAnalysisCommands.AnalysisStepRequest;
 import com.devmind.knowledge.dto.KnowledgeAnalysisCommands.PublishRequest;
+import com.devmind.knowledge.dto.KnowledgeAnalysisCommands.RollbackRequest;
 import com.devmind.knowledge.dto.KnowledgeAnalysisCommands.TemplateCreateRequest;
 import com.devmind.knowledge.dto.KnowledgeAnalysisCommands.TemplateVersionRequest;
 import com.devmind.knowledge.dto.KnowledgeAnalysisViews.AnalysisPluginView;
@@ -13,7 +14,10 @@ import com.devmind.knowledge.dto.KnowledgeAnalysisViews.AnalysisStepView;
 import com.devmind.knowledge.dto.KnowledgeAnalysisViews.AnalysisTemplateDetailView;
 import com.devmind.knowledge.dto.KnowledgeAnalysisViews.AnalysisTemplateVersionView;
 import com.devmind.knowledge.dto.KnowledgeAnalysisViews.AnalysisTemplateView;
+import com.devmind.knowledge.dto.KnowledgeAnalysisViews.AnalysisTrialDiffView;
+import com.devmind.knowledge.dto.KnowledgeAnalysisViews.AnalysisTrialStepDiffView;
 import com.devmind.knowledge.dto.KnowledgeViews.ConfigFieldView;
+import com.devmind.knowledge.model.KnowledgeAnalysisRunEntity;
 import com.devmind.knowledge.model.KnowledgeAnalysisTemplateEntity;
 import com.devmind.knowledge.model.KnowledgeAnalysisTemplateVersionEntity;
 import com.devmind.knowledge.model.KnowledgeBusinessDomainEntity;
@@ -21,6 +25,7 @@ import com.devmind.knowledge.model.KnowledgeContentTypeEntity;
 import com.devmind.knowledge.plugin.AnalysisContracts;
 import com.devmind.knowledge.plugin.KnowledgeAnalysisPlugin;
 import com.devmind.knowledge.plugin.KnowledgeAnalysisPluginRegistry;
+import com.devmind.knowledge.repo.KnowledgeAnalysisRunRepository;
 import com.devmind.knowledge.repo.KnowledgeAnalysisTemplateRepository;
 import com.devmind.knowledge.repo.KnowledgeAnalysisTemplateVersionRepository;
 import com.devmind.knowledge.repo.KnowledgeBusinessDomainRepository;
@@ -38,6 +43,7 @@ import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.regex.Pattern;
@@ -45,10 +51,11 @@ import java.util.regex.Pattern;
 /**
  * CAP-119 FR-10 分析模板：以已注册插件配置有序步骤，线性版本化与发布。
  *
- * <p>M2 范围：创建、追加版本、发布。试跑/停用/回退与运行时动态发布在 M3。
- * 发布校验步骤依赖（插件注册、前序插件、输入类型）与 AI 执行端能力（默认对话端点或
- * 步骤指定端点可用）；结构化问题在创建草稿时即校验，执行端能力只在发布时校验——
- * 允许先起草模板，待模型端点就绪后再发布。</p>
+ * <p>M2 提供创建、追加版本、发布；FR-16 补齐停用/回退/删除与试跑差异。版本内容一经创建
+ * 不可变：回退以历史版本内容生成新的已发布版本，停用只改状态不改内容，被启用（已发布）
+ * 或运行中任务引用的版本禁止删除。发布校验步骤依赖（插件注册、前序插件、输入类型）与 AI
+ * 执行端能力（默认对话端点或步骤指定端点可用）；结构化问题在创建草稿时即校验，执行端
+ * 能力只在发布时校验——允许先起草模板，待模型端点就绪后再发布。</p>
  */
 @Service
 public class KnowledgeAnalysisTemplateService {
@@ -67,6 +74,7 @@ public class KnowledgeAnalysisTemplateService {
 
     private final KnowledgeAnalysisTemplateRepository templates;
     private final KnowledgeAnalysisTemplateVersionRepository versions;
+    private final KnowledgeAnalysisRunRepository runs;
     private final KnowledgeBusinessDomainRepository domains;
     private final KnowledgeContentTypeRepository contentTypes;
     private final KnowledgeAnalysisPluginRegistry registry;
@@ -77,6 +85,7 @@ public class KnowledgeAnalysisTemplateService {
 
     public KnowledgeAnalysisTemplateService(KnowledgeAnalysisTemplateRepository templates,
                                             KnowledgeAnalysisTemplateVersionRepository versions,
+                                            KnowledgeAnalysisRunRepository runs,
                                             KnowledgeBusinessDomainRepository domains,
                                             KnowledgeContentTypeRepository contentTypes,
                                             KnowledgeAnalysisPluginRegistry registry,
@@ -84,6 +93,7 @@ public class KnowledgeAnalysisTemplateService {
                                             ObjectMapper mapper) {
         this.templates = templates;
         this.versions = versions;
+        this.runs = runs;
         this.domains = domains;
         this.contentTypes = contentTypes;
         this.registry = registry;
@@ -200,8 +210,7 @@ public class KnowledgeAnalysisTemplateService {
             throw bad("版本说明不能超过 1000 字符");
         }
         synchronized (lock("template:" + templateId)) {
-            int next = versions.findFirstByTemplateIdOrderByVersionDesc(templateId)
-                    .map(v -> v.getVersion() + 1).orElse(1);
+            int next = nextVersion(templateId);
             KnowledgeAnalysisTemplateVersionEntity version = new KnowledgeAnalysisTemplateVersionEntity();
             version.setId(KnowledgeIds.of("atv"));
             version.setTemplateId(templateId);
@@ -232,6 +241,11 @@ public class KnowledgeAnalysisTemplateService {
         if (KnowledgeAnalysisTemplateVersionEntity.STATUS_PUBLISHED.equals(version.getStatus())) {
             return toVersionView(version);
         }
+        if (KnowledgeAnalysisTemplateVersionEntity.STATUS_DISABLED.equals(version.getStatus())) {
+            throw new DevMindException(ErrorCode.CONFLICT,
+                    "已停用版本不可重新发布，请回退生成新的发布版本: " + version.getTemplateKey()
+                            + " v" + version.getVersion());
+        }
         List<StepDefinition> steps = readSteps(version);
         validateStructure(steps);
         validateExecutionEndpoints(steps);
@@ -248,6 +262,179 @@ public class KnowledgeAnalysisTemplateService {
         versions.save(version);
         templates.findById(version.getTemplateId()).ifPresent(this::touchTemplate);
         return toVersionView(version);
+    }
+
+    // ---------------- FR-16 停用 / 回退 / 删除 ----------------
+
+    /** 停用已发布版本（幂等）；停用后推荐与选链自动回落到更低版本的已发布版本。 */
+    public AnalysisTemplateVersionView disable(String versionId, String actor) {
+        KnowledgeAnalysisTemplateVersionEntity version = requireVersion(versionId);
+        if (KnowledgeAnalysisTemplateVersionEntity.STATUS_DISABLED.equals(version.getStatus())) {
+            return toVersionView(version);
+        }
+        if (!KnowledgeAnalysisTemplateVersionEntity.STATUS_PUBLISHED.equals(version.getStatus())) {
+            throw new DevMindException(ErrorCode.CONFLICT, "仅已发布版本可停用: "
+                    + version.getTemplateKey() + " v" + version.getVersion() + "（" + version.getStatus() + "）");
+        }
+        version.setStatus(KnowledgeAnalysisTemplateVersionEntity.STATUS_DISABLED);
+        version.setDisabledBy(actor);
+        version.setDisabledAt(Instant.now());
+        versions.save(version);
+        templates.findById(version.getTemplateId()).ifPresent(this::touchTemplate);
+        return toVersionView(version);
+    }
+
+    /**
+     * 回退：以非草稿历史版本的内容生成一个新的已发布版本；历史版本内容与状态不变。
+     * 回退同样走发布校验（步骤依赖/输入类型/模型端点），失败不产生新版本。
+     */
+    public AnalysisTemplateVersionView rollback(String versionId, RollbackRequest req, String actor) {
+        KnowledgeAnalysisTemplateVersionEntity source = requireVersion(versionId);
+        if (KnowledgeAnalysisTemplateVersionEntity.STATUS_DRAFT.equals(source.getStatus())) {
+            throw new DevMindException(ErrorCode.CONFLICT, "草稿版本不能作为回退目标: "
+                    + source.getTemplateKey() + " v" + source.getVersion());
+        }
+        List<StepDefinition> steps = readSteps(source);
+        validateStructure(steps);
+        validateExecutionEndpoints(steps);
+        String note = req == null ? null : trimToNull(req.note());
+        if (note != null && note.length() > 1000) {
+            throw bad("版本说明不能超过 1000 字符");
+        }
+        String rollbackNote = note == null
+                ? "回退自 v" + source.getVersion()
+                : note + "（回退自 v" + source.getVersion() + "）";
+        synchronized (lock("template:" + source.getTemplateId())) {
+            int next = nextVersion(source.getTemplateId());
+            KnowledgeAnalysisTemplateVersionEntity version = new KnowledgeAnalysisTemplateVersionEntity();
+            version.setId(KnowledgeIds.of("atv"));
+            version.setTemplateId(source.getTemplateId());
+            version.setTemplateKey(source.getTemplateKey());
+            version.setVersion(next);
+            version.setBusinessDomainsJson(source.getBusinessDomainsJson());
+            version.setContentTypesJson(source.getContentTypesJson());
+            version.setStepsJson(source.getStepsJson());
+            version.setStatus(KnowledgeAnalysisTemplateVersionEntity.STATUS_PUBLISHED);
+            version.setNote(rollbackNote);
+            version.setCreatedBy(actor);
+            version.setCreatedAt(Instant.now());
+            version.setPublishedBy(actor);
+            version.setPublishedAt(Instant.now());
+            versions.save(version);
+            templates.findById(version.getTemplateId()).ifPresent(this::touchTemplate);
+            return toVersionView(version);
+        }
+    }
+
+    /**
+     * 删除版本：仅草稿/已停用版本可删；已发布版本是模板的启用版本，须先停用或回退，
+     * 仍被排队/执行中分析任务引用的版本也不可删除（历史结果需要可追溯的版本快照）。
+     */
+    public void deleteVersion(String versionId) {
+        KnowledgeAnalysisTemplateVersionEntity version = requireVersion(versionId);
+        String label = version.getTemplateKey() + " v" + version.getVersion();
+        if (KnowledgeAnalysisTemplateVersionEntity.STATUS_PUBLISHED.equals(version.getStatus())) {
+            throw new DevMindException(ErrorCode.CONFLICT,
+                    "已发布版本为模板启用版本，请先停用或回退后再删除: " + label);
+        }
+        if (runs.existsByTemplateVersionIdAndStatusIn(versionId, List.of(
+                KnowledgeAnalysisRunEntity.STATUS_QUEUED, KnowledgeAnalysisRunEntity.STATUS_RUNNING))) {
+            throw new DevMindException(ErrorCode.CONFLICT,
+                    "版本被运行中的分析任务引用，不能删除: " + label);
+        }
+        versions.delete(version);
+        templates.findById(version.getTemplateId()).ifPresent(this::touchTemplate);
+    }
+
+    /**
+     * 试跑差异：对比该版本与同模板当前启用版本（最高已发布版本）的范围与步骤。
+     * 尚无已发布版本时只返回空差异（baseVersion 为空）。
+     */
+    public AnalysisTrialDiffView diffAgainstCurrent(String versionId) {
+        KnowledgeAnalysisTemplateVersionEntity source = requireVersion(versionId);
+        KnowledgeAnalysisTemplateVersionEntity base = versions
+                .findFirstByTemplateIdAndStatusOrderByVersionDesc(source.getTemplateId(),
+                        KnowledgeAnalysisTemplateVersionEntity.STATUS_PUBLISHED)
+                .orElse(null);
+        if (base == null) {
+            return new AnalysisTrialDiffView(null, null, null, false, false, List.of());
+        }
+        List<StepDefinition> sourceSteps = readSteps(source);
+        List<StepDefinition> baseSteps = readSteps(base);
+        Map<String, StepDefinition> baseByKey = new LinkedHashMap<>();
+        for (StepDefinition step : baseSteps) {
+            baseByKey.put(step.stepKey(), step);
+        }
+        Map<String, StepDefinition> sourceByKey = new LinkedHashMap<>();
+        for (StepDefinition step : sourceSteps) {
+            sourceByKey.put(step.stepKey(), step);
+        }
+        List<AnalysisTrialStepDiffView> steps = new ArrayList<>();
+        for (StepDefinition step : sourceSteps) {
+            StepDefinition old = baseByKey.get(step.stepKey());
+            if (old == null) {
+                steps.add(new AnalysisTrialStepDiffView(step.stepKey(), "ADDED", List.of()));
+                continue;
+            }
+            List<String> changed = changedFields(old, step);
+            steps.add(new AnalysisTrialStepDiffView(step.stepKey(),
+                    changed.isEmpty() ? "UNCHANGED" : "CHANGED", changed));
+        }
+        for (StepDefinition step : baseSteps) {
+            if (!sourceByKey.containsKey(step.stepKey())) {
+                steps.add(new AnalysisTrialStepDiffView(step.stepKey(), "REMOVED", List.of()));
+            }
+        }
+        boolean domainsChanged = !new HashSet<>(readStringList(source.getBusinessDomainsJson()))
+                .equals(new HashSet<>(readStringList(base.getBusinessDomainsJson())));
+        boolean typesChanged = !new HashSet<>(readStringList(source.getContentTypesJson()))
+                .equals(new HashSet<>(readStringList(base.getContentTypesJson())));
+        return new AnalysisTrialDiffView(base.getId(), base.getVersion(), base.getStatus(),
+                domainsChanged, typesChanged, steps);
+    }
+
+    private static List<String> changedFields(StepDefinition base, StepDefinition source) {
+        List<String> changed = new ArrayList<>();
+        if (!Objects.equals(base.name(), source.name())) {
+            changed.add("name");
+        }
+        if (base.order() != source.order()) {
+            changed.add("order");
+        }
+        if (!Objects.equals(base.pluginId(), source.pluginId())) {
+            changed.add("pluginId");
+        }
+        if (!Objects.equals(base.pluginVersion(), source.pluginVersion())) {
+            changed.add("pluginVersion");
+        }
+        if (!Objects.equals(configOrEmpty(base), configOrEmpty(source))) {
+            changed.add("config");
+        }
+        if (base.required() != source.required()) {
+            changed.add("required");
+        }
+        if (base.timeoutSeconds() != source.timeoutSeconds()) {
+            changed.add("timeoutSeconds");
+        }
+        if (base.maxAttempts() != source.maxAttempts()) {
+            changed.add("maxAttempts");
+        }
+        if (!Objects.equals(base.aiRoute(), source.aiRoute())) {
+            changed.add("aiRoute");
+        }
+        if (!Objects.equals(base.modelEndpointId(), source.modelEndpointId())) {
+            changed.add("modelEndpointId");
+        }
+        return changed;
+    }
+
+    private static Map<String, String> configOrEmpty(StepDefinition step) {
+        return step.config() == null ? Map.of() : step.config();
+    }
+
+    private int nextVersion(String templateId) {
+        return versions.findFirstByTemplateIdOrderByVersionDesc(templateId)
+                .map(v -> v.getVersion() + 1).orElse(1);
     }
 
     // ---------------- 步骤校验 ----------------
@@ -488,7 +675,8 @@ public class KnowledgeAnalysisTemplateService {
                 version.getTemplateKey(), version.getVersion(), version.getStatus(),
                 readStringList(version.getBusinessDomainsJson()), readStringList(version.getContentTypesJson()),
                 stepViews, version.getNote(), version.getCreatedBy(), version.getCreatedAt(),
-                version.getPublishedBy(), version.getPublishedAt());
+                version.getPublishedBy(), version.getPublishedAt(),
+                version.getDisabledBy(), version.getDisabledAt());
     }
 
     private String pluginType(String pluginId, String pluginVersion) {
@@ -506,6 +694,12 @@ public class KnowledgeAnalysisTemplateService {
     private KnowledgeAnalysisTemplateEntity requireTemplate(String templateId) {
         return templates.findById(templateId)
                 .orElseThrow(() -> new DevMindException(ErrorCode.NOT_FOUND, "分析模板不存在: " + templateId));
+    }
+
+    private KnowledgeAnalysisTemplateVersionEntity requireVersion(String versionId) {
+        return versions.findById(versionId)
+                .orElseThrow(() -> new DevMindException(ErrorCode.NOT_FOUND,
+                        "分析模板版本不存在: " + versionId));
     }
 
     private void touchTemplate(KnowledgeAnalysisTemplateEntity template) {

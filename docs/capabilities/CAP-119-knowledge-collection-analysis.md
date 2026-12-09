@@ -1,6 +1,6 @@
 # CAP-119 知识收集与分析底座
 
-> 能力 ID CAP-119 ｜ 分类 底座 ｜ 状态 **部分交付（M0 FR-01～06、M1 FR-07/08、M2 FR-10～15 已交付，2026-12-09；FR-09 顺延 M1.1）** ｜ 日期 2026-12-07
+> 能力 ID CAP-119 ｜ 分类 底座 ｜ 状态 **部分交付（M0 FR-01～06、M1 FR-07/08、M2 FR-10～15、M3 FR-16 已交付，2026-12-09；FR-16 的 Runner 可用性校验随 FR-17；FR-09 顺延 M1.1）** ｜ 日期 2026-12-07
 >
 > 决策记录。
 > - **知识线重建**：CAP-04/44/45/46/84/85/86/92/94 的知识库实现已于 2026-12-07 随 `devmind-knowledge` 整体删除（de3b8ea6），本能力是重建立项并取代上述知识能力；旧 `kb_*` 表、附件与源文件只读留档，数据迁移与接口兼容另行立项。
@@ -17,6 +17,7 @@
 > - **M2 FR-13 交付（2026-12-09）**：`ai-summary` 插件落地模型直连执行——经 `ModelEndpointProvider` 解析 CHAT 端点（步骤 `modelEndpointId` 优先且不回落到默认，否则平台默认；缺失/停用/非对话/mock 端点一律步骤失败），一次 `OpenAiCompatToolChat` 调用完成正文与结构化输出（工具 `emit_analysis` 优先，模型不支持工具时回落正文 JSON；不使用会截断的 `OpenAiCompatChat`）；步骤支持 `sectionRefs` 按基础解析 start/end 精确取章节（并以其为证据存在性白名单）与 `maxInputTokens` 预算，CJK 感知粗估，超预算直接失败并提示缩小章节/提高预算，正文不截断；结构化结果校验形状（summary/classification/candidates/pendingReview）、证据授权范围（修订必须等于本任务授权修订）与引用存在性（locator ∈ 目录 ref）；`knowledge_analysis_step_run` 新增 `ai_endpoint_id`/`ai_model`/`ai_params_json`（可空，`ddl-auto` 可直接加列），记录端点、模型、温度、预算、所选章节、输入字符/估算 Token、实际 usage 与结构化来源，视图与前端步骤表展示模型。登记用例 `knowledge-analysis-model`（success/章节选择/越权证据/无效引用/超预算/端点删除六场景）+ `AiSummaryPluginTest` 单测。
 > - **M2 FR-14 交付（2026-12-09）**：内容理解与多资料分析——多资料任务支持 2~10 份授权修订，首项为主资料（分类兼容性按其判定），`AnalysisStepInput.materials` 携带每份修订的正文/目录/静态字段与 `parseError`；主资料可按 `sectionRefs` 精确取章节，其余资料全文参与，Token 预算按全部正文合计、超限失败不截断。`ai-summary` 输出摘要、分类建议、候选知识（含 applicability 与 needsVerification）、版本/环境差异（VERSION/ENVIRONMENT/OTHER）、同条件冲突、证据缺口与待核实项，证据可指向任一授权修订且 locator 必须属于该修订目录；解析失败的资料只记证据缺口/待核实，不伪造证据。AI 分类建议单独写入 `SUGGESTED` 分类行，不覆盖 ORIGINAL/CONFIRMED（静态值、AI 建议、人工确认分源保存）。读取输入前与步骤产物落库前均按任务发起人（`run.createdBy`，异步线程不复用线程上下文）重校验资料权限：无权限即任务失败，执行中撤权则丢弃产物不落库。新增 `POST /analysis-runs`（多资料创建）与 `GET /analysis-runs/{id}/result`（跨步骤聚合结果）；前端资料详情提供「多资料分析」入口与结果弹窗。登记用例 `knowledge-analysis-multi`。
 > - **M2 FR-15 交付（2026-12-09）**：分析成果回流审核——`POST /analysis-runs/{id}/drafts` 将已成功任务的选中候选（下标列表，空=全部）生成为新知识草稿，每个候选一份新条目/草稿，绝不改写既有条目；草稿保留上游 `upstreamAnalysisRunId`、证据（材料修订 + 定位 + 引文）与授权输入修订清单 `upstreamInputRevisionIds`（落 `knowledge_item_revision.upstream_input_revision_ids_json`，修订复制时随行继承），AI 分类只写 `SUGGESTED` 行、AI 适用性 `confirmed=false`、候选的待核实标记映射为草稿 `needsVerification`。回流前重读任务结果并按任务发起人重校验每份授权输入；证据修订必须在任务授权清单内，否则 400，越界候选下标 400，未成功任务/无候选 409。草稿仍走 FR-05 提交—审核—发布：未人工确认主分类或（操作指南/参数配置/故障案例）适用版本时发布被 409 拦截；已发布修订再次保存草稿 409。重跑分析只新增运行、结果与草稿，不覆盖历史。前端资料详情结果弹窗支持勾选候选并「回流为草稿」。登记用例 `knowledge-analysis-flowback`。
+> - **M3 FR-16 交付（2026-12-09，Runner 可用性校验随 FR-17）**：模板版本治理——版本状态机 `DRAFT → PUBLISHED → DISABLED`，版本行内容不可变；发布仅接受 DRAFT（已发布幂等、已停用 409 提示回退），停用仅接受 PUBLISHED（幂等，记 `disabled_by/disabled_at`），推荐与选链按最高 PUBLISHED 自动回落；回退以任一非草稿历史版本复制内容生成新的 PUBLISHED 版本（`note` 缺省记「回退自 vN」），同样走结构/端点发布校验且不改写历史；删除仅限 DRAFT/DISABLED，PUBLISHED（模板启用版本）与仍被 QUEUED/RUNNING 分析任务引用的版本 409 拒绝。试跑 `POST /analysis-template-versions/{id}/trial` 支持任意状态版本，取 1~10 份可读样本修订按选择顺序（首项为主资料）同步执行一次，产物按 `SOURCE_TRIAL` 落库但不进入资料修订分析历史；失败以 FAILED 结果返回而不报 500；响应含样本输入、聚合产物与相对当前启用版本的差异（范围变更标记 + 步骤级 ADDED/REMOVED/CHANGED/UNCHANGED 与变更字段）。前端模板详情提供试跑/停用/回退/删除操作与试跑结果（输入/产物/差异）展示。登记用例 `knowledge-template-governance`。
 
 ## 1. 目的
 
@@ -85,7 +86,7 @@ M0 初始化两套分类字典，M2 起用内容类型推荐已注册的专项�
 
 ### M3 模板治理、Runner 双后端与恢复增强
 
-- **FR-16 模板版本治理**。支持草稿、试跑、发布、停用与版本回退；已注册能力的流程配置可运行时发布。版本不可变，回退生成新的发布版本；被运行中任务或启用模板引用的版本禁止删除。试跑展示样本输入、产物和与现版本的差异。发布时检查步骤依赖、输入类型、模型端点和 Runner 可用性。
+- **FR-16 模板版本治理**。支持草稿、试跑、发布、停用与版本回退；已注册能力的流程配置可运行时发布。版本不可变，回退生成新的发布版本；被运行中任务或启用模板引用的版本禁止删除。试跑展示样本输入、产物和与现版本的差异。发布时检查步骤依赖、输入类型、模型端点和 Runner 可用性（Runner 可用性随 FR-17 的执行后端落地）。
 - **FR-17 Agent Runner 后端**。同一 AI 插件可按显式配置改走 `OneShotAgentRunner`；服务端准备授权材料并内联到 prompt，遵守单次输入预算，超出则要求按章节选择；Runner 只读（plan）执行，记录会话 ID，结果按 FR-13 校验。Runner 不可用/超时即步骤失败，不自动切回模型；后端切换在任务记录中体现。按需查阅章节的 Runner 工具另接只读访问层（O2），首版不交付。
 - **FR-18 输入指纹复用与受影响重算**。输入指纹包含资料修订 ID 与内容摘要、插件 ID/版本、模板版本、配置哈希、提示词版本、AI 端点/模型、上游产物哈希，以及授权输入的范围和敏感级。全部一致才复用；权限变化即使内容未变也必须失效。上游产物、配置或版本变化时重新执行受影响的后续步骤，并记录失效原因。
 - **FR-19 批量与多资料任务**。支持批量选择资料/修订发起分析，逐项记录读取、成功、失败、跳过及原因；失败项可单独重试；并发数和单任务额度可配。部分失败不得包装成全量成功，汇总页必须显示清单。任务列表展示进度、产物和可恢复状态。
@@ -176,7 +177,7 @@ frontend/knowledge ──> REST /api/knowledge-ingest/**
 | `knowledge_ingest_anomaly` | `id` PK；来源实例、原记录 ID、源修订、已有修订 FK、来件摘要、详情、状态、时间 |
 | `knowledge_artifact` | `id` PK；资料修订或步骤执行 FK、产物类型、结构版本、正文或受控文件引用、原文定位、输入指纹、时间 |
 | `knowledge_business_domain` / `knowledge_content_type` | 编码唯一、名称、启停状态；平台维护的稳定分类 |
-| `knowledge_analysis_template` / `knowledge_analysis_template_version` | 模板标识；版本 FK、支持的内容类型/业务领域、有序步骤、插件版本、配置、发布状态、发布人/时间。唯一 `(template_key, version)` |
+| `knowledge_analysis_template` / `knowledge_analysis_template_version` | 模板标识；版本 FK、支持的内容类型/业务领域、有序步骤、插件版本、配置、发布状态（DRAFT/PUBLISHED/DISABLED）、发布人/时间、停用人/时间。唯一 `(template_key, version)` |
 | `knowledge_analysis_run` | `id` PK；资料修订 FK、授权输入修订清单、模板快照、状态、创建人、起止时间、错误 |
 | `knowledge_analysis_step_run` | `id` PK；运行 FK、步骤序号、插件 ID/版本、配置快照、AI 路由/指定端点、实际调用端点/模型/参数快照、输入指纹、状态、尝试次数、产物 FK、错误、起止时间 |
 | `knowledge_product` / `knowledge_product_version` | 产品、别名及产品下唯一的版本标识；`(product_id, version_label)` 唯一，保留归一化排序键 |
@@ -207,7 +208,7 @@ frontend/knowledge ──> REST /api/knowledge-ingest/**
 | 异常核查 | `GET /anomalies`，`POST /anomalies/{id}/resolve` |
 | 资料提交、查询、原件读取 | `GET/POST /materials`，`GET /materials/{id}`，`GET /materials/{id}/revisions`，`GET /material-revisions/{id}`，`GET /material-revisions/{id}/original`，`GET /material-revisions/{id}/artifacts`，`POST /material-revisions/{id}/parse-runs` |
 | 资料授权 | `GET/POST /materials/{id}/grants`，`DELETE /materials/{id}/grants/{grantId}` |
-| 配置、试跑、发布、停用分析链 | `GET/POST /analysis-templates`，`GET /analysis-templates/{id}`，`POST /analysis-templates/{id}/versions`，`GET /analysis-templates/{id}/versions`，`POST /analysis-template-versions/{id}/trial`，`POST /analysis-template-versions/{id}/publish`，`POST /analysis-template-versions/{id}/disable`，`POST /analysis-template-versions/{id}/rollback` |
+| 配置、试跑、发布、停用、回退、删除分析链版本 | `GET/POST /analysis-templates`，`GET /analysis-templates/{id}`，`POST /analysis-templates/{id}/versions`，`GET /analysis-templates/{id}/versions`，`POST /analysis-template-versions/{id}/trial`（body `revisionIds`，1~10 份，首项为主资料），`POST /analysis-template-versions/{id}/publish`，`POST /analysis-template-versions/{id}/disable`，`POST /analysis-template-versions/{id}/rollback`（body `note` 可选），`DELETE /analysis-template-versions/{id}` |
 | 发起、查看或重试分析 | `POST /analysis-runs`，`GET /analysis-runs`，`GET /analysis-runs/{id}`，`GET /analysis-runs/{id}/result`，`POST /analysis-runs/{id}/retry`，`POST /analysis-runs/{id}/steps/{stepId}/retry` |
 | 分析成果回流 | `POST /analysis-runs/{id}/drafts`（body `candidateIndexes`，空=全部）|
 | 知识草稿、提交与审核 | `POST /items` 创建首条草稿并绑定证据，`PUT /item-revisions/{id}/draft` 保存草稿，`POST /item-revisions/{id}/submit` 提交审核，`POST /item-revisions/{id}/review` 审核，`POST /item-revisions/{id}/drafts` 从已有修订创建草稿 |
@@ -238,7 +239,7 @@ frontend/knowledge ──> REST /api/knowledge-ingest/**
 | M0 | FR-01～06 | 上传和表单、托管附件与守卫、静态解析、双维分类与适用性确认、手工建草稿和审核发布、证据访问及基础检索。用现有样本完成手工闭环，另验缺证草稿流程 |
 | M1 | FR-07～09 | 采集插件 SPI、来源实例与连接测试/预览/游标/运行记录、修订判重与接收 inbox、一个业务系统增量来源（未选定则顺延 M1.1，不阻塞 M2） |
 | M2 | FR-10～15 | 线性分析模板、选链与任务固化、步骤执行/重试、模型直连与结构化结果、单/多资料分析、成果回流审核 |
-| M3 | FR-16～19 | 模板试跑/发布/停用/回退、Runner 双后端、输入指纹复用与受影响重算、批量任务与清单 |
+| M3 | FR-16～19 | 模板试跑/发布/停用/回退、Runner 双后端、输入指纹复用与受影响重算、批量任务与清单（FR-16 已交付，2026-12-09） |
 | M4 | FR-20～21 | 链接/Wiki/目录/订阅/对话渠道、组合检索与权限化知识输出 |
 
 每个里程碑交付后在同一提交回写本 CAP 头部状态、`docs/capabilities/README.md` 与 `docs/design/system-overview.md`。
@@ -254,7 +255,7 @@ frontend/knowledge ──> REST /api/knowledge-ingest/**
 | M3 | 同一 AI 插件分别以模型与 Runner 执行，产物进入同一审核界面；Runner 离线时步骤失败且不静默切回模型。模板试跑/发布/停用/回退可用，被引用版本不可删除。修改资料授权后，未变的输入指纹也失效并重算；批量任务输出成功/失败/跳过清单，部分失败不包装成全量成功。 |
 | M4 | 对话草稿能回溯原消息；链接内容更新生成新修订，自动采集失败可定位并重试；按版本检索可读取对应完整章节；授权用户能查看原件，未授权用户无法通过索引、引用、附件列表或 `/raw` 访问。来源撤权后访问收敛与复核生效。 |
 
-计划把关键验收登记为 `knowledge-ingest-revisions`、`knowledge-analysis-chain`、`knowledge-analysis-templates`、`knowledge-analysis-selection`、`knowledge-analysis-execution`、`knowledge-analysis-model`、`knowledge-analysis-multi`、`knowledge-analysis-flowback`、`knowledge-evidence-access`、`knowledge-access-guard`、`knowledge-source-runs` 隔离回归用例。实现时在 `tests/e2e/catalog.json` 登记，由 `python tests/e2e/run.py --suite regression --isolated` 执行。共享实例仅执行 smoke，测试数据、日志与报告落 `tmp/`。遵循 [E2E 测试规范](../core/e2e-testing-standard.md) 和 [测试套件说明](../../tests/README.md)。
+计划把关键验收登记为 `knowledge-ingest-revisions`、`knowledge-analysis-chain`、`knowledge-analysis-templates`、`knowledge-analysis-selection`、`knowledge-analysis-execution`、`knowledge-analysis-model`、`knowledge-analysis-multi`、`knowledge-analysis-flowback`、`knowledge-template-governance`、`knowledge-evidence-access`、`knowledge-access-guard`、`knowledge-source-runs` 隔离回归用例。实现时在 `tests/e2e/catalog.json` 登记，由 `python tests/e2e/run.py --suite regression --isolated` 执行。共享实例仅执行 smoke，测试数据、日志与报告落 `tmp/`。遵循 [E2E 测试规范](../core/e2e-testing-standard.md) 和 [测试套件说明](../../tests/README.md)。
 
 ## 10. 风险与开放问题
 

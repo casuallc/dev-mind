@@ -1,16 +1,21 @@
 // CAP-119 M2 FR-10 分析链管理：已注册分析插件目录 + 线性模板的创建、版本化与发布。
+// M3 FR-16 版本治理：试跑（任意状态）、停用、回退生成新发布版本、删除草稿/停用版本。
 // 版本草稿创建时校验插件注册/依赖/输入类型；发布时额外校验 AI 步骤可解析到对话模型端点。
 import { PlusOutlined } from '@ant-design/icons'
 import {
+  Alert,
   Button,
   Card,
   Col,
+  Descriptions,
   Drawer,
   Empty,
   Form,
   Input,
   InputNumber,
+  List,
   message,
+  Modal,
   Row,
   Select,
   Space,
@@ -28,11 +33,17 @@ import { LIST_PAGINATION } from '../../../shared/utils/table'
 import {
   createAnalysisTemplate,
   createAnalysisTemplateVersion,
+  deleteAnalysisTemplateVersion,
+  disableAnalysisTemplateVersion,
   getAnalysisTemplate,
   getClassifications,
+  getMaterial,
   listAnalysisPlugins,
   listAnalysisTemplates,
+  listMaterials,
   publishAnalysisTemplateVersion,
+  rollbackAnalysisTemplateVersion,
+  trialAnalysisTemplateVersion,
 } from '../api'
 import type {
   AnalysisPluginView,
@@ -41,12 +52,22 @@ import type {
   AnalysisTemplateDetail,
   AnalysisTemplateVersionView,
   AnalysisTemplateView,
+  AnalysisTrialStepDiffView,
+  AnalysisTrialView,
   Classifications,
   ConfigFieldView,
+  MaterialView,
 } from '../types'
 import {
   ANALYSIS_PLUGIN_TYPE_COLOR,
   ANALYSIS_PLUGIN_TYPE_LABEL,
+  ANALYSIS_RUN_STATUS_COLOR,
+  ANALYSIS_RUN_STATUS_LABEL,
+  ANALYSIS_STEP_FIELD_LABEL,
+  ANALYSIS_STEP_STATUS_COLOR,
+  ANALYSIS_STEP_STATUS_LABEL,
+  ANALYSIS_TRIAL_DIFF_COLOR,
+  ANALYSIS_TRIAL_DIFF_LABEL,
   ANALYSIS_VERSION_STATUS_COLOR,
   ANALYSIS_VERSION_STATUS_LABEL,
 } from '../types'
@@ -720,6 +741,9 @@ function TemplateDetailDrawer({
   const [detail, setDetail] = useState<AnalysisTemplateDetail | null>(null)
   const [loading, setLoading] = useState(false)
   const [publishing, setPublishing] = useState<string | null>(null)
+  /** FR-16 治理动作中：`disable:<id>` / `rollback:<id>` / `delete:<id>`。 */
+  const [acting, setActing] = useState<string | null>(null)
+  const [trialVersion, setTrialVersion] = useState<AnalysisTemplateVersionView | null>(null)
 
   const reload = useCallback(async () => {
     if (!templateId) return
@@ -753,6 +777,61 @@ function TemplateDetailDrawer({
     } finally {
       setPublishing(null)
     }
+  }
+
+  const runGovernance = async (
+    action: 'disable' | 'rollback' | 'delete',
+    version: AnalysisTemplateVersionView,
+  ) => {
+    setActing(`${action}:${version.id}`)
+    try {
+      if (action === 'disable') {
+        await disableAnalysisTemplateVersion(version.id)
+        message.success(`v${version.version} 已停用`)
+      } else if (action === 'rollback') {
+        const created = await rollbackAnalysisTemplateVersion(version.id)
+        message.success(`已生成新的发布版本 v${created.version}`)
+      } else {
+        await deleteAnalysisTemplateVersion(version.id)
+        message.success(`v${version.version} 已删除`)
+      }
+      await reload()
+      onChanged()
+    } catch (e) {
+      const label = action === 'disable' ? '停用' : action === 'rollback' ? '回退' : '删除'
+      message.error(`${label}失败：${(e as Error).message}`)
+    } finally {
+      setActing(null)
+    }
+  }
+
+  const confirmDisable = (version: AnalysisTemplateVersionView) => {
+    Modal.confirm({
+      title: `停用 v${version.version}？`,
+      content: '停用后该版本不可重新发布；推荐与选链会自动回落到更低版本的已发布版本。',
+      okText: '停用',
+      okButtonProps: { danger: true },
+      onOk: () => runGovernance('disable', version),
+    })
+  }
+
+  const confirmRollback = (version: AnalysisTemplateVersionView) => {
+    Modal.confirm({
+      title: `以 v${version.version} 为基线回退？`,
+      content: '将复制该版本内容生成一个新的已发布版本，历史版本不改写。',
+      okText: '回退',
+      onOk: () => runGovernance('rollback', version),
+    })
+  }
+
+  const confirmDelete = (version: AnalysisTemplateVersionView) => {
+    Modal.confirm({
+      title: `删除 v${version.version}？`,
+      content: '草稿 / 已停用版本删除后不可恢复；被运行中分析任务引用的版本会被拒绝删除。',
+      okText: '删除',
+      okButtonProps: { danger: true },
+      onOk: () => runGovernance('delete', version),
+    })
   }
 
   const columns: TableColumnsType<AnalysisTemplateVersionView> = [
@@ -808,35 +887,80 @@ function TemplateDetailDrawer({
       ),
     },
     {
-      title: '发布',
+      title: '发布 / 停用',
       key: 'published',
-      width: 170,
-      render: (_: unknown, v) =>
-        v.publishedAt ? (
-          <Typography.Text style={{ fontSize: 12 }}>
-            {v.publishedBy ?? '-'} · {fmtTime(v.publishedAt)}
-          </Typography.Text>
-        ) : (
-          '-'
-        ),
+      width: 190,
+      render: (_: unknown, v) => {
+        if (v.publishedAt) {
+          return (
+            <Typography.Text style={{ fontSize: 12 }}>
+              {v.publishedBy ?? '-'} · {fmtTime(v.publishedAt)}
+            </Typography.Text>
+          )
+        }
+        if (v.disabledAt) {
+          return (
+            <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+              停用 {v.disabledBy ?? '-'} · {fmtTime(v.disabledAt)}
+            </Typography.Text>
+          )
+        }
+        return '-'
+      },
     },
     {
       title: '操作',
       key: 'ops',
-      width: 180,
-      render: (_: unknown, v) =>
-        v.status === 'DRAFT' ? (
-          <Button
-            type="primary"
-            size="small"
-            loading={publishing === v.id}
-            onClick={() => void onPublish(v)}
-          >
-            发布
+      width: 250,
+      render: (_: unknown, v) => (
+        <Space size={0} wrap>
+          {v.status === 'DRAFT' && (
+            <Button
+              type="link"
+              size="small"
+              loading={publishing === v.id}
+              onClick={() => void onPublish(v)}
+            >
+              发布
+            </Button>
+          )}
+          {v.status === 'PUBLISHED' && (
+            <Button
+              type="link"
+              size="small"
+              danger
+              loading={acting === `disable:${v.id}`}
+              onClick={() => confirmDisable(v)}
+            >
+              停用
+            </Button>
+          )}
+          {v.status !== 'DRAFT' && (
+            <Button
+              type="link"
+              size="small"
+              loading={acting === `rollback:${v.id}`}
+              onClick={() => confirmRollback(v)}
+            >
+              回退
+            </Button>
+          )}
+          <Button type="link" size="small" onClick={() => setTrialVersion(v)}>
+            试跑
           </Button>
-        ) : (
-          <Tag color="green">已发布</Tag>
-        ),
+          {v.status !== 'PUBLISHED' && (
+            <Button
+              type="link"
+              size="small"
+              danger
+              loading={acting === `delete:${v.id}`}
+              onClick={() => confirmDelete(v)}
+            >
+              删除
+            </Button>
+          )}
+        </Space>
+      ),
     },
   ]
 
@@ -876,6 +1000,7 @@ function TemplateDetailDrawer({
               expandedRowRender: (version) => <StepPreviewTable steps={version.steps} />,
             }}
           />
+          <TrialDrawer version={trialVersion} onClose={() => setTrialVersion(null)} />
         </>
       )}
     </Drawer>
@@ -935,4 +1060,334 @@ function StepPreviewTable({ steps }: { steps: AnalysisStepView[] }) {
       pagination={false}
     />
   )
+}
+
+// ---------------- FR-16 版本试跑 ----------------
+
+const MAX_TRIAL_SAMPLES = 10
+
+function TrialDrawer({
+  version,
+  onClose,
+}: {
+  version: AnalysisTemplateVersionView | null
+  onClose: () => void
+}) {
+  const [materials, setMaterials] = useState<MaterialView[]>([])
+  const [materialsLoading, setMaterialsLoading] = useState(false)
+  const [selected, setSelected] = useState<string[]>([])
+  const [revisionByMaterial, setRevisionByMaterial] = useState<Record<string, string>>({})
+  const [resolving, setResolving] = useState(false)
+  const [running, setRunning] = useState(false)
+  const [trial, setTrial] = useState<AnalysisTrialView | null>(null)
+
+  useEffect(() => {
+    if (!version) return
+    setSelected([])
+    setRevisionByMaterial({})
+    setTrial(null)
+    setMaterialsLoading(true)
+    listMaterials('ACTIVE')
+      .then(setMaterials)
+      .catch((e) => message.error(`加载样本资料失败：${(e as Error).message}`))
+      .finally(() => setMaterialsLoading(false))
+  }, [version])
+
+  const onSelect = async (ids: string[]) => {
+    setSelected(ids)
+    setTrial(null)
+    const missing = ids.filter((id) => !revisionByMaterial[id])
+    if (missing.length === 0) return
+    setResolving(true)
+    try {
+      const details = await Promise.all(missing.map((id) => getMaterial(id)))
+      setRevisionByMaterial((prev) => {
+        const next = { ...prev }
+        details.forEach((d) => {
+          const latest = d.revisions[0]
+          if (latest) next[d.material.id] = latest.id
+        })
+        return next
+      })
+    } catch (e) {
+      message.error(`读取样本资料最新修订失败：${(e as Error).message}`)
+    } finally {
+      setResolving(false)
+    }
+  }
+
+  const onRun = async () => {
+    if (!version) return
+    const ids = selected.map((id) => revisionByMaterial[id]).filter((id): id is string => !!id)
+    if (selected.length === 0) {
+      message.error('请至少选择一份样本资料')
+      return
+    }
+    if (ids.length !== selected.length) {
+      message.error('部分资料尚未取到最新修订，请重新选择后再试跑')
+      return
+    }
+    setRunning(true)
+    try {
+      const result = await trialAnalysisTemplateVersion(version.id, ids)
+      setTrial(result)
+      if (result.status === 'SUCCEEDED') {
+        message.success('试跑完成')
+      } else {
+        message.warning('试跑未成功，请查看结果与步骤状态')
+      }
+    } catch (e) {
+      message.error(`试跑失败：${(e as Error).message}`)
+    } finally {
+      setRunning(false)
+    }
+  }
+
+  return (
+    <Drawer
+      title={
+        version
+          ? `试跑 v${version.version}（${ANALYSIS_VERSION_STATUS_LABEL[version.status] ?? version.status}）`
+          : '模板试跑'
+      }
+      width={DRAWER_DEFAULT}
+      open={version != null}
+      onClose={onClose}
+      destroyOnHidden
+      footer={
+        <Space style={{ display: 'flex', justifyContent: 'flex-end' }}>
+          <Button onClick={onClose}>关闭</Button>
+          <Button
+            type="primary"
+            loading={running}
+            disabled={selected.length === 0 || resolving}
+            onClick={() => void onRun()}
+          >
+            运行试跑
+          </Button>
+        </Space>
+      }
+    >
+      <Typography.Paragraph type="secondary">
+        任意状态版本均可试跑：取所选资料各自最新修订同步执行一次，产物不进入资料修订的分析历史。
+        最多 {MAX_TRIAL_SAMPLES} 份样本，首项为主资料。
+      </Typography.Paragraph>
+      <Form layout="vertical">
+        <Form.Item
+          label={`样本资料（${selected.length}/${MAX_TRIAL_SAMPLES}，可读有效资料）`}
+          extra={resolving ? '正在读取最新修订…' : '按选择顺序，首项为主资料'}
+        >
+          <Select
+            mode="multiple"
+            style={{ width: '100%' }}
+            loading={materialsLoading}
+            value={selected}
+            onChange={(ids: string[]) => void onSelect(ids.slice(0, MAX_TRIAL_SAMPLES))}
+            placeholder="选择一起试跑的资料"
+            options={materials.map((m) => ({
+              value: m.id,
+              label: `${m.title}（第 ${m.latestRevisionNo} 版）`,
+            }))}
+          />
+        </Form.Item>
+      </Form>
+      {trial && <TrialResult trial={trial} />}
+    </Drawer>
+  )
+}
+
+function TrialResult({ trial }: { trial: AnalysisTrialView }) {
+  const diff = trial.diff
+  const result = trial.result
+  return (
+    <>
+      <Descriptions size="small" column={2} bordered style={{ marginBottom: 12 }}>
+        <Descriptions.Item label="版本">
+          v{trial.templateVersion}（{ANALYSIS_VERSION_STATUS_LABEL[trial.versionStatus] ?? trial.versionStatus}）
+        </Descriptions.Item>
+        <Descriptions.Item label="执行状态">
+          <Tag color={ANALYSIS_RUN_STATUS_COLOR[trial.status] ?? 'default'}>
+            {ANALYSIS_RUN_STATUS_LABEL[trial.status] ?? trial.status}
+          </Tag>
+        </Descriptions.Item>
+        <Descriptions.Item label="样本输入" span={2}>
+          <Space size={[4, 4]} wrap>
+            {trial.inputRevisionIds.map((id) => (
+              <Tag key={id}>{id}</Tag>
+            ))}
+          </Space>
+        </Descriptions.Item>
+      </Descriptions>
+      {trial.error && <Alert type="error" showIcon message={trial.error} style={{ marginBottom: 12 }} />}
+
+      <Typography.Title level={5}>与现版本差异</Typography.Title>
+      {diff.baseVersion == null ? (
+        <Typography.Paragraph type="secondary">
+          当前模板还没有已发布版本，试跑没有可对比的基线。
+        </Typography.Paragraph>
+      ) : (
+        <>
+          <Space size={[4, 4]} wrap style={{ marginBottom: 8 }}>
+            <Tag>基线 v{diff.baseVersion}</Tag>
+            <Tag color={diff.businessDomainsChanged ? 'orange' : 'default'}>
+              业务领域{diff.businessDomainsChanged ? '有变更' : '无变化'}
+            </Tag>
+            <Tag color={diff.contentTypesChanged ? 'orange' : 'default'}>
+              内容类型{diff.contentTypesChanged ? '有变更' : '无变化'}
+            </Tag>
+          </Space>
+          <Table<AnalysisTrialStepDiffView>
+            rowKey="stepKey"
+            size="small"
+            pagination={false}
+            dataSource={diff.steps}
+            columns={[
+              { title: '步骤', dataIndex: 'stepKey' },
+              {
+                title: '变化',
+                dataIndex: 'change',
+                width: 110,
+                render: (v: string) => (
+                  <Tag color={ANALYSIS_TRIAL_DIFF_COLOR[v] ?? 'default'}>
+                    {ANALYSIS_TRIAL_DIFF_LABEL[v] ?? v}
+                  </Tag>
+                ),
+              },
+              {
+                title: '变更字段',
+                dataIndex: 'changedFields',
+                render: (v: string[]) =>
+                  v.length ? v.map((f) => ANALYSIS_STEP_FIELD_LABEL[f] ?? f).join('、') : '-',
+              },
+            ]}
+          />
+        </>
+      )}
+
+      <Typography.Title level={5} style={{ marginTop: 16 }}>试跑产物</Typography.Title>
+      <Typography.Title level={5} style={{ fontSize: 14 }}>摘要</Typography.Title>
+      <Typography.Paragraph style={{ whiteSpace: 'pre-wrap' }}>
+        {summaryText(result.summary)}
+      </Typography.Paragraph>
+      <Typography.Title level={5} style={{ fontSize: 14 }}>分类建议</Typography.Title>
+      <Space size={[4, 4]} wrap style={{ marginBottom: 12 }}>
+        {stringList(result.classification.businessDomains).map((c) => (
+          <Tag key={`d-${c}`}>{c}</Tag>
+        ))}
+        {stringList(result.classification.contentTypes).map((c) => (
+          <Tag key={`t-${c}`} color="blue">
+            {c}
+          </Tag>
+        ))}
+        {stringList(result.classification.businessDomains).length === 0
+          && stringList(result.classification.contentTypes).length === 0 && (
+            <Typography.Text type="secondary">暂无分类建议</Typography.Text>
+          )}
+      </Space>
+      <Typography.Title level={5} style={{ fontSize: 14 }}>候选知识</Typography.Title>
+      <Table<Record<string, unknown>>
+        rowKey={(_, i) => String(i)}
+        size="small"
+        pagination={false}
+        dataSource={result.candidates}
+        locale={{ emptyText: <Empty description="暂无候选知识" /> }}
+        columns={[
+          { title: '标题', dataIndex: 'title', render: (v: unknown) => String(v ?? '-') },
+          { title: '结论', dataIndex: 'conclusion', render: (v: unknown) => String(v ?? '-') },
+          {
+            title: '待核实',
+            dataIndex: 'needsVerification',
+            width: 90,
+            render: (v: unknown) => (v ? <Tag color="orange">待核实</Tag> : '-'),
+          },
+        ]}
+      />
+      {result.differences.length > 0 && (
+        <>
+          <Typography.Title level={5} style={{ fontSize: 14 }}>版本 / 环境差异</Typography.Title>
+          <List
+            size="small"
+            dataSource={result.differences}
+            renderItem={(d) => (
+              <List.Item>
+                <Space>
+                  <Tag color="purple">{String(d.type ?? 'OTHER')}</Tag>
+                  <span>{String(d.description ?? '')}</span>
+                  {d.needsVerification ? <Tag color="orange">待核实</Tag> : null}
+                </Space>
+              </List.Item>
+            )}
+          />
+        </>
+      )}
+      {result.conflicts.length > 0 && (
+        <>
+          <Typography.Title level={5} style={{ fontSize: 14 }}>同条件冲突</Typography.Title>
+          <List
+            size="small"
+            dataSource={result.conflicts}
+            renderItem={(c) => (
+              <List.Item>
+                <Space>
+                  <span>{String(c.description ?? '')}</span>
+                  {c.needsVerification ? <Tag color="orange">待核实</Tag> : null}
+                </Space>
+              </List.Item>
+            )}
+          />
+        </>
+      )}
+      {(result.evidenceGaps.length > 0 || result.pendingReview.length > 0) && (
+        <Alert
+          style={{ marginTop: 12 }}
+          type="warning"
+          showIcon
+          message="证据缺口 / 待核实"
+          description={
+            <>
+              {result.evidenceGaps.length > 0 && <div>证据缺口：{result.evidenceGaps.join('；')}</div>}
+              {result.pendingReview.length > 0 && <div>待核实：{result.pendingReview.join('；')}</div>}
+            </>
+          }
+        />
+      )}
+      <Typography.Title level={5} style={{ marginTop: 16 }}>执行步骤</Typography.Title>
+      <Table
+        rowKey="stepRunId"
+        size="small"
+        pagination={false}
+        dataSource={result.steps}
+        columns={[
+          { title: '顺序', dataIndex: 'order', width: 60 },
+          { title: '步骤', dataIndex: 'name' },
+          {
+            title: '插件',
+            key: 'plugin',
+            width: 200,
+            render: (_: unknown, s) => `${s.pluginId}@${s.pluginVersion}`,
+          },
+          {
+            title: '状态',
+            dataIndex: 'status',
+            width: 100,
+            render: (v: string) => (
+              <Tag color={ANALYSIS_STEP_STATUS_COLOR[v] ?? 'default'}>
+                {ANALYSIS_STEP_STATUS_LABEL[v] ?? v}
+              </Tag>
+            ),
+          },
+        ]}
+      />
+    </>
+  )
+}
+
+function summaryText(summary: unknown): string {
+  if (typeof summary === 'string') return summary
+  if (summary == null) return '暂无摘要'
+  return JSON.stringify(summary)
+}
+
+function stringList(value: unknown): string[] {
+  return Array.isArray(value) ? value.map((v) => String(v)) : []
 }

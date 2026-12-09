@@ -690,7 +690,7 @@ export interface AnalysisTemplateVersionView {
   templateId: string
   templateKey: string
   version: number
-  status: string // DRAFT / PUBLISHED
+  status: string // DRAFT / PUBLISHED / DISABLED
   businessDomains: string[]
   contentTypes: string[]
   steps: AnalysisStepView[]
@@ -699,6 +699,9 @@ export interface AnalysisTemplateVersionView {
   createdAt: string
   publishedBy: string | null
   publishedAt: string | null
+  /** FR-16 停用人与时间（未停用为空） */
+  disabledBy: string | null
+  disabledAt: string | null
 }
 
 export interface AnalysisTemplateDetail {
@@ -749,10 +752,12 @@ export const ANALYSIS_PLUGIN_TYPE_COLOR: Record<string, string> = {
 export const ANALYSIS_VERSION_STATUS_LABEL: Record<string, string> = {
   DRAFT: '草稿',
   PUBLISHED: '已发布',
+  DISABLED: '已停用',
 }
 export const ANALYSIS_VERSION_STATUS_COLOR: Record<string, string> = {
   DRAFT: 'default',
   PUBLISHED: 'green',
+  DISABLED: 'red',
 }
 
 // ---------------- M2 录入选链与任务固化（FR-11） ----------------
@@ -896,4 +901,62 @@ export const ANALYSIS_SELECTION_SOURCE_LABEL: Record<string, string> = {
   MANUAL: '录入选定',
   AUTO: '自动匹配',
   RESELECT: '重新选链',
+  TRIAL: '模板试跑',
+}
+
+// ---------------- M3 模板版本治理（FR-16） ----------------
+
+/** 试跑单步骤差异：change ∈ ADDED / REMOVED / CHANGED / UNCHANGED。 */
+export interface AnalysisTrialStepDiffView {
+  stepKey: string
+  change: string
+  changedFields: string[]
+}
+
+/** 试跑相对当前启用版本（最高已发布版本）的差异；无已发布版本时 baseVersion 为空。 */
+export interface AnalysisTrialDiffView {
+  baseVersionId: string | null
+  baseVersion: number | null
+  baseStatus: string | null
+  businessDomainsChanged: boolean
+  contentTypesChanged: boolean
+  steps: AnalysisTrialStepDiffView[]
+}
+
+/** 试跑结果：样本输入、执行状态、产物聚合与相对现版本的差异。 */
+export interface AnalysisTrialView {
+  runId: string
+  templateVersionId: string
+  templateVersion: number
+  versionStatus: string
+  status: string // QUEUED / RUNNING / SUCCEEDED / FAILED / SKIPPED
+  error: string | null
+  inputRevisionIds: string[]
+  result: AnalysisResultView
+  diff: AnalysisTrialDiffView
+}
+
+export const ANALYSIS_TRIAL_DIFF_LABEL: Record<string, string> = {
+  ADDED: '新增步骤',
+  REMOVED: '删除步骤',
+  CHANGED: '有变更',
+  UNCHANGED: '无变化',
+}
+export const ANALYSIS_TRIAL_DIFF_COLOR: Record<string, string> = {
+  ADDED: 'green',
+  REMOVED: 'red',
+  CHANGED: 'orange',
+  UNCHANGED: 'default',
+}
+export const ANALYSIS_STEP_FIELD_LABEL: Record<string, string> = {
+  name: '名称',
+  order: '顺序',
+  pluginId: '插件',
+  pluginVersion: '插件版本',
+  config: '配置',
+  required: '是否必要',
+  timeoutSeconds: '超时',
+  maxAttempts: '尝试次数',
+  aiRoute: 'AI 路由',
+  modelEndpointId: '模型端点',
 }

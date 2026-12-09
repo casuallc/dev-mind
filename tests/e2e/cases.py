@@ -3700,6 +3700,169 @@ exit 1
         self.assertEqual("PUBLISHED", item["item"]["status"])
         self.assertEqual(draft["id"], item["item"]["currentPublishedRevisionId"])
 
+    def test_knowledge_template_governance(self):
+        """CAP-119 FR-16：模板版本治理——任意状态版本可试跑（样本输入/产物/相对现版本
+        差异）且不进入资料修订的分析历史；停用后推荐回落到更低发布版本；回退复制历史
+        版本生成新发布版本；已发布/停用状态流转与删除保护。"""
+        token = "E2E-KN-GOV-" + uuid.uuid4().hex[:8].upper()
+        key = token.lower()
+        text = (f"# 总览\n\n{token} 治理样本 ALPHA。\n\n"
+                f"# 配置\n\n{token} 治理样本 BETA。\n")
+        receipt = self._kn_submit(token + "-sample", token + " 治理样本", text)
+        revision_id = receipt["revisionId"]
+
+        def step(key_, config, **overrides):
+            body = {"stepKey": key_, "name": key_ + " 步骤", "pluginId": "structure-basic",
+                    "pluginVersion": "1", "config": config,
+                    "timeoutSeconds": 30, "maxAttempts": 1}
+            body.update(overrides)
+            return body
+
+        tpl = self.api.request("POST", "/knowledge-ingest/analysis-templates", {
+            "templateKey": key + "-gov", "name": token + " 治理模板",
+            "businessDomains": ["TECH"], "contentTypes": ["GUIDE"],
+            "steps": [step("structure", {"maxSections": "2"})]})
+        template_id = tpl["template"]["id"]
+        v1_id = tpl["versions"][0]["id"]
+        self.assertEqual("DRAFT", tpl["versions"][0]["status"])
+
+        def trial(version_id, revision_ids):
+            return self.api.request(
+                "POST", f"/knowledge-ingest/analysis-template-versions/{version_id}/trial",
+                {"revisionIds": revision_ids})
+
+        # 草稿试跑：同步执行并返回样本输入与产物；尚无发布基线时差异为空
+        trial_v1 = trial(v1_id, [revision_id])
+        self.assertEqual(v1_id, trial_v1["templateVersionId"])
+        self.assertEqual(1, trial_v1["templateVersion"])
+        self.assertEqual("DRAFT", trial_v1["versionStatus"])
+        self.assertEqual("SUCCEEDED", trial_v1["status"])
+        self.assertEqual([revision_id], trial_v1["inputRevisionIds"])
+        self.assertEqual("SUCCEEDED", trial_v1["result"]["status"])
+        self.assertEqual([revision_id], trial_v1["result"]["inputRevisionIds"])
+        self.assertTrue(trial_v1["result"]["steps"])
+        self.assertIsNone(trial_v1["diff"]["baseVersion"])
+        self.assertEqual([], trial_v1["diff"]["steps"])
+
+        # 试跑不进入资料修订分析历史，但任务本身可按 runId 查看
+        history = self.api.request(
+            "GET", f"/knowledge-ingest/material-revisions/{revision_id}/analysis-runs")
+        self.assertEqual([], history)
+        trial_run = self.api.request(
+            "GET", "/knowledge-ingest/analysis-runs/" + trial_v1["runId"])
+        self.assertEqual("TRIAL", trial_run["selectionSource"])
+
+        # 无样本资料直接 400
+        self.api.request(
+            "POST", f"/knowledge-ingest/analysis-template-versions/{v1_id}/trial",
+            {"revisionIds": []}, expected=400)
+
+        v1 = self.api.request(
+            "POST", f"/knowledge-ingest/analysis-template-versions/{v1_id}/publish")
+        self.assertEqual("PUBLISHED", v1["status"])
+        self.assertTrue(v1["publishedAt"])
+
+        # v2 草稿：结构步骤配置变更 + 新增可选步骤，试跑差异指向当前发布版本 v1
+        v2 = self.api.request(
+            "POST", f"/knowledge-ingest/analysis-templates/{template_id}/versions", {
+                "businessDomains": ["TECH"], "contentTypes": ["GUIDE"],
+                "steps": [step("structure", {"maxSections": "3"}, timeoutSeconds=60),
+                          step("optional", {}, required=False)],
+                "note": token + " v2 调整"})
+        v2_id = v2["id"]
+        self.assertEqual(2, v2["version"])
+        self.assertEqual("DRAFT", v2["status"])
+        trial_v2 = trial(v2_id, [revision_id])
+        self.assertEqual("SUCCEEDED", trial_v2["status"])
+        self.assertEqual("DRAFT", trial_v2["versionStatus"])
+        diff = trial_v2["diff"]
+        self.assertEqual(v1_id, diff["baseVersionId"])
+        self.assertEqual(1, diff["baseVersion"])
+        self.assertEqual("PUBLISHED", diff["baseStatus"])
+        self.assertFalse(diff["businessDomainsChanged"])
+        self.assertFalse(diff["contentTypesChanged"])
+        changes = {s["stepKey"]: s for s in diff["steps"]}
+        self.assertEqual("CHANGED", changes["structure"]["change"])
+        self.assertIn("config", changes["structure"]["changedFields"])
+        self.assertIn("timeoutSeconds", changes["structure"]["changedFields"])
+        self.assertEqual("ADDED", changes["optional"]["change"])
+
+        self.api.request(
+            "POST", f"/knowledge-ingest/analysis-template-versions/{v2_id}/publish")
+
+        def recommended_version_id():
+            recs = self.api.request(
+                "GET", "/knowledge-ingest/analysis-recommendations"
+                       "?businessDomains=TECH&contentTypes=GUIDE")
+            matched = [r for r in recs if r["templateId"] == template_id]
+            self.assertEqual(1, len(matched))
+            return matched[0]["templateVersionId"]
+
+        self.assertEqual(v2_id, recommended_version_id())
+
+        # 停用 v2（幂等）：推荐自动回落到更低发布版本 v1；已停用版本不可再发布
+        disabled = self.api.request(
+            "POST", f"/knowledge-ingest/analysis-template-versions/{v2_id}/disable")
+        self.assertEqual("DISABLED", disabled["status"])
+        self.assertTrue(disabled["disabledAt"])
+        again = self.api.request(
+            "POST", f"/knowledge-ingest/analysis-template-versions/{v2_id}/disable")
+        self.assertEqual("DISABLED", again["status"])
+        self.assertEqual(disabled["disabledAt"], again["disabledAt"])
+        self.assertEqual(v1_id, recommended_version_id())
+        self.api.request(
+            "POST", f"/knowledge-ingest/analysis-template-versions/{v2_id}/publish",
+            expected=409)
+
+        # 回退 v2：复制内容生成新的发布版本 v3，历史版本状态与内容不变
+        v3 = self.api.request(
+            "POST", f"/knowledge-ingest/analysis-template-versions/{v2_id}/rollback", {})
+        self.assertEqual(2, len(v3["steps"]))
+        self.assertEqual(3, v3["version"])
+        self.assertEqual("PUBLISHED", v3["status"])
+        self.assertIn("回退自 v2", v3["note"])
+        self.assertEqual(v3["id"], recommended_version_id())
+        detail = self.api.request(
+            "GET", "/knowledge-ingest/analysis-templates/" + template_id)
+        by_version = {v["version"]: v for v in detail["versions"]}
+        self.assertEqual("DISABLED", by_version[2]["status"])
+        self.assertEqual("PUBLISHED", by_version[3]["status"])
+        self.assertEqual(["structure", "optional"],
+                         [s["stepKey"] for s in by_version[3]["steps"]])
+
+        # 已停用版本也能试跑；与当前发布版本 v3 内容一致 → 全部无变化
+        trial_disabled = trial(v2_id, [revision_id])
+        self.assertEqual("DISABLED", trial_disabled["versionStatus"])
+        self.assertEqual(3, trial_disabled["diff"]["baseVersion"])
+        self.assertEqual({"UNCHANGED"},
+                         {s["change"] for s in trial_disabled["diff"]["steps"]})
+
+        # 删除保护与状态校验
+        self.api.request(
+            "DELETE", f"/knowledge-ingest/analysis-template-versions/{v3['id']}",
+            expected=409)  # 已发布版本是模板启用版本
+        v4 = self.api.request(
+            "POST", f"/knowledge-ingest/analysis-templates/{template_id}/versions", {
+                "businessDomains": ["TECH"], "contentTypes": ["GUIDE"],
+                "steps": [step("structure", {"maxSections": "4"})]})
+        self.api.request(
+            "POST", f"/knowledge-ingest/analysis-template-versions/{v4['id']}/disable",
+            expected=409)  # 草稿不可停用
+        self.api.request(
+            "POST", f"/knowledge-ingest/analysis-template-versions/{v4['id']}/rollback",
+            {}, expected=409)  # 草稿不可作回退目标
+        self.api.request(
+            "DELETE", f"/knowledge-ingest/analysis-template-versions/{v4['id']}")
+        self.api.request(
+            "DELETE", f"/knowledge-ingest/analysis-template-versions/{v2_id}")
+        self.api.request(
+            "DELETE", f"/knowledge-ingest/analysis-template-versions/{v1_id}",
+            expected=409)  # v1 仍为发布版本
+        detail = self.api.request(
+            "GET", "/knowledge-ingest/analysis-templates/" + template_id)
+        self.assertEqual({1, 3}, {v["version"] for v in detail["versions"]})
+        self.assertEqual(3, detail["template"]["publishedVersion"])
+
     def test_knowledge_evidence_access(self):
         token = "E2E-KN-ACCESS-" + uuid.uuid4().hex[:8].upper()
         text = (f"# 配置章节 {token}\n\n执行 {token} 命令完成配置，然后重启服务。\n"

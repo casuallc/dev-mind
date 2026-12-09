@@ -10,6 +10,7 @@ import type {
   AnalysisTemplateVersionRequest,
   AnalysisTemplateVersionView,
   AnalysisTemplateView,
+  AnalysisTrialView,
   AnomalyView,
   ArtifactView,
   Classifications,
@@ -255,6 +256,30 @@ export const publishAnalysisTemplateVersion = (versionId: string, note?: string)
   api.post<AnalysisTemplateVersionView>(
     `${BASE}/analysis-template-versions/${encodeURIComponent(versionId)}/publish`,
     { note },
+  )
+
+/** FR-16 停用已发布版本；推荐与选链自动回落到更低版本的已发布版本。 */
+export const disableAnalysisTemplateVersion = (versionId: string) =>
+  api.post<AnalysisTemplateVersionView>(
+    `${BASE}/analysis-template-versions/${encodeURIComponent(versionId)}/disable`,
+  )
+
+/** FR-16 回退：以历史版本内容生成新的已发布版本。 */
+export const rollbackAnalysisTemplateVersion = (versionId: string, note?: string) =>
+  api.post<AnalysisTemplateVersionView>(
+    `${BASE}/analysis-template-versions/${encodeURIComponent(versionId)}/rollback`,
+    { note },
+  )
+
+/** FR-16 删除草稿/已停用版本（已发布或被运行中任务引用的版本由后端拒绝）。 */
+export const deleteAnalysisTemplateVersion = (versionId: string) =>
+  api.del<void>(`${BASE}/analysis-template-versions/${encodeURIComponent(versionId)}`)
+
+/** FR-16 试跑：任意状态版本用可读样本修订同步执行，返回产物与相对现版本的差异。 */
+export const trialAnalysisTemplateVersion = (versionId: string, revisionIds: string[]) =>
+  api.post<AnalysisTrialView>(
+    `${BASE}/analysis-template-versions/${encodeURIComponent(versionId)}/trial`,
+    { revisionIds },
   )
 
 // ---------------- M2 录入选链与任务固化（FR-11） ----------------

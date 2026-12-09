@@ -33,6 +33,8 @@ public class KnowledgeAnalysisRunEntity {
     public static final String SOURCE_MANUAL = "MANUAL";
     public static final String SOURCE_AUTO = "AUTO";
     public static final String SOURCE_RESELECT = "RESELECT";
+    /** FR-16 模板试跑：同步执行样本输入，不进入资料修订的分析历史。 */
+    public static final String SOURCE_TRIAL = "TRIAL";
 
     /** M2 只固化任务；顺序执行与失败恢复在 FR-12。 */
     public static final String STATUS_QUEUED = "QUEUED";

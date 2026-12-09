@@ -68,7 +68,7 @@ agent-runner 节点（瘦 jar 无 Spring，可 Windows 服务托管）
 
 ### 3.4 知识
 
-**CAP-119 M0（FR-01～06）/ M1（FR-07/08）/ M2 FR-10～15 已交付（2026-12-09）**：旧知识库（CAP-04/44/45/46/84/85/86/92 的多库容器、Tika 摄入、Lucene BM25 检索、飞书导入、分诊与绑定问答）已于 de3b8ea6 随旧 `devmind-knowledge` 删除，`kb_*` 表与源文件只读留档。重建的 `devmind-knowledge` 落地 FR-01～06（见 [CAP-119](../capabilities/CAP-119-knowledge-collection-analysis.md)）：
+**CAP-119 M0（FR-01～06）/ M1（FR-07/08）/ M2 FR-10～15 / M3 FR-16 已交付（2026-12-09）**：旧知识库（CAP-04/44/45/46/84/85/86/92 的多库容器、Tika 摄入、Lucene BM25 检索、飞书导入、分诊与绑定问答）已于 de3b8ea6 随旧 `devmind-knowledge` 删除，`kb_*` 表与源文件只读留档。重建的 `devmind-knowledge` 落地 FR-01～06（见 [CAP-119](../capabilities/CAP-119-knowledge-collection-analysis.md)）：
 
 - **统一接收**：`/api/knowledge-ingest`（JSON/文件），协议版本、幂等键与内容摘要判重；稳定原记录 ID 下的源修订重放/追加/异内容异常，无源修订号时 A→B→A 保留新修订；接收回执在资料、修订、解析产物落库后返回。
 - **托管原件**：文件原件复用 CAP-32 `AttachmentStore`，经 `AttachmentReferenceGuard` 收敛列表/元数据/`/raw`/删除/清理路径；知识网关鉴权后读取原件，未授权一律 404。
@@ -90,6 +90,8 @@ agent-runner 节点（瘦 jar 无 Spring，可 Windows 服务托管）
 **M2 FR-14 已交付（2026-12-09）**：多资料分析（2~10 份授权修订，首项为主资料判定分类兼容性），每份资料携带正文/目录/静态字段与解析失败标记；主资料可按章节精确取文、其余全文参与，预算按全部正文合计且不截断；`ai-summary` 输出摘要、分类建议、候选知识（带 applicability/needsVerification）、版本/环境差异、同条件冲突、证据缺口与待核实项，证据可跨修订但必须落在授权修订与对应目录引用内；解析失败只记缺口不伪造证据；AI 分类建议以 `SUGGESTED` 分源保存，不覆盖原始值/人工确认值；读取前与产物落库前按任务发起人重校验资料权限，撤权即失败/弃产物；新增 `POST /analysis-runs` 与 `GET /analysis-runs/{id}/result`，前端提供多资料入口与结果弹窗；E2E `knowledge-analysis-multi`。
 
 **M2 FR-15 已交付（2026-12-09）**：分析成果回流 `POST /analysis-runs/{id}/drafts`——按候选下标（空=全部）为每个候选新建知识条目/草稿，绝不改写既有条目；草稿保留上游 `upstreamAnalysisRunId`、证据与授权输入修订清单（`upstream_input_revision_ids_json`），AI 分类仅落 `SUGGESTED`、适用性未确认、待核实标记随候选带入；回流前重读任务结果并按发起人重校验授权输入，证据越界 400、越界下标 400、未成功/无候选 409；草稿走 FR-05 审核发布，未人工确认主分类或版本敏感类型适用版本时发布 409，已发布修订不可再保存；重跑只新增运行与草稿；前端结果弹窗支持勾选候选回流；E2E `knowledge-analysis-flowback`。
+
+**M3 FR-16 已交付（2026-12-09，Runner 可用性校验随 FR-17）**：模板版本治理——版本状态机 `DRAFT → PUBLISHED → DISABLED`、内容不可变；发布仅 DRAFT、停用仅 PUBLISHED（均幂等，后者记 `disabled_by/disabled_at`），停用后推荐/选链回落到更低发布版本；回退复制任一非草稿版本生成新 PUBLISHED 版本并记录「回退自 vN」，不改写历史；删除仅限 DRAFT/DISABLED，PUBLISHED 或被 QUEUED/RUNNING 任务引用时 409；试跑支持任意状态版本，取 1~10 份可读样本修订同步执行（`SOURCE_TRIAL` 不进入修订分析历史），返回样本输入、聚合产物与相对当前启用版本的范围/步骤差异（ADDED/REMOVED/CHANGED/UNCHANGED + 变更字段），执行失败以 FAILED 结果返回；前端模板详情提供试跑/停用/回退/删除；E2E `knowledge-template-governance`。
 
 M1.1 首个业务增量来源按 CAP-119 规划推进；问答与场景的知识注入尚未恢复。
 

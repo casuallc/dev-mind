@@ -5,6 +5,8 @@ import com.devmind.common.exception.DevMindException;
 import com.devmind.common.exception.ErrorCode;
 import com.devmind.knowledge.dto.KnowledgeAnalysisViews.AnalysisRecommendationView;
 import com.devmind.knowledge.dto.KnowledgeAnalysisViews.AnalysisRunView;
+import com.devmind.knowledge.dto.KnowledgeAnalysisViews.AnalysisTrialDiffView;
+import com.devmind.knowledge.dto.KnowledgeAnalysisViews.AnalysisTrialView;
 import com.devmind.knowledge.model.KnowledgeAnalysisRunEntity;
 import com.devmind.knowledge.model.KnowledgeArtifactEntity;
 import com.devmind.knowledge.model.KnowledgeAnalysisStepRunEntity;
@@ -47,6 +49,8 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.isNull;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -250,6 +254,41 @@ class KnowledgeAnalysisRunServiceTest {
         assertThat(view.status()).isEqualTo(KnowledgeAnalysisRunEntity.STATUS_QUEUED);
         verify(gateway).revision("rev_1");
         verify(gateway).revision("rev_2");
+    }
+
+    @Test
+    void trialAllowsDraftVersionRunsSynchronouslyAndStaysOutOfHistory() {
+        templateWithScopes("t_guide", "guide", "指南解析", List.of("TECH"), List.of("GUIDE"), 1, null);
+        KnowledgeAnalysisTemplateVersionEntity version = versionMap.values().iterator().next();
+        version.setStatus(KnowledgeAnalysisTemplateVersionEntity.STATUS_DRAFT);
+        version.setPublishedAt(null);
+        revision("rev_1", "GUIDE", "TECH");
+        when(templateService.diffAgainstCurrent(version.getId())).thenReturn(
+                new AnalysisTrialDiffView(null, null, null, false, false, List.of()));
+
+        AnalysisTrialView view = service.trial(version.getId(), List.of("rev_1"));
+
+        assertThat(view.runId()).isNotBlank();
+        assertThat(view.templateVersion()).isEqualTo(1);
+        assertThat(view.versionStatus()).isEqualTo(KnowledgeAnalysisTemplateVersionEntity.STATUS_DRAFT);
+        assertThat(view.inputRevisionIds()).containsExactly("rev_1");
+        assertThat(view.status()).isEqualTo(KnowledgeAnalysisRunEntity.STATUS_QUEUED);
+        verify(executionService, times(1)).executeRun(anyString(), isNull());
+        verify(executionService, never()).scheduleAfterCommit(anyString());
+        // 试跑不进入资料修订的分析历史
+        assertThat(service.runs("rev_1")).isEmpty();
+        verify(audit, times(1)).record(eq("alice"), eq("analysis-run"), anyString(),
+                eq("TRIAL_ANALYSIS"), eq(true), anyString());
+    }
+
+    @Test
+    void trialRequiresAtLeastOneSampleRevision() {
+        templateWithScopes("t_guide", "guide", "指南解析", List.of("TECH"), List.of("GUIDE"), 1, null);
+        KnowledgeAnalysisTemplateVersionEntity version = versionMap.values().iterator().next();
+
+        assertThatThrownBy(() -> service.trial(version.getId(), List.of()))
+                .isInstanceOf(DevMindException.class)
+                .hasMessageContaining("至少需要一份样本资料");
     }
 
     @Test

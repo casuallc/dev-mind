@@ -8,6 +8,7 @@ import com.devmind.knowledge.dto.KnowledgeAnalysisViews.AnalysisResultView;
 import com.devmind.knowledge.dto.KnowledgeAnalysisViews.AnalysisRunView;
 import com.devmind.knowledge.dto.KnowledgeAnalysisViews.AnalysisStepResultView;
 import com.devmind.knowledge.dto.KnowledgeAnalysisViews.AnalysisStepRunView;
+import com.devmind.knowledge.dto.KnowledgeAnalysisViews.AnalysisTrialView;
 import com.devmind.knowledge.model.KnowledgeAnalysisRunEntity;
 import com.devmind.knowledge.model.KnowledgeAnalysisStepRunEntity;
 import com.devmind.knowledge.model.KnowledgeAnalysisTemplateEntity;
@@ -25,6 +26,8 @@ import com.devmind.knowledge.repo.KnowledgeMaterialRevisionRepository;
 import com.devmind.knowledge.repo.KnowledgeRevisionContentTypeRepository;
 import com.devmind.knowledge.repo.KnowledgeRevisionDomainRepository;
 import com.devmind.knowledge.service.KnowledgeAnalysisTemplateService.StepDefinition;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import tools.jackson.core.type.TypeReference;
@@ -51,6 +54,8 @@ import java.util.Set;
  */
 @Service
 public class KnowledgeAnalysisRunService {
+
+    private static final Logger log = LoggerFactory.getLogger(KnowledgeAnalysisRunService.class);
 
     /** FR-14 多资料分析单次授权上限（控制模型输入规模与授权面）。 */
     private static final int MAX_MULTI_INPUTS = 10;
@@ -219,7 +224,7 @@ public class KnowledgeAnalysisRunService {
     @Transactional
     public KnowledgeAnalysisRunEntity createRun(KnowledgeMaterialRevisionEntity revision,
                                                 String submissionId, Selection selection, String actor) {
-        return persistRun(revision, submissionId, selection, actor, List.of(revision.getId()));
+        return persistRun(revision, submissionId, selection, actor, List.of(revision.getId()), true);
     }
 
     /**
@@ -249,11 +254,59 @@ public class KnowledgeAnalysisRunService {
         Selection selection = resolve(templateVersionId, domains, types,
                 KnowledgeAnalysisRunEntity.SOURCE_MANUAL);
         String actor = identityService.currentActor();
-        KnowledgeAnalysisRunEntity run = persistRun(primary, null, selection, actor, ids);
+        KnowledgeAnalysisRunEntity run = persistRun(primary, null, selection, actor, ids, true);
         audit.record(actor, "analysis-run", run.getId(), "CREATE_MULTI_ANALYSIS", true,
                 "revisions=" + String.join(",", ids) + " template="
                         + selection.template().getTemplateKey() + "@" + selection.version().getVersion());
         return toView(run);
+    }
+
+    /**
+     * FR-16 模板试跑：任意状态版本（含草稿、已停用）用 1~10 份当前用户可读的样本修订
+     * 同步执行一次；产物与步骤快照照常落库，但不进入资料修订的分析历史（SOURCE_TRIAL）。
+     * 执行失败不升级为 HTTP 错误，以 FAILED 运行与错误信息随试跑视图返回。
+     */
+    public AnalysisTrialView trial(String templateVersionId, List<String> revisionIds) {
+        String id = trimToNull(templateVersionId);
+        if (id == null) {
+            throw bad("请选择要试跑的分析模板版本");
+        }
+        KnowledgeAnalysisTemplateVersionEntity version = versions.findById(id)
+                .orElseThrow(() -> new DevMindException(ErrorCode.NOT_FOUND, "分析模板版本不存在: " + id));
+        KnowledgeAnalysisTemplateEntity template = templates.findById(version.getTemplateId())
+                .orElseThrow(() -> new DevMindException(ErrorCode.NOT_FOUND,
+                        "分析模板不存在: " + version.getTemplateId()));
+        List<String> ids = normalizeIds(revisionIds);
+        if (ids.isEmpty()) {
+            throw bad("模板试跑至少需要一份样本资料");
+        }
+        if (ids.size() > MAX_MULTI_INPUTS) {
+            throw bad("模板试跑一次最多 " + MAX_MULTI_INPUTS + " 份样本资料");
+        }
+        List<KnowledgeMaterialRevisionEntity> loaded = new ArrayList<>();
+        for (String revisionId : ids) {
+            gateway.revision(revisionId);
+            loaded.add(revisions.findById(revisionId).orElseThrow(() -> new DevMindException(
+                    ErrorCode.NOT_FOUND, "资料修订不存在: " + revisionId)));
+        }
+        KnowledgeMaterialRevisionEntity primary = loaded.get(0);
+        Selection selection = new Selection(KnowledgeAnalysisRunEntity.MODE_TEMPLATE, template, version,
+                templateService.stepsOf(version), KnowledgeAnalysisRunEntity.SOURCE_TRIAL);
+        String actor = identityService.currentActor();
+        KnowledgeAnalysisRunEntity run = persistRun(primary, null, selection, actor, ids, false);
+        try {
+            executionService.executeRun(run.getId(), null);
+        } catch (RuntimeException e) {
+            // 运行与步骤失败状态已落库；试跑以 FAILED 结果返回，便于前端展示失败原因
+            log.warn("模板试跑执行失败: runId={} err={}", run.getId(), e.getMessage());
+        }
+        KnowledgeAnalysisRunEntity finished = runs.findById(run.getId()).orElse(run);
+        audit.record(actor, "analysis-run", run.getId(), "TRIAL_ANALYSIS", true,
+                "template=" + version.getTemplateKey() + "@" + version.getVersion()
+                        + " revisions=" + String.join(",", ids));
+        return new AnalysisTrialView(finished.getId(), version.getId(), version.getVersion(),
+                version.getStatus(), finished.getStatus(), finished.getError(), ids,
+                result(finished.getId()), templateService.diffAgainstCurrent(version.getId()));
     }
 
     /**
@@ -308,7 +361,8 @@ public class KnowledgeAnalysisRunService {
 
     private KnowledgeAnalysisRunEntity persistRun(KnowledgeMaterialRevisionEntity revision,
                                                   String submissionId, Selection selection,
-                                                  String actor, List<String> inputRevisionIds) {
+                                                  String actor, List<String> inputRevisionIds,
+                                                  boolean dispatch) {
         if (selection == null || !selection.isTemplate()) {
             throw bad("仅模板选链会创建分析任务");
         }
@@ -356,7 +410,9 @@ public class KnowledgeAnalysisRunService {
             stepRun.setStatus(KnowledgeAnalysisStepRunEntity.STATUS_PENDING);
             stepRuns.save(stepRun);
         }
-        executionService.scheduleAfterCommit(run.getId());
+        if (dispatch) {
+            executionService.scheduleAfterCommit(run.getId());
+        }
         return run;
     }
 
@@ -391,6 +447,8 @@ public class KnowledgeAnalysisRunService {
     public List<AnalysisRunView> runs(String revisionId) {
         gateway.revision(revisionId);
         return runs.findByRevisionIdOrderByCreatedAtDesc(revisionId).stream()
+                // FR-16 试跑不进入资料修订的分析历史（可直接按 runId 查看结果）
+                .filter(run -> !KnowledgeAnalysisRunEntity.SOURCE_TRIAL.equals(run.getSelectionSource()))
                 .map(this::toView).toList();
     }
 

@@ -53,7 +53,7 @@ public class KnowledgeAnalysisTemplateVersionEntity {
     @Column(name = "steps_json", length = 16_777_216)
     private String stepsJson;
 
-    /** DRAFT / PUBLISHED。停用/回退在 M3 引入。 */
+    /** DRAFT / PUBLISHED / DISABLED（FR-16 停用；回退生成新的 PUBLISHED 版本，不改写历史）。 */
     @Column(length = 16, nullable = false)
     private String status = STATUS_DRAFT;
 
@@ -70,8 +70,14 @@ public class KnowledgeAnalysisTemplateVersionEntity {
 
     private Instant publishedAt;
 
+    @Column(name = "disabled_by", length = 64)
+    private String disabledBy;
+
+    private Instant disabledAt;
+
     public static final String STATUS_DRAFT = "DRAFT";
     public static final String STATUS_PUBLISHED = "PUBLISHED";
+    public static final String STATUS_DISABLED = "DISABLED";
 
     public String getId() { return id; }
     public void setId(String id) { this.id = id; }
@@ -99,4 +105,8 @@ public class KnowledgeAnalysisTemplateVersionEntity {
     public void setPublishedBy(String publishedBy) { this.publishedBy = publishedBy; }
     public Instant getPublishedAt() { return publishedAt; }
     public void setPublishedAt(Instant publishedAt) { this.publishedAt = publishedAt; }
+    public String getDisabledBy() { return disabledBy; }
+    public void setDisabledBy(String disabledBy) { this.disabledBy = disabledBy; }
+    public Instant getDisabledAt() { return disabledAt; }
+    public void setDisabledAt(Instant disabledAt) { this.disabledAt = disabledAt; }
 }
