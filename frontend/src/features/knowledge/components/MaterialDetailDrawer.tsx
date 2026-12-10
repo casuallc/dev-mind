@@ -1,15 +1,17 @@
-// CAP-119 资料详情抽屉：修订列表、章节目录与分页正文阅读、原件下载、解析重试、资料授权。
+// CAP-119 资料详情抽屉：状态流水线、修订列表与正文阅读、分析链。
 // 全部读取经 KnowledgeAccessGateway（资料级 ACL，未授权 404）。
 // CAP-120 FR-03 顶部状态流水线（已接收→已解析→AI 分析→转草稿与审核），按当前状态给唯一主按钮。
+// 交互拆分：授权管理独立为 MaterialGrantsDrawer（列表操作列直达）；分析结果用二级抽屉（DRAWER_NESTED）；
+// 基本信息默认折叠，抽屉标题即资料标题。
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
 import {
   Alert,
   Button,
+  Collapse,
   Descriptions,
   Drawer,
   Empty,
   Form,
-  Input,
   List,
   Modal,
   Select,
@@ -24,7 +26,6 @@ import {
 } from 'antd'
 import type { ColumnsType } from 'antd/es/table'
 import {
-  addMaterialGrant,
   createMultiMaterialAnalysis,
   downloadOriginal,
   flowBackAnalysisDrafts,
@@ -33,10 +34,8 @@ import {
   getOutline,
   getSection,
   listAnalysisRecommendations,
-  listMaterialGrants,
   listMaterials,
   listRevisionAnalysisRuns,
-  removeMaterialGrant,
   reselectAnalysisChain,
   retryAnalysisRun,
   retryParse,
@@ -47,7 +46,6 @@ import type {
   AnalysisRunView,
   AnalysisStepRunView,
   MaterialDetail,
-  MaterialGrant,
   MaterialView,
   OutlineView,
   RevisionView,
@@ -63,23 +61,19 @@ import {
   ANALYSIS_SELECTION_SOURCE_LABEL,
   ANALYSIS_STEP_STATUS_COLOR,
   ANALYSIS_STEP_STATUS_LABEL,
-  MATERIAL_PERMISSION_OPTIONS,
-  MATERIAL_SUBJECT_TYPE_OPTIONS,
   SENSITIVITY_LABEL,
   ACCESS_MODE_OPTIONS,
 } from '../types'
 import { ClassificationTags, ParseStatusTag, SensitivityTag } from './labels'
 import { fmtTime } from '../../../shared/utils/format'
 import { showError } from '../../../shared/utils/showError'
-import { DRAWER_SCREEN } from '../../../shared/utils/overlay'
+import { DRAWER_NESTED, DRAWER_SCREEN } from '../../../shared/utils/overlay'
 import { usePermissions } from '../../auth/usePermissions'
 
 interface Props {
   materialId: string | null
   open: boolean
   onClose: () => void
-  /** 打开后默认页签；授权管理视图直接落到「授权管理」 */
-  initialTab?: 'revisions' | 'grants'
 }
 
 const ACCESS_MODE_LABEL: Record<string, string> = Object.fromEntries(
@@ -114,10 +108,9 @@ function applicabilityText(value: unknown): string {
     .join('；')
 }
 
-export default function MaterialDetailDrawer({ materialId, open, onClose, initialTab = 'revisions' }: Props) {
+export default function MaterialDetailDrawer({ materialId, open, onClose }: Props) {
   const { canAction } = usePermissions()
   const canContribute = canAction('admin.knowledge.action.contribute')
-  const canManageGrant = canAction('admin.knowledge.action.manage-grant')
 
   const [detail, setDetail] = useState<MaterialDetail | null>(null)
   const [loading, setLoading] = useState(false)
@@ -128,10 +121,6 @@ export default function MaterialDetailDrawer({ materialId, open, onClose, initia
   const [sectionBody, setSectionBody] = useState('')
   const [sectionInfo, setSectionInfo] = useState<{ total: number; nextOffset: number | null } | null>(null)
   const [sectionLoading, setSectionLoading] = useState(false)
-  const [grants, setGrants] = useState<MaterialGrant[]>([])
-  const [grantsLoading, setGrantsLoading] = useState(false)
-  const [grantForm] = Form.useForm<{ subjectType: string; subjectId: string; permission: string }>()
-  const [granting, setGranting] = useState(false)
   const [analysisRuns, setAnalysisRuns] = useState<AnalysisRunView[]>([])
   const [analysisLoading, setAnalysisLoading] = useState(false)
   const [reselectOpen, setReselectOpen] = useState(false)
@@ -178,7 +167,6 @@ export default function MaterialDetailDrawer({ materialId, open, onClose, initia
       setActiveSection(null)
       setSectionBody('')
       setSectionInfo(null)
-      setGrants([])
       setAnalysisRuns([])
       setReselectOpen(false)
       setResultOpen(false)
@@ -194,19 +182,6 @@ export default function MaterialDetailDrawer({ materialId, open, onClose, initia
     }
     load()
   }, [open, load])
-
-  const loadGrants = useCallback(() => {
-    if (!materialId) return
-    setGrantsLoading(true)
-    listMaterialGrants(materialId)
-      .then(setGrants)
-      .catch((e) => showError(e, '加载资料授权失败'))
-      .finally(() => setGrantsLoading(false))
-  }, [materialId])
-
-  useEffect(() => {
-    if (open && materialId && canManageGrant) loadGrants()
-  }, [open, materialId, canManageGrant, loadGrants])
 
   // 切换修订 → 重新拉该修订的分析运行历史（重新选链会新增运行，旧运行保留）
   const loadAnalysisRuns = useCallback(() => {
@@ -407,41 +382,6 @@ export default function MaterialDetailDrawer({ materialId, open, onClose, initia
       .catch((e) => showError(e, '重试解析失败'))
   }
 
-  const onAddGrant = async () => {
-    if (!materialId) return
-    let v: { subjectType: string; subjectId: string; permission: string }
-    try {
-      v = await grantForm.validateFields()
-    } catch {
-      return
-    }
-    setGranting(true)
-    try {
-      await addMaterialGrant(materialId, v)
-      message.success('已授权')
-      grantForm.resetFields()
-      loadGrants()
-    } catch (e) {
-      showError(e, '授权失败')
-    } finally {
-      setGranting(false)
-    }
-  }
-
-  const onRemoveGrant = (grant: MaterialGrant) => {
-    Modal.confirm({
-      title: '撤销授权？',
-      content: `${grant.subjectType} ${grant.subjectId} 的 ${grant.permission} 权限将立即失效。`,
-      onOk: () =>
-        removeMaterialGrant(grant.materialId, grant.id)
-          .then(() => {
-            message.success('已撤销')
-            loadGrants()
-          })
-          .catch((e) => showError(e, '撤销授权失败')),
-    })
-  }
-
   const revisionColumns: ColumnsType<RevisionView> = [
     { title: '版本', dataIndex: 'revisionNo', width: 80, render: (n: number) => `第 ${n} 版` },
     { title: '标题', dataIndex: 'title' },
@@ -494,24 +434,6 @@ export default function MaterialDetailDrawer({ materialId, open, onClose, initia
             </Button>
           )}
         </Space>
-      ),
-    },
-  ]
-
-  const grantColumns: ColumnsType<MaterialGrant> = [
-    { title: '主体类型', dataIndex: 'subjectType', width: 100 },
-    { title: '主体 ID', dataIndex: 'subjectId' },
-    { title: '权限', dataIndex: 'permission', width: 100 },
-    { title: '授权人', dataIndex: 'grantedBy', width: 140 },
-    { title: '时间', dataIndex: 'createdAt', width: 170, render: (v: string) => fmtTime(v) },
-    {
-      title: '操作',
-      key: 'op',
-      width: 90,
-      render: (_, g) => (
-        <Button danger type="link" style={{ padding: 0 }} onClick={() => onRemoveGrant(g)}>
-          撤销
-        </Button>
       ),
     },
   ]
@@ -774,37 +696,56 @@ export default function MaterialDetailDrawer({ materialId, open, onClose, initia
     return (
       <>
         {pipeline}
-        <Descriptions size="small" column={2} bordered style={{ marginBottom: 16 }}>
-          <Descriptions.Item label="标题" span={2}>
-            {material.title}
-          </Descriptions.Item>
-          <Descriptions.Item label="维护人">{material.maintainer}</Descriptions.Item>
-          <Descriptions.Item label="敏感级">
-            <SensitivityTag value={material.sensitivity} />
-          </Descriptions.Item>
-          <Descriptions.Item label="访问范围">
-            {ACCESS_MODE_LABEL[material.accessMode] ?? material.accessMode}
-            {material.projectId ? `（${material.projectId}）` : ''}
-          </Descriptions.Item>
-          <Descriptions.Item label="来源">
-            {material.sourceInstanceId} / {material.sourceRecordId}
-          </Descriptions.Item>
-          <Descriptions.Item label="最新版本">第 {material.latestRevisionNo} 版</Descriptions.Item>
-          <Descriptions.Item label="解析状态">
-            <ParseStatusTag value={material.parseStatus} />
-          </Descriptions.Item>
-          <Descriptions.Item label="创建时间">{fmtTime(material.createdAt)}</Descriptions.Item>
-          <Descriptions.Item label="更新时间">{fmtTime(material.updatedAt)}</Descriptions.Item>
-          <Descriptions.Item label="业务领域" span={2}>
-            <ClassificationTags values={material.businessDomains} />
-          </Descriptions.Item>
-          <Descriptions.Item label="内容类型" span={2}>
-            <ClassificationTags values={material.contentTypes} />
-          </Descriptions.Item>
-        </Descriptions>
+        <Collapse
+          ghost
+          style={{ marginBottom: 8 }}
+          items={[
+            {
+              key: 'meta',
+              label: (
+                <Space size={8}>
+                  <span>基本信息</span>
+                  <SensitivityTag value={material.sensitivity} />
+                  <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                    {material.maintainer} · {ACCESS_MODE_LABEL[material.accessMode] ?? material.accessMode}
+                  </Typography.Text>
+                </Space>
+              ),
+              children: (
+                <Descriptions size="small" column={2} bordered>
+                  <Descriptions.Item label="标题" span={2}>
+                    {material.title}
+                  </Descriptions.Item>
+                  <Descriptions.Item label="维护人">{material.maintainer}</Descriptions.Item>
+                  <Descriptions.Item label="敏感级">
+                    <SensitivityTag value={material.sensitivity} />
+                  </Descriptions.Item>
+                  <Descriptions.Item label="访问范围">
+                    {ACCESS_MODE_LABEL[material.accessMode] ?? material.accessMode}
+                    {material.projectId ? `（${material.projectId}）` : ''}
+                  </Descriptions.Item>
+                  <Descriptions.Item label="来源">
+                    {material.sourceInstanceId} / {material.sourceRecordId}
+                  </Descriptions.Item>
+                  <Descriptions.Item label="最新版本">第 {material.latestRevisionNo} 版</Descriptions.Item>
+                  <Descriptions.Item label="解析状态">
+                    <ParseStatusTag value={material.parseStatus} />
+                  </Descriptions.Item>
+                  <Descriptions.Item label="创建时间">{fmtTime(material.createdAt)}</Descriptions.Item>
+                  <Descriptions.Item label="更新时间">{fmtTime(material.updatedAt)}</Descriptions.Item>
+                  <Descriptions.Item label="业务领域" span={2}>
+                    <ClassificationTags values={material.businessDomains} />
+                  </Descriptions.Item>
+                  <Descriptions.Item label="内容类型" span={2}>
+                    <ClassificationTags values={material.contentTypes} />
+                  </Descriptions.Item>
+                </Descriptions>
+              ),
+            },
+          ]}
+        />
 
         <Tabs
-          defaultActiveKey={initialTab}
           items={[
             {
               key: 'revisions',
@@ -960,67 +901,16 @@ export default function MaterialDetailDrawer({ materialId, open, onClose, initia
                 </>
               ),
             },
-            {
-              key: 'grants',
-              label: '授权管理',
-              children: (
-                <>
-                  <Typography.Paragraph type="secondary">
-                    资料授权在来源策略与项目可见性基础上追加主体读写权限；维护人与 ADMIN 恒可管理。
-                  </Typography.Paragraph>
-                  {canManageGrant && (
-                    <Form
-                      form={grantForm}
-                      layout="inline"
-                      style={{ marginBottom: 12 }}
-                      initialValues={{ subjectType: 'USER', permission: 'READ' }}
-                    >
-                      <Form.Item name="subjectType" label="主体">
-                        <Select style={{ width: 110 }} options={MATERIAL_SUBJECT_TYPE_OPTIONS} />
-                      </Form.Item>
-                      <Form.Item
-                        name="subjectId"
-                        label="主体 ID"
-                        rules={[{ required: true, message: '填写主体 ID' }]}
-                      >
-                        <Input placeholder="用户/角色/部门/项目 ID" style={{ width: 220 }} />
-                      </Form.Item>
-                      <Form.Item name="permission" label="权限">
-                        <Select style={{ width: 110 }} options={MATERIAL_PERMISSION_OPTIONS} />
-                      </Form.Item>
-                      <Form.Item>
-                        <Button type="primary" loading={granting} onClick={onAddGrant}>
-                          授权
-                        </Button>
-                      </Form.Item>
-                    </Form>
-                  )}
-                  {canManageGrant ? (
-                    <Table<MaterialGrant>
-                      rowKey="id"
-                      size="small"
-                      pagination={false}
-                      loading={grantsLoading}
-                      columns={grantColumns}
-                      dataSource={grants}
-                      locale={{ emptyText: <Empty description="暂无独立授权（维护人/ADMIN 可直接访问）" /> }}
-                    />
-                  ) : (
-                    <Empty description="无权管理资料授权（仅维护人/授权管理人或管理员）" />
-                  )}
-                </>
-              ),
-            },
           ]}
         />
       </>
     )
-  }, [material, detail, loading, pipeline, activeRevision, outline, outlineLoading, sections, activeSection, sectionBody, sectionInfo, sectionLoading, grants, grantsLoading, canManageGrant, canContribute, granting, analysisRuns, analysisLoading, revisionAnalysisMode])
+  }, [material, detail, loading, pipeline, activeRevision, outline, outlineLoading, sections, activeSection, sectionBody, sectionInfo, sectionLoading, canContribute, analysisRuns, analysisLoading, revisionAnalysisMode])
 
   return (
     <>
       <Drawer
-        title="资料详情"
+        title={material ? material.title : '资料详情'}
       width={DRAWER_SCREEN}
       open={open}
       onClose={onClose}
@@ -1112,12 +1002,11 @@ export default function MaterialDetailDrawer({ materialId, open, onClose, initia
           </Form.Item>
         </Form>
       </Modal>
-      <Modal
+      <Drawer
         title={`分析结果${resultRun ? `：${resultRun.templateKey ?? resultRun.mode} v${resultRun.templateVersion ?? '-'}` : ''}`}
         open={resultOpen}
-        onCancel={() => setResultOpen(false)}
-        footer={null}
-        width={1000}
+        onClose={() => setResultOpen(false)}
+        width={DRAWER_NESTED}
         destroyOnHidden
       >
         <Spin spinning={resultLoading}>
@@ -1294,7 +1183,7 @@ export default function MaterialDetailDrawer({ materialId, open, onClose, initia
             </>
           )}
         </Spin>
-      </Modal>
+      </Drawer>
     </>
   )
 }

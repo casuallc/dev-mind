@@ -40,6 +40,7 @@ import type { AnomalyView, MaterialView, RevisionView } from '../types'
 import { ACCESS_MODE_OPTIONS } from '../types'
 import { ClassificationTags, ParseStatusTag, SensitivityTag, ClipText } from './labels'
 import MaterialDetailDrawer from './MaterialDetailDrawer'
+import MaterialGrantsDrawer from './MaterialGrantsDrawer'
 
 export interface MaterialsViewHandle {
   reload: () => void
@@ -71,7 +72,7 @@ export default function MaterialsView({ ref }: { ref?: Ref<MaterialsViewHandle> 
   const [keyword, setKeyword] = useState('')
   const [materialId, setMaterialId] = useState<string | null>(null)
   const [detailOpen, setDetailOpen] = useState(false)
-  const [detailTab, setDetailTab] = useState<'revisions' | 'grants'>('revisions')
+  const [grantTarget, setGrantTarget] = useState<MaterialView | null>(null)
   const [rowBusyId, setRowBusyId] = useState<string | null>(null)
 
   const [anomalyOpen, setAnomalyOpen] = useState(false)
@@ -100,9 +101,8 @@ export default function MaterialsView({ ref }: { ref?: Ref<MaterialsViewHandle> 
     if (canResolveAnomaly) loadAnomalies()
   }, [canResolveAnomaly, loadAnomalies])
 
-  const openMaterial = useCallback((id: string, tab: 'revisions' | 'grants' = 'revisions') => {
+  const openMaterial = useCallback((id: string) => {
     setMaterialId(id)
-    setDetailTab(tab)
     setDetailOpen(true)
   }, [])
 
@@ -249,7 +249,7 @@ export default function MaterialsView({ ref }: { ref?: Ref<MaterialsViewHandle> 
             </Button>
           )}
           {canManageGrant && (
-            <Button type="link" style={{ padding: 0 }} onClick={() => openMaterial(r.id, 'grants')}>
+            <Button type="link" style={{ padding: 0 }} onClick={() => setGrantTarget(r)}>
               授权
             </Button>
           )}
@@ -309,7 +309,13 @@ export default function MaterialsView({ ref }: { ref?: Ref<MaterialsViewHandle> 
         materialId={materialId}
         open={detailOpen}
         onClose={() => setDetailOpen(false)}
-        initialTab={detailTab}
+      />
+
+      <MaterialGrantsDrawer
+        materialId={grantTarget?.id ?? null}
+        materialTitle={grantTarget?.title}
+        open={grantTarget != null}
+        onClose={() => setGrantTarget(null)}
       />
 
       <Drawer

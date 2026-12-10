@@ -18,7 +18,7 @@ import { listMaterials } from '../api'
 import type { MaterialView } from '../types'
 import { ACCESS_MODE_OPTIONS } from '../types'
 import { ClassificationTags, SensitivityTag } from './labels'
-import MaterialDetailDrawer from './MaterialDetailDrawer'
+import MaterialGrantsDrawer from './MaterialGrantsDrawer'
 
 export interface GrantsViewHandle {
   reload: () => void
@@ -36,8 +36,7 @@ export default function GrantsView({ ref }: { ref?: Ref<GrantsViewHandle> }) {
   const [loading, setLoading] = useState(false)
   const [status, setStatus] = useState<string | undefined>('ACTIVE')
   const [keyword, setKeyword] = useState('')
-  const [materialId, setMaterialId] = useState<string | null>(null)
-  const [open, setOpen] = useState(false)
+  const [material, setMaterial] = useState<MaterialView | null>(null)
 
   const load = useCallback(() => {
     setLoading(true)
@@ -100,10 +99,7 @@ export default function GrantsView({ ref }: { ref?: Ref<GrantsViewHandle> }) {
           <Button
             type="link"
             style={{ padding: 0 }}
-            onClick={() => {
-              setMaterialId(r.id)
-              setOpen(true)
-            }}
+            onClick={() => setMaterial(r)}
           >
             授权管理
           </Button>
@@ -159,11 +155,11 @@ export default function GrantsView({ ref }: { ref?: Ref<GrantsViewHandle> }) {
         }}
       />
 
-      <MaterialDetailDrawer
-        materialId={materialId}
-        open={open}
-        initialTab="grants"
-        onClose={() => setOpen(false)}
+      <MaterialGrantsDrawer
+        materialId={material?.id ?? null}
+        materialTitle={material?.title}
+        open={material != null}
+        onClose={() => setMaterial(null)}
       />
     </div>
   )
