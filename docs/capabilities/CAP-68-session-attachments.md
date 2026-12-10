@@ -72,6 +72,15 @@ CAP-32 建了公共附件底座，但消费方只有问答图片消息与 docs �
   文件以 chips 横条展示（非缩略图，可逐个移除）；发送时 `images + files` 同帧。
   SessionsBoard 传 `allowImages allowFiles`；NewSessionDraft 加附件区（上传 + 待带列表 +
   移除）。
+- **FR-10 网页上传来源标签**：四个网页入口在上传时自动携带固定标签，沿用 ASCII 短横线
+  命名：新建项目会话 `NewSessionDraft`、项目会话内共享 `ChatPanel`（含全局活跃会话页）
+  均传 `session-upload`；新建 AGENT 问答 `NewChatDraft`、AGENT 问答内共享 `ChatPanel`
+  均传 `chat-upload`。选择文件、粘贴、拖拽沿用各入口既有上传链路，不新增分支；问答仍只
+  支持 AGENT 图片，MODEL 与普通文件门控不变。标签只对新上传生效，不回填历史附件；后台
+  手工上传、文档插图、知识原件、飞书渠道与 `session-output` 等其他来源不改变标签策略。
+  来源标签仅表示上传入口，不表示附件已发送、被引用或定位于具体项目/会话/消息；自由文本
+  标签仍可编辑或清空，不作为不可篡改的审计事实。移除待发附件或取消创建后，已上传附件及
+  其标签仍可保留。
 
 ## 3. 插件化接口
 
@@ -136,6 +145,9 @@ POST   /api/sessions                   CreateSessionRequest 加 attachmentIds:[.
 - 创建会话即带附件：agent 起手即知 `.devmind/input/attachments/` 文件并正确使用；
 - 旧 runner 收到带 `files` 的 input 帧：文件丢失但文本正常送达（降级不崩）；
 - 文件名含路径穿越字符（`../` 等）被拒绝；超限额（大小/个数）服务端 400。
+- 新建项目会话、项目会话内（含全局活跃会话页）上传的附件带 `session-upload`，新建
+  AGENT 问答与问答内上传的图片带 `chat-upload`；附件管理可按对应标签筛出，且两类来源不
+  互相混入。历史附件不回填，其他上传入口不误标。
 
 ## 9. 暂不做
 

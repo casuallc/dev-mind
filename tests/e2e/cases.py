@@ -1326,10 +1326,21 @@ echo shell-stderr >&2""")
         # 图文合成同一条 user message）；fake runner 回显正文即证明 input 帧到达。
         png = base64.b64decode(
             "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==")
-        att = self.api.upload("/attachments", "e2e-first-image.png", png, content_type="image/png")
+        # CAP-68：与 NewChatDraft 网页上传调用一致，固定携带 chat-upload 来源标签。
+        att = self.api.upload("/attachments", "e2e-first-image.png", png,
+                              content_type="image/png",
+                              fields={"scope": "PRIVATE", "tags": "chat-upload"})
         self.assertTrue(att["image"], "png 应识别为图片附件")
         self.addCleanup(self.api.request, "DELETE", "/attachments/" + att["attachmentId"])
-        ref = {"attachmentId": att["attachmentId"], "name": "e2e-first-image.png",
+        attachment_id = att["attachmentId"]
+        detail = self.api.request("GET", "/attachments/" + attachment_id)
+        tags = [tag.strip() for tag in (detail.get("tags") or "").split(",") if tag.strip()]
+        self.assertIn("chat-upload", tags)
+        chat_tagged = self.api.request("GET", "/attachments?tag=chat-upload")
+        self.assertIn(attachment_id, {item["attachmentId"] for item in chat_tagged})
+        session_tagged = self.api.request("GET", "/attachments?tag=session-upload")
+        self.assertNotIn(attachment_id, {item["attachmentId"] for item in session_tagged})
+        ref = {"attachmentId": attachment_id, "name": "e2e-first-image.png",
                "contentType": "image/png"}
 
         go_chat = bool(os.environ.get("E2E_GO_RUNNER"))
@@ -1909,10 +1920,20 @@ time.sleep(90)
         # 列表预览版同样下发；已删附件的条目不出现在视图里（raw 链接必 404，展示无意义）。
         png = base64.b64decode(
             "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==")
+        # CAP-68：与 NewSessionDraft 网页上传调用一致，固定携带 session-upload 来源标签。
         att = self.api.upload("/attachments", "e2e-session-image.png", png,
-                              content_type="image/png")
+                              content_type="image/png",
+                              fields={"scope": "PRIVATE", "tags": "session-upload"})
         self.assertTrue(att["image"], "png 应识别为图片附件")
         self.addCleanup(self.api.request, "DELETE", "/attachments/" + att["attachmentId"])
+        attachment_id = att["attachmentId"]
+        detail = self.api.request("GET", "/attachments/" + attachment_id)
+        tags = [tag.strip() for tag in (detail.get("tags") or "").split(",") if tag.strip()]
+        self.assertIn("session-upload", tags)
+        session_tagged = self.api.request("GET", "/attachments?tag=session-upload")
+        self.assertIn(attachment_id, {item["attachmentId"] for item in session_tagged})
+        chat_tagged = self.api.request("GET", "/attachments?tag=chat-upload")
+        self.assertNotIn(attachment_id, {item["attachmentId"] for item in chat_tagged})
 
         project = self._cap109_project("att")
         node_id = self._cap104_start_runner("e2e-sessatt-" + uuid.uuid4().hex[:8])
