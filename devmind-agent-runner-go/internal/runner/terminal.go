@@ -51,12 +51,13 @@ func (r *runner) terminalView(id string, s *session) *workspace.View {
 func (r *runner) startTerminalExec(ctx context.Context, link *control.Link, command protocol.Command, s *session) {
 	id := command.SessionID
 	ack := frame{"type": "terminal_exec_ack", "requestId": command.RequestID, "ok": false}
-	view := r.terminalView(id, s)
+	view := r.locateView(id, s)
 	if r.execShell == "" || view == nil || command.RequestID == "" || r.terminalJobs >= r.maxConcurrent {
 		ack["error"] = "Terminal unavailable, invalid request or runner at capacity"
 		link.Send(ack)
 		return
 	}
+	policy := r.terminalPolicy(id)
 	slot := r.terminals[id]
 	if slot != nil && slot.active != nil {
 		ack["error"] = "Session terminal is already executing a command"
@@ -111,7 +112,7 @@ func (r *runner) startTerminalExec(ctx context.Context, link *control.Link, comm
 		if idleClosed != nil {
 			<-idleClosed
 		}
-		r.executeTerminal(job, slot, req, ack)
+		r.executeTerminal(job, slot, req, ack, policy)
 		r.mu.Lock()
 		defer r.mu.Unlock()
 		if errors.Is(context.Cause(job), errTerminalCancelled) && ack["ok"] != true {
@@ -155,12 +156,13 @@ func (r *runner) startTerminalExec(ctx context.Context, link *control.Link, comm
 // Completion snapshots the last validated cwd and never joins the command queue.
 func (r *runner) startTerminalComplete(ctx context.Context, link *control.Link, command protocol.Command, s *session) {
 	ack := frame{"type": "terminal_complete_ack", "requestId": command.RequestID, "ok": false}
-	view := r.terminalView(command.SessionID, s)
+	view := r.locateView(command.SessionID, s)
 	if r.execShell == "" || view == nil || command.RequestID == "" || r.terminalCompletions >= r.maxConcurrent {
 		ack["error"] = "Terminal completion unavailable, invalid request or runner at capacity"
 		link.Send(ack)
 		return
 	}
+	policy := r.terminalPolicy(command.SessionID)
 	req := command.Payload.(*protocol.TerminalComplete)
 	cwd := req.Cwd
 	if slot := r.terminals[command.SessionID]; slot != nil && slot.view == view && slot.lastCwd != nil {
@@ -176,7 +178,7 @@ func (r *runner) startTerminalComplete(ctx context.Context, link *control.Link, 
 		if err == nil {
 			var word string
 			var candidates []string
-			word, candidates, err = terminal.Complete(job, root, cwd, req.Input, r.terminalAllowlist)
+			word, candidates, err = terminal.Complete(job, root, cwd, req.Input, policy.Allow)
 			_ = root.Close()
 			if err == nil {
 				budget := 48 << 10
@@ -204,7 +206,7 @@ func (r *runner) startTerminalComplete(ctx context.Context, link *control.Link, 
 	}()
 }
 
-func (r *runner) executeTerminal(job context.Context, slot *terminalSlot, req *protocol.TerminalExec, ack frame) {
+func (r *runner) executeTerminal(job context.Context, slot *terminalSlot, req *protocol.TerminalExec, ack frame, policy terminal.Policy) {
 	root, err := slot.view.OpenDirectory()
 	if err != nil {
 		ack["error"] = err.Error()
@@ -231,7 +233,7 @@ func (r *runner) executeTerminal(job context.Context, slot *terminalSlot, req *p
 		if initial == "." {
 			initial = ""
 		}
-		if _, err := terminal.Authorize(root, initial, req.Command, r.terminalAllowlist); err != nil {
+		if _, err := terminal.Authorize(root, initial, req.Command, policy); err != nil {
 			ack["error"] = err.Error()
 			return
 		}
@@ -248,7 +250,7 @@ func (r *runner) executeTerminal(job context.Context, slot *terminalSlot, req *p
 	}
 	ctx, cancel := context.WithTimeout(job, timeout)
 	defer cancel()
-	outcome, err := slot.shell.RunInWorkspace(ctx, root, initial, req.Command, r.terminalAllowlist)
+	outcome, err := slot.shell.RunInWorkspace(ctx, root, initial, req.Command, policy)
 	timedOut := errors.Is(err, context.DeadlineExceeded)
 	cancelled := errors.Is(err, context.Canceled) && errors.Is(context.Cause(job), errTerminalCancelled)
 	if err != nil && !timedOut && !cancelled {

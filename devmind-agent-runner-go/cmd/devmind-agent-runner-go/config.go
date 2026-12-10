@@ -37,6 +37,8 @@ type settings struct {
 	ExecAllowlist           []string          `json:"execAllowlist"`
 	ExecShell               string            `json:"execShell"`
 	TerminalAllowlist       []string          `json:"terminalAllowlist"`
+	TerminalWriteAllowlist  []string          `json:"terminalWriteAllowlist"`
+	TerminalAllowRedirect   bool              `json:"terminalAllowRedirect"`
 	TerminalTimeoutSec      int               `json:"terminalTimeoutSec"`
 	ScanToolPaths           map[string]string `json:"scanToolPaths"`
 	WorkDir                 string            `json:"workDir"`
@@ -246,7 +248,9 @@ func (cfg settings) options() (runner.Options, error) {
 		ExecAllowlist: cfg.ExecAllowlist, MaxConcurrent: cfg.MaxConcurrent, Version: version,
 		ExecShell: shell, ExecWorkDir: cfg.WorkDir, ScanToolPaths: cfg.ScanToolPaths,
 		TerminalAllowlist: cfg.TerminalAllowlist,
-		TerminalTimeout:   time.Duration(cfg.TerminalTimeoutSec) * time.Second,
+		TerminalWriteAllowlist: cfg.TerminalWriteAllowlist,
+		TerminalAllowRedirect:  cfg.TerminalAllowRedirect,
+		TerminalTimeout:        time.Duration(cfg.TerminalTimeoutSec) * time.Second,
 		Labels:            labels, ToolchainPaths: cfg.ToolchainPaths, ServiceName: cfg.ServiceName,
 		ToolchainRefresh:  time.Duration(cfg.ToolchainRefreshMinutes) * time.Minute,
 		BuildRetention:    time.Duration(cfg.BuildGCHours) * time.Hour,

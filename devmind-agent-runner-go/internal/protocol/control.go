@@ -14,7 +14,11 @@ const (
 	// TunnelVersion 上报即承诺实现 v21 及此前的全部「必须认识」帧，
 	// 并在控制连接之外维护 /ws/agent-tunnel 出口隧道。
 	TunnelVersion = 21
-	MaxFrame      = 16 << 20
+	// TerminalWorkspaceVersion 是 v26 台阶：terminal_ws_prepare 物化终端工作区、
+	// workspace_file_write 直写工作区文件（CAP-115）。保留常量用于版本史对照——
+	// v22 verify 帧未实现，版本门控按累计比较，该帧集在上报 v27 前保持休眠。
+	TerminalWorkspaceVersion = 26
+	MaxFrame                 = 16 << 20
 
 	CloseUnauthorized = 1008
 	CloseReplaced     = 4000
@@ -120,6 +124,26 @@ type WorkspaceQuery struct {
 	Path   string `json:"path"`
 }
 
+// TerminalWsPrepare 是 v26 的终端工作区物化帧（CAP-115）。sessionId 与
+// workspaceKey 同为 term-/req-/sid- 伪会话标识，ack 回聚合根绝对路径、
+// 首仓库分支及各仓库的 {name,path,branch}。
+type TerminalWsPrepare struct {
+	WorkspaceKey   string       `json:"workspaceKey"`
+	ProjectID      string       `json:"projectId"`
+	WorkspaceOwner string       `json:"workspaceOwner"`
+	Repos          []Repository `json:"repos"`
+	Proxy          *NodeProxy   `json:"proxy"`
+}
+
+// WorkspaceFileWrite 是 v26 的终端工作区单文件直写帧（CAP-115 M2）。
+// ExpectedSha 为空省略乐观锁；冲突时 ack 回 conflict=true 与当前 sha。
+type WorkspaceFileWrite struct {
+	WorkspaceKey  string `json:"workspaceKey"`
+	Path          string `json:"path"`
+	ContentBase64 string `json:"contentBase64"`
+	ExpectedSha   string `json:"expectedSha"`
+}
+
 type Exec struct {
 	ProjectID   string            `json:"projectId"`
 	WorkspaceID string            `json:"workspaceId"`
@@ -212,6 +236,10 @@ func DecodeCommand(data []byte) (Command, error) {
 		command.Payload = new(WorkspaceMutation)
 	case "workspace_query":
 		command.Payload = new(WorkspaceQuery)
+	case "terminal_ws_prepare":
+		command.Payload = new(TerminalWsPrepare)
+	case "workspace_file_write":
+		command.Payload = new(WorkspaceFileWrite)
 	case "terminal_exec":
 		command.Payload = new(TerminalExec)
 	case "terminal_complete":

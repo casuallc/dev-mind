@@ -36,6 +36,22 @@ type repositoryWorktree struct {
 	name, cache, code, branch string
 }
 
+// WorktreeInfo describes one prepared repository worktree for protocol acks.
+// A single-repository workspace reports an empty Name and Path == CodePath's
+// absolute form.
+type WorktreeInfo struct {
+	Name, Path, Branch string
+}
+
+// Worktrees lists the prepared repositories with absolute worktree paths.
+func (m *Managed) Worktrees() []WorktreeInfo {
+	infos := make([]WorktreeInfo, 0, len(m.repos))
+	for _, repo := range m.repos {
+		infos = append(infos, WorktreeInfo{Name: repo.name, Path: repo.code, Branch: repo.branch})
+	}
+	return infos
+}
+
 // Changes lists the repository names with local modifications. A single
 // repository uses its worktree path relative to the shared workspace.
 func (m *Managed) Changes(ctx context.Context) ([]string, error) {

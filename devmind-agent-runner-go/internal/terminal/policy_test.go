@@ -16,14 +16,14 @@ func TestAuthorizeRejectsCommandsBeforeExecution(t *testing.T) {
 		"git grep --open-files-in-pager=tool text", "git grep -nOtool text", "git diff --out out", "find . -delete", "find . -exec x {}",
 		"echo hi > destination", "echo $(elsewhere)", "echo value &", "echo ok ||", "echo ok && cd sub",
 	} {
-		if script, err := Authorize(nil, "", command, nil); err == nil {
+		if script, err := Authorize(nil, "", command, Policy{}); err == nil {
 			t.Errorf("accepted %q as %q", command, script)
 		}
 	}
-	if _, err := Authorize(nil, "", "echo hello", []string{}); err == nil {
+	if _, err := Authorize(nil, "", "echo hello", Policy{Allow: []string{}}); err == nil {
 		t.Fatal("explicit empty policy was ignored")
 	}
-	if _, err := Authorize(nil, "", "git fetch", []string{"git:fetch"}); err != nil {
+	if _, err := Authorize(nil, "", "git fetch", Policy{Allow: []string{"git:fetch"}}); err != nil {
 		t.Fatalf("explicit Git permission was ignored: %v", err)
 	}
 }
@@ -38,7 +38,7 @@ func TestAuthorizedCommandsRetainLiteralArgumentsAndConfinedDirectory(t *testing
 	if err := root.Mkdir("with spaces", 0700); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := Authorize(root, "", "cd ../", nil); err == nil {
+	if _, err := Authorize(root, "", "cd ../", Policy{}); err == nil {
 		t.Fatal("cd accepted a path outside the workspace")
 	}
 	outside := t.TempDir()
@@ -46,7 +46,7 @@ func TestAuthorizedCommandsRetainLiteralArgumentsAndConfinedDirectory(t *testing
 		t.Fatal("an outside shell directory was accepted")
 	}
 	if err := os.Symlink(outside, filepath.Join(base, "linked")); err == nil {
-		if _, err := Authorize(root, "", "cd linked", nil); err == nil {
+		if _, err := Authorize(root, "", "cd linked", Policy{}); err == nil {
 			t.Fatal("cd followed an outside symbolic link")
 		}
 	}
@@ -59,7 +59,7 @@ func TestAuthorizedCommandsRetainLiteralArgumentsAndConfinedDirectory(t *testing
 	defer shell.Close()
 	run := func(cwd, command string) Outcome {
 		t.Helper()
-		out, err := shell.RunInWorkspace(ctx, root, cwd, command, nil)
+		out, err := shell.RunInWorkspace(ctx, root, cwd, command, Policy{})
 		if err != nil || out.ExitCode != 0 {
 			t.Fatalf("command failed: %+v, %v", out, err)
 		}

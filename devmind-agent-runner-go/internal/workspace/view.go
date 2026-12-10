@@ -43,6 +43,41 @@ func (m *Manager) Observe(root *os.Root) (*View, error) {
 	return observeBelow(m.worklog, root)
 }
 
+// ObservePath pins a view to an existing directory below the managed root,
+// given its absolute path. CAP-115 reloads persisted terminal workspace
+// bindings through this entry point.
+func (m *Manager) ObservePath(absolute string) (*View, error) {
+	if !filepath.IsAbs(absolute) {
+		return nil, errWorkspaceUnavailable
+	}
+	resolved, err := filepath.EvalSymlinks(absolute)
+	if err != nil {
+		return nil, errWorkspaceUnavailable
+	}
+	base, err := filepath.EvalSymlinks(m.root.Name())
+	if err != nil {
+		return nil, errWorkspaceUnavailable
+	}
+	rel, err := filepath.Rel(base, resolved)
+	if err != nil || !filepath.IsLocal(rel) {
+		return nil, errWorkspaceUnavailable
+	}
+	root, err := m.root.OpenRoot(rel)
+	if err != nil {
+		return nil, errWorkspaceUnavailable
+	}
+	defer root.Close()
+	identity, err := root.Stat(".")
+	if err != nil {
+		return nil, errWorkspaceUnavailable
+	}
+	actual, err := os.Stat(resolved)
+	if err != nil || !os.SameFile(identity, actual) {
+		return nil, errWorkspaceUnavailable
+	}
+	return &View{base: m.root, relative: rel, identity: identity}, nil
+}
+
 func observeBelow(base, root *os.Root) (*View, error) {
 	rel, err := filepath.Rel(base.Name(), root.Name())
 	if err != nil || !filepath.IsLocal(rel) || rel == "." {

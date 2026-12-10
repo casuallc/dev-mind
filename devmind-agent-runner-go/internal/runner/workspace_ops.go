@@ -85,6 +85,10 @@ func (r *runner) startWorkspaceMutation(ctx context.Context, link *control.Link,
 		defer r.mu.Unlock()
 		delete(r.workspaceMutations, req)
 		r.workspaceJobs--
+		if !finalize && err == nil && req.WorkspaceKey != "" && r.bindings != nil {
+			// 释放成功即解绑终端工作区（CAP-115）；否则绑定会钉住后续同名目录。
+			r.bindings.remove(req.WorkspaceKey)
+		}
 		if (!finalize && (err == nil || detail != "")) || (finalize && req.WorkspaceKey == "" && err == nil) {
 			r.recentIDs = slices.DeleteFunc(r.recentIDs, func(id string) bool {
 				if v := r.recentViews[id]; v != nil && v.MatchesRepository(req.ProjectID, req.WorkspaceOwner, req.WorkspaceKey) {
@@ -121,10 +125,7 @@ func (r *runner) rememberView(id string, view *workspace.View) {
 // to the background job.
 func (r *runner) startWorkspaceQuery(ctx context.Context, link *control.Link, command protocol.Command, s *session) {
 	ack := frame{"type": "workspace_query_ack", "requestId": command.RequestID, "ok": false}
-	view := r.recentViews[command.SessionID]
-	if s != nil {
-		view = s.view
-	}
+	view := r.locateView(command.SessionID, s)
 	if view == nil || command.RequestID == "" || r.workspaceJobs >= r.maxConcurrent {
 		ack["error"] = "Session workspace unavailable, invalid query or runner at capacity"
 		link.Send(ack)

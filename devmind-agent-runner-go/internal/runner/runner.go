@@ -36,8 +36,10 @@ type Options struct {
 	ProjectPaths      map[string]string
 	ExecAllowlist     []string
 	ExecShell         string
-	TerminalAllowlist []string
-	TerminalTimeout   time.Duration
+	TerminalAllowlist      []string
+	TerminalWriteAllowlist []string
+	TerminalAllowRedirect  bool
+	TerminalTimeout        time.Duration
 	ExecWorkDir       string
 	ScanToolPaths     map[string]string
 	Labels            []string
@@ -73,10 +75,12 @@ func Run(ctx context.Context, opts Options) error {
 		workspaces: workspaces, version: opts.Version, tlsConfig: opts.TLSConfig, sessions: make(map[string]*session),
 		workspaceRoot:     opts.WorkspaceRoot,
 		worklogRoot:       opts.WorklogRoot,
-		execAllowlist:     opts.ExecAllowlist,
-		execShell:         opts.ExecShell,
-		terminalAllowlist: opts.TerminalAllowlist,
-		terminalTimeout:   opts.TerminalTimeout,
+		execAllowlist:          opts.ExecAllowlist,
+		execShell:              opts.ExecShell,
+		terminalAllowlist:      opts.TerminalAllowlist,
+		terminalWriteAllowlist: opts.TerminalWriteAllowlist,
+		terminalAllowRedirect:  opts.TerminalAllowRedirect,
+		terminalTimeout:        opts.TerminalTimeout,
 		execWorkDir:       opts.ExecWorkDir,
 		scanToolPaths:     opts.ScanToolPaths,
 		labels:            opts.Labels,
@@ -89,6 +93,15 @@ func Run(ctx context.Context, opts Options) error {
 		gcInitialDelay:    opts.GCInitialDelay,
 		gcInterval:        opts.GCInterval,
 		tunnelReset:       make(chan struct{}, 1),
+	}
+	r.bindings = openTerminalBindingStore(opts.WorkspaceRoot)
+	for key, dir := range r.bindings.entries() {
+		// 重启后恢复绑定视图（CAP-115）；目录已消失或换身份的绑定即丢弃。
+		if view, err := workspaces.ObservePath(dir); err == nil {
+			r.rememberView(key, view)
+		} else {
+			r.bindings.remove(key)
+		}
 	}
 	r.run(ctx)
 	return nil
@@ -136,8 +149,12 @@ type runner struct {
 	terminalJobs        int
 	terminalCompletions int
 	fileJobs            int
-	terminalAllowlist   []string
-	terminalTimeout     time.Duration
+	terminalAllowlist      []string
+	terminalWriteAllowlist []string
+	terminalAllowRedirect  bool
+	terminalTimeout        time.Duration
+	// bindings 持久化 CAP-115 终端工作区绑定（term-/req-/sid- 键 → 聚合根目录）
+	bindings *terminalBindingStore
 	// tunnelReset 容量 1 的重建信号槽（v27 tunnel_reset）；隧道 goroutine 只在连接期消费
 	tunnelReset chan struct{}
 }
@@ -294,6 +311,10 @@ func (r *runner) dispatch(ctx context.Context, l *control.Link, command protocol
 		r.startWorkspaceMutation(ctx, l, command, s != nil)
 	case "workspace_query":
 		r.startWorkspaceQuery(ctx, l, command, s)
+	case "terminal_ws_prepare":
+		r.startTerminalWsPrepare(ctx, l, command)
+	case "workspace_file_write":
+		r.startWorkspaceFileWrite(ctx, l, command, s)
 	case "terminal_exec":
 		r.startTerminalExec(ctx, l, command, s)
 	case "terminal_complete":
@@ -333,7 +354,6 @@ func validLaunchEnv(env map[string]string) bool {
 }
 
 var unsupportedRequests = map[string]string{
-	"terminal_ws_prepare": "terminal_ws_prepare_ack", "workspace_file_write": "workspace_file_write_ack",
 	"verify_push": "verify_ack", "verify_pack": "verify_ack", "verify_patch": "verify_ack",
 }
 
