@@ -168,3 +168,4 @@ jlink 免安装包、~~代码同步（worktree 由节点机自理）~~ **已由 
 ## 9. 变更记录
 
 - **CAP-30/31（2026-09）launch 帧扩展**：新增 `kind`（"session" 默认 / "chat" 问答沙箱 `_chat/<sid>`）与 `repos` 数组（>1 = 多库聚合目录模式，元素含 name/remoteUrl/baseBranch/branch/token）；`repo` 单字段恒发主库保持旧 runner 降级。会话节点路由加入平台默认节点档（agent_nodes.is_default），节点离线 launch 抛 409 不静默回落本机。
+- **CAP-121（2026-12-10）Go 执行体升级**：后续执行体统一为 Go，FR-09 的单份 Java 包仅保留历史回滚；Go 包按 OS/架构分槽，hello 增 runnerKind/runnerArch，界面升级与自升级见 [CAP-121](CAP-121-go-runner-package-upgrade.md)。
