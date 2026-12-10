@@ -463,7 +463,7 @@ class Regression(unittest.TestCase):
                 str(runner), "-config", str(config), "-server-url", server_url,
                 "-workspace-root", str(folder / "workspaces"),
                 "-claude-path", str(Path(claude).resolve()),
-            ], environment, min_protocol=21 if shell_exec else 2)
+            ], environment, min_protocol=27 if shell_exec else 2)
         jar_source = ROOT / "devmind-agent-runner" / "target" / "devmind-agent-runner.jar"
         self.assertTrue(jar_source.is_file(),
                         "runner jar missing; build with mvn -q install -DskipTests")
@@ -660,6 +660,112 @@ echo shell-stderr >&2""")
         detail = next(n for n in self.api.request("GET", "/agent-nodes") if str(n["id"]) == node)
         proof = Path(detail["workDir"]) / "work" / "e2e-node-dir" / "proof.txt"
         self.assertEqual(code, proof.read_text(encoding="utf-8").strip())
+
+    def test_verify_in_dev_runner(self):
+        """CAP-73：真实 Spring 编排 + runner 克隆/构建/上传/下载/增量补丁。"""
+        repo = self.workspace / ("verify-repo-" + uuid.uuid4().hex[:8])
+        repo.mkdir()
+
+        def git(*args):
+            return subprocess.run(["git", *args], cwd=repo, check=True, capture_output=True,
+                                  text=True, encoding="utf-8").stdout.strip()
+
+        git("init", "--initial-branch=master")
+        (repo / ".gitignore").write_text("output/\n", encoding="utf-8")
+        (repo / "README.md").write_text("verify fixture\n", encoding="utf-8")
+        git("add", ".")
+        git("-c", "user.name=E2E", "-c", "user.email=e2e@example.invalid",
+            "commit", "-m", "baseline")
+        project = self.api.request("POST", "/projects", {
+            "name": "e2e-verify-" + uuid.uuid4().hex[:8], "path": repo.as_posix(),
+            "defaultBranch": "master", "tags": ["e2e"], "status": "ACTIVE",
+            "verifyInDevEnabled": True, "verifyDailyQuota": 0})
+        project_id = project["id"]
+        self.addCleanup(self.api.request, "DELETE", "/projects/" + project_id)
+        primary = next(r for r in self.api.request("GET", f"/projects/{project_id}/repos")
+                       if r["primary"])
+        self.api.request("PUT", f"/projects/{project_id}/repos/{primary['id']}", {
+            "name": primary["name"], "path": primary["path"], "sourceType": primary["sourceType"],
+            "remoteUrl": repo.resolve().as_uri(), "integrationId": primary["integrationId"],
+            "defaultBranch": primary["defaultBranch"], "role": primary["role"],
+            "primary": True, "sortOrder": primary["sortOrder"]})
+
+        patch_dir = self.workspace / ("verify-patch-" + uuid.uuid4().hex[:8])
+        patch_dir.mkdir()
+        (patch_dir / "local.ini").write_text("keep\n", encoding="utf-8")
+        environment = self.api.request("POST", f"/projects/{project_id}/environments", {
+            "name": "TEST", "nodeIds": [], "variables": {}, "patchDir": str(patch_dir.resolve()),
+            "patchPreHook": "echo pre > pre.marker", "patchPostHook": "echo post > post.marker"})
+        self.addCleanup(self.api.request, "DELETE",
+                        f"/projects/{project_id}/environments/{environment['id']}")
+        requirement = self.api.request("POST", f"/projects/{project_id}/requirements", {
+            "title": "e2e 开发中验证", "description": "真实 runner 全链",
+            "verifyEnvironmentId": environment["id"]})
+        requirement_id = requirement["id"]
+        branch = "feature/req-" + requirement_id
+        git("checkout", "-b", branch)
+        (repo / "source.txt").write_text("source-change\n", encoding="utf-8")
+        git("add", "source.txt")
+        git("-c", "user.name=E2E", "-c", "user.email=e2e@example.invalid",
+            "commit", "-m", "requirement change")
+        commit = git("rev-parse", "HEAD")
+
+        node = self._cap104_start_runner(
+            "e2e-verify-" + uuid.uuid4().hex[:8], go_chat=bool(os.environ.get("E2E_GO_RUNNER")),
+            shell_exec=True, exec_allowlist=("bash", "mkdir"))
+        detail = next(n for n in self.api.request("GET", "/agent-nodes") if str(n["id"]) == node)
+        self.assertGreaterEqual(detail["protocolVersion"], 22)
+        self.api.request("PUT", f"/projects/{project_id}/environments/{environment['id']}", {
+            "name": "TEST", "nodeIds": [node], "variables": {}, "patchDir": str(patch_dir.resolve()),
+            "patchPreHook": "echo pre > pre.marker", "patchPostHook": "echo post > post.marker"})
+        self.api.request("PUT", f"/projects/{project_id}/build-config", {
+            "executor": "AGENT", "agentNodeId": node, "concurrencyLimit": 1, "outputDir": "output"})
+        self.api.request("PUT", f"/projects/{project_id}/build-steps", [
+            {"sortOrder": 1, "name": "prepare output", "command": "mkdir -p output",
+             "workingDir": "", "location": "NODE"},
+            {"sortOrder": 2, "name": "build artifact", "command": "echo built > output/app.txt",
+             "workingDir": "", "location": "NODE"},
+        ])
+
+        def verify(note):
+            created = self.api.request(
+                "POST", f"/projects/{project_id}/requirements/{requirement_id}/verify?force=true",
+                {"note": note})
+            deadline = time.monotonic() + 240
+            while True:
+                run = self.api.request("GET", f"/verify/runs/{created['id']}")
+                if run["status"] in ("SUCCESS", "FAILED"):
+                    return run
+                self.assertLess(time.monotonic(), deadline, f"verify run 未结束: {run}")
+                time.sleep(1)
+
+        first = verify("首次全量同步")
+        self.assertEqual("SUCCESS", first["status"], first)
+        self.assertIsNone(first["stage"], first)
+        self.assertEqual("SKIPPED", first["pushStatus"], first)
+        self.assertEqual(commit, first["commitSha"], first)
+        self.assertEqual(node, str(first["buildNodeId"]), first)
+        self.assertEqual(node, str(first["envNodeId"]), first)
+        self.assertEqual(1, first["filesChanged"], first)
+        for marker in ("[PUSHING]", "[BUILDING]", "[PATCHING]"):
+            self.assertIn(marker, first["logsText"] or "")
+        self.assertEqual("首次全量同步", first["note"])
+        self.assertEqual("built", (patch_dir / "app.txt").read_text(encoding="utf-8").strip())
+        self.assertEqual("keep", (patch_dir / "local.ini").read_text(encoding="utf-8").strip())
+        self.assertEqual("pre", (patch_dir / "pre.marker").read_text(encoding="utf-8").strip())
+        self.assertEqual("post", (patch_dir / "post.marker").read_text(encoding="utf-8").strip())
+        self.assertFalse((patch_dir / "source.txt").exists(), "只部署 outputDir，不部署源码")
+
+        # 同一 commit 强制重验：持久 verify clone 与环境 manifest 使补丁幂等。
+        second = verify("幂等重验")
+        self.assertEqual("SUCCESS", second["status"], second)
+        self.assertEqual(0, second["filesChanged"], second)
+        self.assertEqual("built", (patch_dir / "app.txt").read_text(encoding="utf-8").strip())
+        self.assertEqual("keep", (patch_dir / "local.ini").read_text(encoding="utf-8").strip())
+        runs = self.api.request(
+            "GET", f"/projects/{project_id}/requirements/{requirement_id}/verify-runs")
+        self.assertEqual([second["id"], first["id"]], [r["id"] for r in runs[:2]])
+
 
     def test_case_version_review_run_and_evidence(self):
         from support import Api

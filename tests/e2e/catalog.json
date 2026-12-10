@@ -16,6 +16,13 @@
       "cap": "CAP-36"
     },
     {
+      "id": "regression.verify-in-dev-runner",
+      "test": "Regression.test_verify_in_dev_runner",
+      "suite": "regression",
+      "owner": "agent",
+      "cap": "CAP-73"
+    },
+    {
       "id": "smoke.health",
       "test": "Smoke.test_health",
       "suite": "smoke",
