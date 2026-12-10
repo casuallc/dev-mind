@@ -1,5 +1,6 @@
 // CAP-119 FR-01/02 资料视图：资料列表（按状态过滤 + 标题过滤）、接收异常核查、资料详情/正文阅读入口。
 // 提交资料抽屉由页面壳持有（extra 主操作），提交成功回调本视图直接打开详情。
+// 操作列收纳高频动作（原件下载/重试解析/授权管理直达），低频动作（阅读正文/分析链/选链）仍在详情抽屉。
 import {
   useCallback,
   useEffect,
@@ -26,8 +27,16 @@ import { fmtTime } from '../../../shared/utils/format'
 import { showError } from '../../../shared/utils/showError'
 import { DRAWER_DEFAULT } from '../../../shared/utils/overlay'
 import { isAdmin } from '../../auth/authStore'
-import { listAnomalies, listMaterials, resolveAnomaly } from '../api'
-import type { AnomalyView, MaterialView } from '../types'
+import { usePermissions } from '../../auth/usePermissions'
+import {
+  downloadOriginal,
+  getMaterial,
+  listAnomalies,
+  listMaterials,
+  resolveAnomaly,
+  retryParse,
+} from '../api'
+import type { AnomalyView, MaterialView, RevisionView } from '../types'
 import { ACCESS_MODE_OPTIONS } from '../types'
 import { ClassificationTags, ParseStatusTag, SensitivityTag, ClipText } from './labels'
 import MaterialDetailDrawer from './MaterialDetailDrawer'
@@ -46,12 +55,15 @@ const MATERIAL_PROGRESS_HINT: Record<string, string> = {
   PENDING: '解析中…',
   PARSED: '已解析，可发起 AI 分析',
   PARTIAL: '部分解析，可发起分析',
-  FAILED: '解析失败，详情页可重试',
+  FAILED: '解析失败，可重试',
 }
 
 export default function MaterialsView({ ref }: { ref?: Ref<MaterialsViewHandle> }) {
   // 接收异常接口仅 ADMIN 可用（其他角色一律 404），菜单操作权限不足以放行
   const canResolveAnomaly = isAdmin()
+  const { canAction } = usePermissions()
+  const canContribute = canAction('admin.knowledge.action.contribute')
+  const canManageGrant = canAction('admin.knowledge.action.manage-grant')
 
   const [rows, setRows] = useState<MaterialView[]>([])
   const [loading, setLoading] = useState(false)
@@ -59,6 +71,8 @@ export default function MaterialsView({ ref }: { ref?: Ref<MaterialsViewHandle> 
   const [keyword, setKeyword] = useState('')
   const [materialId, setMaterialId] = useState<string | null>(null)
   const [detailOpen, setDetailOpen] = useState(false)
+  const [detailTab, setDetailTab] = useState<'revisions' | 'grants'>('revisions')
+  const [rowBusyId, setRowBusyId] = useState<string | null>(null)
 
   const [anomalyOpen, setAnomalyOpen] = useState(false)
   const [anomalies, setAnomalies] = useState<AnomalyView[]>([])
@@ -86,8 +100,9 @@ export default function MaterialsView({ ref }: { ref?: Ref<MaterialsViewHandle> 
     if (canResolveAnomaly) loadAnomalies()
   }, [canResolveAnomaly, loadAnomalies])
 
-  const openMaterial = useCallback((id: string) => {
+  const openMaterial = useCallback((id: string, tab: 'revisions' | 'grants' = 'revisions') => {
     setMaterialId(id)
+    setDetailTab(tab)
     setDetailOpen(true)
   }, [])
 
@@ -112,6 +127,43 @@ export default function MaterialsView({ ref }: { ref?: Ref<MaterialsViewHandle> 
       })
       .catch((e) => showError(e, '核查异常失败'))
   }
+
+  /** 行内动作需修订对象（列表行不含修订），先取详情拿最新修订再执行。 */
+  const withLatestRevision = async (
+    row: MaterialView,
+    act: (revision: RevisionView) => Promise<void>,
+  ) => {
+    setRowBusyId(row.id)
+    try {
+      const d = await getMaterial(row.id)
+      const latest = [...d.revisions].sort((a, b) => b.revisionNo - a.revisionNo)[0]
+      if (!latest) {
+        message.warning('该资料暂无修订')
+        return
+      }
+      await act(latest)
+    } catch (e) {
+      showError(e, '操作失败')
+    } finally {
+      setRowBusyId(null)
+    }
+  }
+
+  const onDownloadRow = (row: MaterialView) =>
+    void withLatestRevision(row, async (revision) => {
+      if (!revision.attachmentId) {
+        message.info('最新版无原件附件（纯文本录入）')
+        return
+      }
+      await downloadOriginal(revision)
+    })
+
+  const onRetryParseRow = (row: MaterialView) =>
+    void withLatestRevision(row, async (revision) => {
+      const run = await retryParse(revision.id)
+      message.success(`已重新解析：${run.artifact.status}`)
+      load()
+    })
 
   const columns: ColumnsType<MaterialView> = [
     { title: '标题', dataIndex: 'title', render: (v: string) => <ClipText text={v} max={80} /> },
@@ -172,11 +224,36 @@ export default function MaterialsView({ ref }: { ref?: Ref<MaterialsViewHandle> 
     {
       title: '操作',
       key: 'op',
-      width: 90,
+      width: 210,
       render: (_, r) => (
-        <Button type="link" style={{ padding: 0 }} onClick={() => openMaterial(r.id)}>
-          详情
-        </Button>
+        <Space size={0} wrap>
+          <Button type="link" style={{ padding: 0 }} onClick={() => openMaterial(r.id)}>
+            详情
+          </Button>
+          <Button
+            type="link"
+            style={{ padding: 0 }}
+            loading={rowBusyId === r.id}
+            onClick={() => onDownloadRow(r)}
+          >
+            原件
+          </Button>
+          {canContribute && r.parseStatus === 'FAILED' && (
+            <Button
+              type="link"
+              style={{ padding: 0 }}
+              loading={rowBusyId === r.id}
+              onClick={() => onRetryParseRow(r)}
+            >
+              重试解析
+            </Button>
+          )}
+          {canManageGrant && (
+            <Button type="link" style={{ padding: 0 }} onClick={() => openMaterial(r.id, 'grants')}>
+              授权
+            </Button>
+          )}
+        </Space>
       ),
     },
   ]
@@ -184,7 +261,8 @@ export default function MaterialsView({ ref }: { ref?: Ref<MaterialsViewHandle> 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0 }}>
       <Typography.Paragraph type="secondary" style={{ marginBottom: 8 }}>
-        资料是知识的原料。点「详情」按顶部流水线推进：AI 分析 → 候选转草稿 → 到「知识库」页签提交审核发布。
+        资料是知识的原料。操作列可直接下载原件、重试解析、管理授权；点「详情」按顶部流水线推进：AI 分析 →
+        候选转草稿 → 到「知识库」页签提交审核发布。
       </Typography.Paragraph>
       <div style={{ display: 'flex', gap: 8, marginBottom: 12, flexWrap: 'wrap' }}>
         <Input.Search
@@ -231,6 +309,7 @@ export default function MaterialsView({ ref }: { ref?: Ref<MaterialsViewHandle> 
         materialId={materialId}
         open={detailOpen}
         onClose={() => setDetailOpen(false)}
+        initialTab={detailTab}
       />
 
       <Drawer
