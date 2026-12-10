@@ -97,9 +97,12 @@ class GitRepoSyncServiceFetchTest {
         int fetchCalls = 0;
         int cloneCalls = 0;
         int resetCalls = 0;
+        int ffCalls = 0;
         /** 置 true 模拟远端 force push：ff 失败，走 checkoutReset 兜底 */
         boolean ffFails = false;
         boolean resetFails = false;
+        /** 模拟当前检出的分支；null = 游离 HEAD（detached） */
+        String checkedOutBranch;
 
         StubGitRemoteOps() {
             // 全部网络方法已覆盖，出口路由器永不触达——传空 ObjectProvider 即可
@@ -140,7 +143,15 @@ class GitRepoSyncServiceFetchTest {
         }
 
         @Override
+        public GitResult currentBranch(String repoPath) {
+            return checkedOutBranch == null
+                    ? new GitResult(false, "fatal: ref HEAD is not a symbolic ref")
+                    : new GitResult(true, checkedOutBranch);
+        }
+
+        @Override
         public GitResult ffOnly(String repoPath, String upstreamRef) {
+            ffCalls++;
             return ffFails ? new GitResult(false, "Not possible to fast-forward")
                     : new GitResult(true, "");
         }
@@ -164,6 +175,7 @@ class GitRepoSyncServiceFetchTest {
         e.setStatus(GitRepositoryEntity.STATUS_ACTIVE);
         e.setDefaultBranch(defaultBranch);
         e.setDefaultBranchManual(manual);
+        gitOps.checkedOutBranch = defaultBranch;
         return gitRepos.add(e);
     }
 
@@ -271,6 +283,34 @@ class GitRepoSyncServiceFetchTest {
         service.fetchOne(repo.getId());
 
         assertEquals(0, gitOps.resetCalls);
+    }
+
+    @Test
+    void fetchWithDetachedHeadResetsInsteadOfFfOnly() throws IOException {
+        // 194 dev-mind 实炸：克隆被手工 checkout 旧提交进入游离 HEAD，ff-only 只移动
+        // 游离的 HEAD、本地分支引用原地踏步且返回成功——提交日志读本地分支永远停在旧提交。
+        // 检出状态不对时必须跳过 ff 直接 checkoutReset 重置对齐
+        GitRepositoryEntity repo = newReadyRepo("main", false);
+        gitOps.checkedOutBranch = null; // 游离 HEAD
+
+        service.fetchOne(repo.getId());
+
+        assertEquals(0, gitOps.ffCalls);
+        assertEquals(1, gitOps.resetCalls);
+        assertNull(gitRepos.store.get(repo.getId()).getLastFetchError());
+    }
+
+    @Test
+    void fetchWithOtherBranchCheckedOutResets() throws IOException {
+        // HEAD 停在非默认分支：ff 会快进错误的分支，同样须重置回默认分支
+        GitRepositoryEntity repo = newReadyRepo("main", false);
+        gitOps.checkedOutBranch = "feature/x";
+
+        service.fetchOne(repo.getId());
+
+        assertEquals(0, gitOps.ffCalls);
+        assertEquals(1, gitOps.resetCalls);
+        assertNull(gitRepos.store.get(repo.getId()).getLastFetchError());
     }
 
     @Test

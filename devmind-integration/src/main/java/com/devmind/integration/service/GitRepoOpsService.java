@@ -70,7 +70,8 @@ public class GitRepoOpsService {
         GitRepositoryEntity repo = requireRepo(id);
         Path path = requireGitDir(repo);
         String ref = resolveBranch(repo, branch);
-        String logRef = ref == null ? null : resolveExistingRef(path, ref);
+        String logRef = ref == null ? null : resolveExistingRef(path, ref,
+                GitRepositoryEntity.SOURCE_CLONE.equals(repo.getSourceType()));
         int p = page == null || page < 0 ? 0 : page;
         int s = size == null || size <= 0 ? DEFAULT_SIZE : Math.min(size, MAX_SIZE);
         String kw = keyword == null ? "" : keyword.strip().toLowerCase(Locale.ROOT);
@@ -289,21 +290,30 @@ public class GitRepoOpsService {
 
     /**
      * 解析出实际存在的 ref：CLONE 克隆的远端分支只在 origin/&lt;branch&gt; 有引用
-     * （本地未 checkout 过时没有本地分支），先验本地名再退 origin/ 前缀。
+     * （本地未 checkout 过时没有本地分支），须回退 origin/ 前缀。
+     *
+     * <p>CLONE 只读镜像优先 origin/&lt;ref&gt;：origin/* 每次 fetch 必刷新，而本地分支
+     * 只在检出状态正常时才被 ff 移动（HEAD 游离/检出他枝时本地分支可能长期落后，
+     * 194 dev-mind 实炸）；LOCAL 本地路径仓是用户工作目录，本地分支才是真相，保持
+     * 本地优先。</p>
      */
-    private static String resolveExistingRef(Path path, String ref) {
-        GitCli.Result local = GitCli.run(path, GIT_TIMEOUT_SEC,
-                "git", "rev-parse", "--verify", "--quiet", ref);
-        if (local.exitCode() == 0) {
-            return ref;
+    private static String resolveExistingRef(Path path, String ref, boolean preferRemote) {
+        String remoteRef = "origin/" + ref;
+        String first = preferRemote ? remoteRef : ref;
+        String second = preferRemote ? ref : remoteRef;
+        if (refExists(path, first)) {
+            return first;
         }
-        GitCli.Result remote = GitCli.run(path, GIT_TIMEOUT_SEC,
-                "git", "rev-parse", "--verify", "--quiet", "origin/" + ref);
-        if (remote.exitCode() == 0) {
-            return "origin/" + ref;
+        if (refExists(path, second)) {
+            return second;
         }
         throw new DevMindException(ErrorCode.BAD_REQUEST,
                 "分支在本地克隆中不存在: " + ref + "（请先抓取刷新）");
+    }
+
+    private static boolean refExists(Path path, String ref) {
+        return GitCli.run(path, GIT_TIMEOUT_SEC,
+                "git", "rev-parse", "--verify", "--quiet", ref).exitCode() == 0;
     }
 
     /** %x1f 分隔五段：sha / 作者名 / 作者邮箱 / 时间 / 主题；空输出 = 空列表。 */

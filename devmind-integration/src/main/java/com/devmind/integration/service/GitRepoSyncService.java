@@ -242,21 +242,31 @@ public class GitRepoSyncService {
                 }
             }
             // 本地检出分支不随 fetch 移动：快进到 origin/<默认分支>，供扫描/构建读到最新代码。
-            // 非快进（远端 force push / 默认分支漂移致历史分叉）时 ff 永不恢复，只读镜像
-            // 直接重置对齐远端；重置也失败则记 lastFetchError 让 UI 可见（工作区仍是旧代码）
+            // ff-only 作用于当前检出的 HEAD——HEAD 游离（detached）或停在其他分支时只移动
+            // HEAD、本地分支引用原地踏步且返回成功（194 dev-mind 实炸：克隆被手工 checkout
+            // 旧提交进入游离 HEAD，本地 master 落后远端 546 个提交而抓取日志全绿）——
+            // 检出状态不对时跳过 ff 直接重置对齐。非快进（远端 force push / 默认分支漂移致
+            // 历史分叉）时 ff 永不恢复，只读镜像直接重置对齐远端；重置也失败则记
+            // lastFetchError 让 UI 可见（工作区仍是旧代码）
             String fetchError = null;
             if (repo.getDefaultBranch() != null && !repo.getDefaultBranch().isBlank()) {
                 String branch = repo.getDefaultBranch().trim();
-                GitRemoteOps.GitResult ff = gitOps.ffOnly(repo.getLocalPath(), "origin/" + branch);
+                GitRemoteOps.GitResult cur = gitOps.currentBranch(repo.getLocalPath());
+                boolean onDefaultBranch = cur.ok() && cur.output() != null
+                        && branch.equals(cur.output().trim());
+                GitRemoteOps.GitResult ff = onDefaultBranch
+                        ? gitOps.ffOnly(repo.getLocalPath(), "origin/" + branch)
+                        : new GitRemoteOps.GitResult(false, "HEAD 未检出默认分支 " + branch
+                                + "（当前: " + (cur.ok() ? cur.output().trim() : "游离 detached") + "）");
                 if (!ff.ok()) {
                     GitRemoteOps.GitResult reset = gitOps.checkoutReset(repo.getLocalPath(),
                             branch, "origin/" + branch);
                     if (reset.ok()) {
-                        log.warn("默认分支非快进（疑似远端 force push），已重置对齐远端: gitRepoId={} branch={}",
-                                repo.getId(), branch);
+                        log.warn("默认分支未随远端对齐（{}），已重置对齐远端: gitRepoId={} branch={}",
+                                ff.output(), repo.getId(), branch);
                     } else {
                         fetchError = truncate("本地检出对齐 origin/" + branch + " 失败: " + reset.output(), 1000);
-                        log.warn("默认分支非快进且重置失败: gitRepoId={} branch={} err={}",
+                        log.warn("默认分支重置对齐远端失败: gitRepoId={} branch={} err={}",
                                 repo.getId(), branch, reset.output());
                     }
                 }
