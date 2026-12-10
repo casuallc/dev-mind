@@ -11,6 +11,43 @@
 
 <!-- 可选：在此人工起草下一版公告，打包时优先转正并清空；留空则按提交记录自动生成。 -->
 
+## [0.1.0-20261211+6fada70] - 2026-12-11
+
+- 提交：6fada70
+
+### 新增
+
+- **agent**：覆盖 Go Runner 忙碌与强制升级回归（0278a22）
+- **frontend**：支持 Go Runner 六槽管理与界面升级（e09f2da）
+- **agent**：一键安装切换 Go Runner 与原生服务（9aacf80）
+- **agent**：支持 Go Runner 校验换包与失败回滚（4d3baa6）
+- **agent**：支持 Go Runner 六平台包托管与升级指令（2a07d6a）
+
+## [0.1.0-20261210+4bbef81] - 2026-12-10
+
+- 提交：4bbef81
+- 关联：CAP-73
+
+### 新增
+
+- **e2e**：新增 CAP-73 真实 Spring 与 Go runner 验证链回归（9c0a376）
+- **runner**：实现 CAP-73 开发中验证链并推进 Go 协议至 v27（57782f4）
+- **attachment**：会话与问答附件自动标记来源（f6f116b）
+- **runner**：实现 Go v26 终端工作区——terminal_ws_prepare 物化并持久化绑定、workspace_file_write 受限直写（乐观锁/256KiB/.git 与符号链接拒绝）、绑定工作区终端写档策略与重定向，释放即解绑；待 v22 补齐后随 v27 上报激活（3a72988）
+- **runner**：实现 Go v27 隧道人工重建——tunnel_reset 经控制通道触发断开重连，未连接期信号幂等丢弃（b17d5af）
+- **runner**：开放 Go v21 出口隧道——execShell 模式上报 v21 自动起隧道，新增 regression.tunnel-egress-relay 隔离回归（SOCKS relay/规则快照/拒连），隔离实例 egress 端口改动态分配（91ea64f）
+- **knowledge**：资料列表新增删除入口，确认弹窗对齐项目删除交互（847476f）
+- **knowledge**：资料删除接口，级联清理修订/产物/分析任务/授权与孤儿原件（1c64f9f）
+
+### 优化
+
+- **knowledge**：资料详情对齐项目详情样式，分析结果迁入抽屉页签消除双层弹窗（61590ed）
+
+### 修复
+
+- **runner**：修复嵌套 os.Root 相对路径导致的工作目录解析错误（77e43ad）
+- **integration**：修复克隆仓 HEAD 游离时提交日志停在旧提交——抓取对齐前校验检出分支（游离/检出他枝跳过 ff-only 直接 checkoutReset 重置），提交日志解析 CLONE 镜像优先 origin/ 远端引用（194 dev-mind 本地 master 落后 546 提交实炸）（3154b30）
+
 ## [0.1.0-20261210+64c4ce6] - 2026-12-10
 
 - 提交：64c4ce6
