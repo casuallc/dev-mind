@@ -12,6 +12,8 @@ import {
   ToolOutlined,
 } from '@ant-design/icons'
 import ReactMarkdown from 'react-markdown'
+import type { Components } from 'react-markdown'
+import remarkGfm from 'remark-gfm'
 import type { ChatEvent, ChatImageAttachment } from './types'
 import { isImageAttachment } from '../attachments/api'
 import { attachmentRawUrl } from '../attachments/url'
@@ -514,11 +516,24 @@ const ChatItemView = memo(function ChatItemView({ item, sessionModel, speaker, o
  * hook 规则。流式期间正文每 ~120ms 变一次，useDeferredValue 让 React 跳过中间帧——长回答
  * 反复重解析 Markdown 才是真的卡（气泡内容本身是原地累积的，不是每次重建）。
  */
+// GFM 表格配横向滚动容器（样式复用 .doc-md 全局规则），窄屏不撑破气泡
+const CHAT_MD_COMPONENTS: Components = {
+  table: ({ node, ...props }) => {
+    void node
+    return (
+      <div className="md-table-wrap">
+        <table {...props} />
+      </div>
+    )
+  },
+}
+
 function AssistantBody({ text, streaming }: { text: string; streaming?: boolean }) {
   const deferred = useDeferredValue(text)
   return (
     <div className="doc-md chat-md">
-      <ReactMarkdown>{deferred}</ReactMarkdown>
+      {/* remark-gfm：表格/删除线等 GFM 扩展，与全站 Markdown.tsx 阅读口径一致 */}
+      <ReactMarkdown remarkPlugins={[remarkGfm]} components={CHAT_MD_COMPONENTS}>{deferred}</ReactMarkdown>
       {streaming && <span className="chat-cursor" />}
     </div>
   )
