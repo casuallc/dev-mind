@@ -271,7 +271,7 @@ func (r Repository) validateRemote() error {
 		if r.Token == "" {
 			return nil
 		}
-		return errors.New("Git token requires an HTTPS remote")
+		return errors.New("Git token requires an HTTP(S) remote")
 	}
 	u, err := url.Parse(r.RemoteURL)
 	if err == nil && u.Scheme == "file" && u.Host == "" && u.User == nil &&
@@ -280,15 +280,17 @@ func (r Repository) validateRemote() error {
 		if r.Token == "" {
 			return nil
 		}
-		return errors.New("Git token requires an HTTPS remote")
+		return errors.New("Git token requires an HTTP(S) remote")
 	}
 	if err != nil || u.Hostname() == "" || u.RawQuery != "" || u.Fragment != "" ||
 		(u.Scheme != "https" && u.Scheme != "http" && u.Scheme != "ssh") ||
 		(u.User != nil && (u.Scheme != "ssh" || u.User.String() != u.User.Username())) {
 		return errors.New("use an absolute local path, a local file URL, or an HTTP(S)/SSH Git URL without embedded credentials")
 	}
-	if r.Token != "" && u.Scheme != "https" {
-		return errors.New("Git token requires an HTTPS remote")
+	// Match the Java runner's intranet GitLab compatibility. Plain HTTP does not
+	// protect the token in transit, so HTTPS remains strongly recommended.
+	if r.Token != "" && u.Scheme != "https" && u.Scheme != "http" {
+		return errors.New("Git token requires an HTTP(S) remote")
 	}
 	return nil
 }

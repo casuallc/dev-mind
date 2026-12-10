@@ -2,10 +2,14 @@ package workspace
 
 import (
 	"context"
+	"encoding/base64"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 func TestRepositoryLocalFileURL(t *testing.T) {
@@ -21,6 +25,48 @@ func TestRepositoryLocalFileURL(t *testing.T) {
 		if err := repo.validateRemote(); err == nil {
 			t.Errorf("accepted invalid file remote %q", repo.RemoteURL)
 		}
+	}
+}
+
+func TestRepositoryTokenRemoteSchemes(t *testing.T) {
+	for _, remote := range []string{"http://gitlab.example.test/team/repo.git", "https://gitlab.example.test/team/repo.git"} {
+		if err := (Repository{RemoteURL: remote, Token: "fixture"}).validateRemote(); err != nil {
+			t.Errorf("rejected token-authenticated remote %q: %v", remote, err)
+		}
+	}
+	for _, remote := range []string{"ssh://git@gitlab.example.test/team/repo.git", "file:///repo/example.git", repositoryFixture(t)} {
+		if err := (Repository{RemoteURL: remote, Token: "fixture"}).validateRemote(); err == nil {
+			t.Errorf("accepted token-authenticated non-HTTP remote %q", remote)
+		}
+	}
+}
+
+func TestNetworkGitSendsHTTPToken(t *testing.T) {
+	const token = "test-only-token"
+	want := "Basic " + base64.StdEncoding.EncodeToString([]byte("oauth2:"+token))
+	authorization := make(chan string, 1)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		select {
+		case authorization <- req.Header.Get("Authorization"):
+		default:
+		}
+		http.NotFound(w, req)
+	}))
+	defer server.Close()
+	t.Setenv("NO_PROXY", "127.0.0.1,localhost")
+	t.Setenv("no_proxy", "127.0.0.1,localhost")
+	repo := Repository{RemoteURL: server.URL + "/repo.git", Token: token}
+	_, err := repo.networkGit(context.Background(), 5*time.Second, t.TempDir(), "ls-remote", repo.RemoteURL)
+	if err == nil {
+		t.Fatal("fixture Git remote unexpectedly succeeded")
+	}
+	select {
+	case got := <-authorization:
+		if got != want {
+			t.Fatalf("unexpected Git authorization scheme or credential")
+		}
+	default:
+		t.Fatal("HTTP Git remote did not receive the scoped authorization header")
 	}
 }
 
