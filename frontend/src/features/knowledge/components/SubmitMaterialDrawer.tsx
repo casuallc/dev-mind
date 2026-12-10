@@ -312,9 +312,10 @@ export default function SubmitMaterialDrawer({ open, onClose, onSubmitted }: Pro
           />
         </Form.Item>
 
-        {/* CAP-120 FR-04 高级选项默认折叠：来源信息 / 分析链 / 权限类字段按需展开 */}
+        {/* CAP-120 FR-04 高级选项默认折叠：来源信息 / 分析链 / 权限类字段按需展开；
+            用带边框面板（非 ghost）让它在表单里读作一个独立小节 */}
         <Collapse
-          ghost
+          style={{ marginBottom: 24 }}
           items={[
             {
               key: 'advanced',
