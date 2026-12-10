@@ -15,8 +15,9 @@
 | 部署配置 | steps=[远端备份(backup/dm_backup), 上传并触发自部署(deploy/dm_deploy_stage)]；rollbackSteps=[触发远端回滚(dm_rollback_stage)] |
 | 节点 4 代理 | proxyUrl=http://127.0.0.1:8443，scopes=git,exec（本机 GitHub 直连间歇性超时，必须走代理） |
 
-runner-194（WinSW 服务 devmind-agent-194，LocalSystem）的 `agent.properties` 已配
+runner-194（原生 Windows 服务 `devmind-agent-go`，运行账号 `.\kingdee`）的 `runner.json` 已配
 `execShell=Git bash` 与 `execAllowlist`（bash/ssh/scp/systemctl/systemd-run/tar/mv/cp/rm/…）。
+Java WinSW 服务 `devmind-agent-194` 仅保留为 Stopped/Manual 的手工回滚体，不再承接构建或部署。
 
 ## 操作路径
 
@@ -38,7 +39,7 @@ stop/解包/换 bin·libs·ui·runner·lab·config（**跳过 application-local.
 
 ## 踩过的坑（后续维护必读）
 
-- **LocalSystem ssh**：必须 `export HOME=/c/Users/kingdee` **且** PATH 前置 `/c/Program Files/Git/usr/bin`
+- **服务账号 SSH**：当前 Go 服务以 `.\kingdee` 运行，必须 `export HOME=/c/Users/kingdee` **且** PATH 前置 `/c/Program Files/Git/usr/bin`
   ——System32 OpenSSH 不认 MSYS 形态 HOME 会报 Host key verification failed；模板再显式传
   `-o UserKnownHostsFile=$HOME/.ssh/known_hosts -i $HOME/.ssh/id_ed25519 -o StrictHostKeyChecking=accept-new`（SSHOPT 变量）。
 - **execAllowlist 逐行校验含 heredoc 终止符行**：终止符取名 `bash_eof` 之类以允许前缀开头（首 token startsWith 匹配），或整段避免 heredoc。
@@ -54,7 +55,7 @@ stop/解包/换 bin·libs·ui·runner·lab·config（**跳过 application-local.
 | 现象 | 查 |
 |---|---|
 | 构建 fetch 失败 | 节点 4 代理是否还在（`curl -x http://127.0.0.1:8443 https://github.com`） |
-| 部署步骤 allowlist 报错 | runner-194 `agent.properties` execAllowlist；改后须重启服务（平台强制升级） |
+| 部署步骤 allowlist 报错 | runner-194 `runner.json` execAllowlist；改后须重启 `devmind-agent-go` 服务（CAP-121 起可从节点界面升级 Go runner） |
 | 部署单 SUCCESS 但版本没换 | `.deploy-incoming/result`、`journalctl -u 'devmind-selfdeploy*'` |
 | 平台起不来 | `journalctl -u dev-mind`、`logs/dev-mind.log`；手工回滚=`/api/deployments` 建单用 dm_rollback_stage + backup 路径 |
 
