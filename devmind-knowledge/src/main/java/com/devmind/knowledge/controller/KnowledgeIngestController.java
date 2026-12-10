@@ -169,6 +169,12 @@ public class KnowledgeIngestController {
         return gateway.material(id);
     }
 
+    /** 资料删除：管理方（ADMIN/维护人/MANAGE 授权）可删，排队/执行中分析任务未结束时 409。 */
+    @DeleteMapping("/materials/{id}")
+    public void deleteMaterial(@PathVariable String id) {
+        ingest.deleteMaterial(id);
+    }
+
     @GetMapping("/material-revisions/{id}")
     public RevisionView revision(@PathVariable String id) {
         return gateway.revision(id);

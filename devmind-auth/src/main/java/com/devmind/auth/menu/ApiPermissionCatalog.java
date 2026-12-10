@@ -113,6 +113,8 @@ public final class ApiPermissionCatalog {
                     "admin.knowledge.action.contribute"),
             rule("POST", "/api/knowledge-ingest/material-revisions/*/analysis-runs",
                     "admin.knowledge.action.contribute"),
+            // 资料删除：API 层要贡献权限，服务层再按 ADMIN/维护人/MANAGE 授权收口
+            rule("DELETE", "/api/knowledge-ingest/materials/*", "admin.knowledge.action.contribute"),
             // FR-19 批量分析：发起与重试都需要贡献权限；查询按创建人过滤（服务层），不额外收紧
             rule("POST", "/api/knowledge-ingest/analysis-batches",
                     "admin.knowledge.action.contribute"),

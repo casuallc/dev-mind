@@ -10,4 +10,5 @@ public interface KnowledgeSubmissionRepository extends JpaRepository<KnowledgeSu
     Optional<KnowledgeSubmissionEntity> findBySourceInstanceIdAndSubmissionKey(String sourceInstanceId, String submissionKey);
     List<KnowledgeSubmissionEntity> findAllByOrderByReceivedAtDesc();
     List<KnowledgeSubmissionEntity> findByStatusOrderByReceivedAtDesc(String status);
+    void deleteByMaterialId(String materialId);
 }
