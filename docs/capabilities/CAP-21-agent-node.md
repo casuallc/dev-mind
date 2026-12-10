@@ -6,7 +6,7 @@
 
 平台部署在 Linux 服务器后，仍能调度 **Windows 开发机上的 Claude Code 等 agent** 开启会话。
 Windows 办公机普遍在 NAT/防火墙后、入站不可达，因此采用**反向连接**模式：
-节点侧跑一个轻量 **agent runner**（Java 瘦 jar），主动以 WebSocket 长连接注册到服务端，
+节点侧跑一个轻量 **Go agent runner**（CAP-121 起），主动以 WebSocket 长连接注册到服务端，
 服务端经此连接下发会话指令，runner 在本地拉起 agent 子进程并把**解析好的事件流**回传。
 
 ```
@@ -17,8 +17,9 @@ Windows 办公机普遍在 NAT/防火墙后、入站不可达，因此采用**�
 `CliEventParser`，claude stream-json 的 schema 接触点只在 runner 一侧，CLI 版本升级
 不需要动服务端；服务端只面对稳定的内部 `SessionEvent` 协议，对 CLI 细节无感。
 
-**runner = Java 瘦 jar**（已定）：不换语言——事件解析在 runner 意味着解析器是 runner 的
-核心资产，直接复用 Java 实现避免双端各维护一份。节点机装 JRE 21 即可（jlink 免安装包属后续）。
+**runner = Go 单二进制（CAP-121 起）**：节点无需 JRE/Go 运行时，支持 Windows、Linux、macOS
+及 amd64/arm64。事件解析与控制协议由 Go 执行体实现；历史 Java 瘦 jar 仅保留手工回滚，
+不再作为新建节点或后续功能扩展入口。
 
 ## 2. 功能需求
 
@@ -58,17 +59,13 @@ Windows 办公机普遍在 NAT/防火墙后、入站不可达，因此采用**�
   `GET /api/agent-nodes/{id}/install-script?os=windows|linux&token=` 服务端生成
   （`AgentInstallScripts` 单一来源；`?token=` 节点 token 自证且归属校验，登录态无 token 给参数化版；
   serverUrl/downloadUrl 随请求入口推导，优先 X-Forwarded-Proto/Host 兼容反代），也可直接下载脚本文件。
-  脚本流程 = 解析 java(21+) → 下载 runner 包 → 写 agent.properties → **默认注册系统服务**
-  （2026-10-10 起：Windows 经 WinSW 注册服务（自动下载，`-WinSwUrl`/`WINSW_URL` 可离线覆盖）、
-  Linux 写 systemd unit `devmind-agent.service` 并 `enable --now`，均注入
-  `DEVMIND_RUNNER_SERVICE=1` 承接自升级退出码 42）；无管理员/root 权限自动降级后台常驻
-  （Windows `Start-Process -WindowStyle Hidden`，Linux `nohup`，日志落 runner.log），
-  `--no-service` / `-NoService` 可强制后台模式。**https 自签证书部署**（2026-10-10 起）：
-  页面为 https 时一条命令自动带降级兜底（`curl` 失败重试 `-k`、ps1 try/catch 后置
-  `ServerCertificateValidationCallback`）；脚本内下载 runner 包同样校验失败自动降级并提示，
-  随后自动给 agent.properties 写入 `insecure=true` 承接 runner 运行期 wss/https 全链路
-  （`--insecure` / `-Insecure` 可显式强制）。CA 签名站点不受影响。
-- **FR-08 runner 瘦包**：独立可执行 jar（只含 session runtime 依赖子集 + WS 客户端），
+  脚本流程（CAP-121 起）= 探测 amd64/arm64 → 下载对应 Go runner 包 → 写 runner.json 与独立
+  runner.token → **默认注册原生系统服务**（Windows SCM `New-Service` / `sc.exe`，Linux systemd
+  `devmind-agent.service`）；无管理员/root 权限自动降级后台常驻，`--no-service` / `-NoService`
+  可强制后台。自签或私有 CA 站点通过 `-CAFile` / `--ca-file` 显式提供 PEM，安装器把它复制为
+  `ca.pem`，同时用于包下载和 runner 运行期 WSS 校验；不再自动生成 Java `insecure=true` 或关闭
+  TLS 校验。2026-10-10 前的 Java/WinSW/agent.properties 安装器仅为历史记录，不再是新建节点入口。
+- **FR-08 历史 Java runner 瘦包（仅供回滚，不再扩展）**：独立可执行 jar（只含 session runtime 依赖子集 + WS 客户端），
   `java -jar devmind-agent-runner.jar [agent.properties]` 启动（args[0] 为配置文件路径，
   缺省 `./agent.properties`，properties 格式）；配置项 = serverUrl(必填) / token(必填) /
   workDir / permissionMode / executor / 项目路径映射(project.<id>) / claude 路径(claudePath) /

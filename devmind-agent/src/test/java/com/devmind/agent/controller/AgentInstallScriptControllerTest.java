@@ -64,14 +64,19 @@ class AgentInstallScriptControllerTest {
         assertTrue(resp.getHeaders().getFirst("Content-Disposition").contains("install-runner.ps1"));
         String s = body(resp);
         assertTrue(s.contains("[string]$Token = 'dmag_x'"));
-        assertTrue(s.contains("serverUrl=ws://dev.example.com:8080/ws/agent"));
+        assertTrue(s.contains("serverUrl = 'ws://dev.example.com:8080/ws/agent'"));
         assertFalse(s.contains("%DOWNLOAD_URL%"));
         assertTrue(s.contains("http://dev.example.com:8080/api/agent-nodes/runner-package/download"));
-        assertTrue(s.contains("WinSW") && s.contains("DEVMIND_RUNNER_SERVICE"));
-        // https 自签支持：-Insecure 开关 + 校验失败自动降级跳过 + 记入 agent.properties
-        assertTrue(s.contains("[switch]$Insecure"));
-        assertTrue(s.contains("ServerCertificateValidationCallback"));
-        assertTrue(s.contains("$lines += 'insecure=true'"));
+        assertTrue(s.contains("type=GO&os=windows&arch=$arch"));
+        assertTrue(s.contains("New-Service") && s.contains("sc.exe failure"));
+        assertTrue(s.contains("runner.json") && s.contains("runner.token"));
+        assertTrue(s.contains("icacls.exe $tokenPath /inheritance:r"));
+        // 私有 CA 显式配置，同时用于包下载和运行期 WSS；不再安装 Java/WinSW 或关闭 TLS 校验。
+        assertTrue(s.contains("[string]$CAFile"));
+        assertTrue(s.contains("--cacert") && s.contains("ca.pem"));
+        assertFalse(s.contains("Resolve-Java"));
+        assertFalse(s.contains("WinSW"));
+        assertFalse(s.contains("ServerCertificateValidationCallback"));
     }
 
     @Test
@@ -83,12 +88,16 @@ class AgentInstallScriptControllerTest {
                 new byte[]{resp.getBody()[0], resp.getBody()[1], resp.getBody()[2]});
         String s = body(resp);
         assertTrue(s.contains("TOKEN=\"dmag_x\""));
-        assertTrue(s.contains("systemctl") && s.contains("Environment=DEVMIND_RUNNER_SERVICE=1"));
+        assertTrue(s.contains("systemctl") && s.contains("Environment=DEVMIND_RUNNER_SERVICE_NAME=devmind-agent"));
         assertTrue(s.contains("--no-service"));
-        // https 自签支持：--insecure 开关 + curl -k 降级重试 + 记入 agent.properties
-        assertTrue(s.contains("--insecure"));
-        assertTrue(s.contains("curl -fsSLk"));
-        assertTrue(s.contains("INSECURE_LINE=\"insecure=true\""));
+        assertTrue(s.contains("type=GO&os=linux&arch=$ARCH"));
+        assertTrue(s.contains("runner.json") && s.contains("runner.token"));
+        // 私有 CA 显式配置；保留证书与主机名校验，不再写入 Java insecure=true。
+        assertTrue(s.contains("--ca-file"));
+        assertTrue(s.contains("--cacert") && s.contains("\"caFile\": \"ca.pem\""));
+        assertFalse(s.contains("curl -fsSLk"));
+        assertFalse(s.contains("insecure=true"));
+        assertFalse(s.contains("resolve_java"));
         assertFalse(s.contains("%TOKEN%"));
         assertFalse(s.contains("%SERVER_URL%"));
         assertFalse(s.contains("%DOWNLOAD_URL%"));
@@ -101,7 +110,7 @@ class AgentInstallScriptControllerTest {
         when(req.getHeader("X-Forwarded-Proto")).thenReturn("https");
         when(req.getHeader("X-Forwarded-Host")).thenReturn("dev.example.com, proxy.internal");
         String s = body(ctl.installScript(7L, "linux", "dmag_x", req));
-        assertTrue(s.contains("serverUrl=wss://dev.example.com/ws/agent"));
+        assertTrue(s.contains("\"serverUrl\": \"wss://dev.example.com/ws/agent\""));
         assertTrue(s.contains("https://dev.example.com/api/agent-nodes/runner-package/download"));
     }
 

@@ -1456,6 +1456,106 @@ echo shell-stderr >&2""")
             self.assertLess(time.monotonic(), deadline, f"项目映射会话未就绪，最后事件 {observed}")
             time.sleep(0.2)
 
+    def test_go_runner_install_script(self):
+        """CAP-121：真实 Go 包经平台一键脚本安装，使用 runner.json/tokenFile 上线。"""
+        go = os.environ.get("E2E_GO") or shutil.which("go")
+        self.assertTrue(go, "Go 未安装；也可用 E2E_GO 显式指定 go 可执行文件")
+        goos, goarch = subprocess.check_output([go, "env", "GOOS", "GOARCH"], text=True).splitlines()
+        if goos not in ("windows", "linux"):
+            self.skipTest("一键安装脚本当前只支持 windows/linux")
+        folder = self.workspace / ("go-install-" + uuid.uuid4().hex[:8])
+        folder.mkdir()
+        install_dir = folder / "installed"
+        suffix = ".exe" if goos == "windows" else ""
+        binary_name = "devmind-agent-runner-go" + suffix
+        source = folder / "source" / binary_name
+        source.parent.mkdir()
+        version = "v1.20261210.install"
+        build_env = dict(os.environ)
+        build_env.pop("HTTP_PROXY", None)
+        build_env.pop("HTTPS_PROXY", None)
+        subprocess.run([go, "build", "-ldflags", "-X main.version=" + version,
+                        "-o", str(source), "./cmd/devmind-agent-runner-go"],
+                       cwd=ROOT / "devmind-agent-runner-go", env=build_env, check=True,
+                       capture_output=True, timeout=120)
+
+        archive = io.BytesIO()
+        if goos == "windows":
+            with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED) as package:
+                package.write(source, binary_name)
+            extension = ".zip"
+        else:
+            with tarfile.open(fileobj=archive, mode="w:gz") as package:
+                package.add(source, binary_name)
+            extension = ".tar.gz"
+        filename = f"devmind-agent-runner-go-{version}-{goos}-{goarch}{extension}"
+        uploaded = self.api.upload("/agent-nodes/runner-package?type=GO", filename, archive.getvalue())
+        self.assertEqual(version, uploaded["version"])
+
+        node_id, token = self._cap104_issue_node("e2e-go-install-" + uuid.uuid4().hex[:8])
+        pid_file = install_dir / "runner.pid"
+
+        def stop_installed_runner():
+            if not pid_file.is_file():
+                return
+            pid = int(pid_file.read_text(encoding="utf-8").strip())
+            if os.name == "nt":
+                subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"], capture_output=True)
+            else:
+                try:
+                    os.kill(pid, signal.SIGTERM)
+                except ProcessLookupError:
+                    pass
+        self.addCleanup(stop_installed_runner)
+
+        query = urllib.parse.urlencode({"os": goos, "token": token})
+        script_bytes = self.api.request("GET", f"/agent-nodes/{node_id}/install-script?{query}",
+                                        response_bytes=True)
+        install_env = dict(os.environ, NO_PROXY="127.0.0.1,localhost")
+        if goos == "windows":
+            script = folder / "install-runner.ps1"
+            script.write_bytes(script_bytes)
+            powershell = shutil.which("powershell")
+            self.assertTrue(powershell, "Windows 安装 E2E 需要 powershell")
+            command = [powershell, "-ExecutionPolicy", "Bypass", "-File", str(script),
+                       "-InstallDir", str(install_dir), "-ClaudePath", str(source), "-NoService"]
+        else:
+            script = folder / "install-runner.sh"
+            script.write_bytes(script_bytes)
+            install_env["DEVMIND_INSTALL_DIR"] = str(install_dir)
+            command = ["bash", str(script), "--no-service", "--claude-path", str(source)]
+        console_log = folder / "installer.stdout.log"
+        console_err = folder / "installer.stderr.log"
+        # 后台 runner 可能继承安装进程管道；stdout/stderr 用文件而不是 capture_output，
+        # 否则 Python 等待管道 EOF，即使 PowerShell 已退出也会卡住。
+        with console_log.open("w", encoding="utf-8") as stdout, console_err.open("w", encoding="utf-8") as stderr:
+            installed = subprocess.run(command, env=install_env, stdout=stdout, stderr=stderr, timeout=120)
+        install_output = console_log.read_text(encoding="utf-8", errors="replace")
+        install_error = console_err.read_text(encoding="utf-8", errors="replace")
+        self.assertEqual(0, installed.returncode,
+                         f"安装脚本失败\nstdout={install_output}\nstderr={install_error}")
+        target = install_dir / binary_name
+        self.assertEqual(source.read_bytes(), target.read_bytes())
+        self.assertEqual(token, (install_dir / "runner.token").read_text(encoding="utf-8"))
+        settings = json.loads((install_dir / "runner.json").read_text(encoding="utf-8"))
+        self.assertEqual("workspaces", settings["workspaceRoot"])
+        self.assertEqual(str(source), settings["claudePath"])
+        self.assertEqual("runner.token", settings["tokenFile"])
+        self.assertTrue(pid_file.is_file(), "后台安装未记录 runner PID")
+
+        deadline = time.monotonic() + 90
+        while True:
+            current = next(n for n in self.api.request("GET", "/agent-nodes") if str(n["id"]) == node_id)
+            if current.get("status") == "ONLINE" and (current.get("protocolVersion") or 0) >= 2:
+                break
+            self.assertLess(time.monotonic(), deadline,
+                            f"安装后 Go runner 未上线；installer={install_output};见安装目录日志")
+            time.sleep(0.5)
+        self.assertEqual(version, current["runnerVersion"])
+        self.assertEqual("go", current["runnerKind"])
+        self.assertEqual(goarch, current["runnerArch"])
+        self.assertEqual("process", current["serviceMode"])
+
     def test_go_runner_self_upgrade(self):
         """CAP-121：真实旧/新 Go 二进制经托管包、WS 指令和独立 updater 完成换权重连。"""
         go = os.environ.get("E2E_GO") or shutil.which("go")
