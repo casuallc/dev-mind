@@ -10,6 +10,9 @@ export interface AgentNode {
   labels?: string
   capabilities?: string
   runnerVersion?: string
+  /** CAP-121：hello 显式上报的执行体类型（go）与架构；旧 runner 未上报 */
+  runnerKind?: string
+  runnerArch?: string
   /** 最近一次接入的远端地址（IP:端口），离线后保留便于排查 */
   remoteAddr?: string
   /** 平台默认执行节点：会话/项目未指定节点时调度到此（全平台至多一个） */
@@ -49,12 +52,18 @@ export interface IssuedNode {
   token: string
 }
 
-/** FR-09 服务端托管的 runner 包（全局单份，上传即替换） */
+export type RunnerOS = 'windows' | 'linux' | 'darwin'
+export type RunnerArch = 'amd64' | 'arm64'
+
+/** CAP-121 服务端托管的 Go runner 包；每个 OS/架构槽位各一份，上传即替换该槽位。 */
 export interface RunnerPackage {
   id: number
   version: string
   sha256: string
   sizeBytes: number
+  runnerKind: string
+  targetOs?: RunnerOS
+  targetArch?: RunnerArch
   originalFilename?: string
   uploadedAt?: string
   uploadedBy?: string

@@ -34,6 +34,7 @@ export default function RunIdentityCard({ node }: { node: AgentNode }) {
   const svc = node.serviceName || '<服务名>'
   const dir = node.workDir || '<runner 安装目录>'
   const isWindows = (node.os ?? '').toLowerCase().includes('windows')
+  const isGo = node.runnerKind === 'go'
 
   if (!node.runUser && !node.serviceMode) {
     return (
@@ -78,9 +79,13 @@ sc.exe stop ${svc}
 sc.exe start ${svc}`}</CmdBlock>
             <Text type="secondary" style={{ fontSize: 12 }}>
               后两条是把存量工作区/日志文件属主从 SYSTEM 收回给目标用户，否则新身份读写旧目录会失败。
-              也可改用 WinSW 配置：编辑 {dir}\bin\{svc}.xml 加 &lt;serviceaccount&gt; 块后
-              依次 stop / uninstall / install / start（效果等价）。
             </Text>
+            {!isGo && (
+              <Text type="secondary" style={{ fontSize: 12 }}>
+                也可改用历史 WinSW 配置：编辑 {dir}\bin\{svc}.xml 加 &lt;serviceaccount&gt; 块后
+                依次 stop / uninstall / install / start（效果等价）。
+              </Text>
+            )}
           </>
         )}
 
@@ -88,7 +93,7 @@ sc.exe start ${svc}`}</CmdBlock>
           <>
             <Text>裸进程模式：停掉当前 runner 进程，以目标用户登录该机器后重新拉起：</Text>
             <CmdBlock>{`# 在目标用户的会话里执行（安装目录 ${dir}）：
-java -jar devmind-agent-runner.jar agent.properties`}</CmdBlock>
+${isGo ? '.\\devmind-agent-runner-go.exe -config .\\runner.json' : 'java -jar devmind-agent-runner.jar agent.properties'}`}</CmdBlock>
           </>
         )}
 
@@ -112,7 +117,7 @@ sudo systemctl restart ${svc}`}</CmdBlock>
           <>
             <Text>裸进程模式：停掉当前 runner 进程，以目标用户重新拉起：</Text>
             <CmdBlock>{`# 在目标用户的 shell 里执行（安装目录 ${dir}）：
-nohup java -jar devmind-agent-runner.jar agent.properties >> runner.log 2>&1 &`}</CmdBlock>
+${isGo ? 'nohup ./devmind-agent-runner-go -config ./runner.json >> runner.console.log 2>&1 &' : 'nohup java -jar devmind-agent-runner.jar agent.properties >> runner.log 2>&1 &'}`}</CmdBlock>
           </>
         )}
       </Space>

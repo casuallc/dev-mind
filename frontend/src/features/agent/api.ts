@@ -86,18 +86,18 @@ export function unsetAgentNodeDefault(id: number): Promise<AgentNode> {
   return api.post<AgentNode>(`/agent-nodes/${id}/unset-default`)
 }
 
-// ---------------- FR-09 runner 包托管与手动升级 ----------------
+// ---------------- CAP-121 Go runner 六平台包托管与升级 ----------------
 
-/** 当前托管包；未上传时后端 404，调用方 catch 视为 null */
-export function getRunnerPackage(): Promise<RunnerPackage> {
-  return api.get<RunnerPackage>('/agent-nodes/runner-package')
+/** 当前全部 Go 托管包；每个 OS/架构槽位至多一条。 */
+export function listRunnerPackages(): Promise<RunnerPackage[]> {
+  return api.get<RunnerPackage[]>('/agent-nodes/runner-packages?type=GO')
 }
 
-/** 上传替换托管包；旧构建覆盖新构建后端 409，force=true 确认降级 */
+/** 上传替换文件名所标识的 Go 平台槽；旧构建覆盖新构建后端 409，force=true 确认降级。 */
 export function uploadRunnerPackage(file: File, force = false): Promise<RunnerPackage> {
   const form = new FormData()
   form.append('file', file)
-  return api.upload<RunnerPackage>(`/agent-nodes/runner-package${force ? '?force=true' : ''}`, form)
+  return api.upload<RunnerPackage>(`/agent-nodes/runner-package?type=GO${force ? '&force=true' : ''}`, form)
 }
 
 export function upgradeAgentNode(id: number, force = false): Promise<UpgradeResult> {
@@ -114,16 +114,17 @@ export function listNodeActiveSessions(id: number): Promise<NodeActiveSession[]>
   return api.get<NodeActiveSession[]>(`/agent-nodes/${id}/active-sessions`)
 }
 
-/** 管理员下载托管 jar（api client 只解 JSON，二进制走原生 fetch + blob） */
-export async function downloadRunnerPackage(): Promise<void> {
-  const res = await fetch('/api/agent-nodes/runner-package/download', {
+/** 管理员下载指定 Go 平台托管包（api client 只解 JSON，二进制走原生 fetch + blob）。 */
+export async function downloadRunnerPackage(pkg: RunnerPackage): Promise<void> {
+  const query = new URLSearchParams({ type: 'GO', os: pkg.targetOs ?? '', arch: pkg.targetArch ?? '' })
+  const res = await fetch(`/api/agent-nodes/runner-package/download?${query.toString()}`, {
     headers: { Authorization: `Bearer ${getAccessToken() ?? ''}` },
   })
   if (!res.ok) throw new Error(`下载失败: ${res.status}`)
   const blob = await res.blob()
   const a = document.createElement('a')
   a.href = URL.createObjectURL(blob)
-  a.download = 'devmind-agent-runner.jar'
+  a.download = pkg.originalFilename || `devmind-agent-runner-go-${pkg.version}-${pkg.targetOs}-${pkg.targetArch}.${pkg.targetOs === 'windows' ? 'zip' : 'tar.gz'}`
   a.click()
   URL.revokeObjectURL(a.href)
 }

@@ -31,7 +31,7 @@ import {
   disableAgentNode,
   downloadInstallScript,
   enableAgentNode,
-  getRunnerPackage,
+  listRunnerPackages,
   listAgentNodes,
   listNodeActiveSessions,
   setAgentNodeDefault,
@@ -42,6 +42,7 @@ import {
 import type { AgentNode, NodeActiveSession, RunnerPackage } from '../types'
 import ActiveSessionsCard, { activeSessionColumns } from '../components/ActiveSessionsCard'
 import RunIdentityCard, { serviceModeLabel } from '../components/RunIdentityCard'
+import { packageForNode } from '../utils/runnerPackages'
 import { installOneLiner } from '../utils/installScript'
 import { fmtTime, fmtBytes } from '../../../shared/utils/format'
 import { pageCardStyle, pageCardBodyFlexStyle, pagePaneScrollStyle } from '../../../shared/utils/pageLayout'
@@ -74,7 +75,7 @@ export default function AgentNodeDetailPage() {
   const canUpgradeNode = canAction('admin.agent-nodes.action.upgrade-node')
   const canInstallNode = canAction('admin.agent-nodes.action.install-node')
   const [nodes, setNodes] = useState<AgentNode[] | null>(null) // null=尚未加载成功过
-  const [pkg, setPkg] = useState<RunnerPackage | null>(null)
+  const [packages, setPackages] = useState<RunnerPackage[]>([])
   const [view, setView] = useState<string>('overview') // overview | config
   const permittedViews = usePermittedView(
     DETAIL_VIEWS,
@@ -92,7 +93,7 @@ export default function AgentNodeDetailPage() {
     listAgentNodes()
       .then(setNodes)
       .catch((e) => showError(e, '加载节点失败'))
-    getRunnerPackage().then(setPkg).catch(() => setPkg(null)) // 404 = 未上传
+    listRunnerPackages().then(setPackages).catch(() => setPackages([]))
   }
 
   useEffect(() => {
@@ -127,7 +128,9 @@ export default function AgentNodeDetailPage() {
     setEnvDraft(Object.entries(node?.env ?? {}).map(([k, v]) => `${k}=${v}`).join('\n'))
   }, [node?.id]) // eslint-disable-line react-hooks/exhaustive-deps
 
-  const outdated = !!(pkg && node?.runnerVersion && node.runnerVersion !== pkg.version)
+  const targetPackage = node ? packageForNode(packages, node) : undefined
+  const outdated = !!(targetPackage && node?.runnerVersion && node.runnerVersion !== targetPackage.version)
+  const isGoNode = node?.runnerKind?.toLowerCase() === 'go'
 
   const run = async (fn: () => Promise<void>) => {
     setBusy(true)
@@ -346,17 +349,17 @@ export default function AgentNodeDetailPage() {
                 )}
               </>
             )}
-            {canUpgradeNode && node.status === 'ONLINE' && (
+            {canUpgradeNode && isGoNode && node.status === 'ONLINE' && (
               <Tooltip
                 title={
-                  pkg
+                  targetPackage
                     ? outdated
-                      ? `${node.runnerVersion ?? '-'} → ${pkg.version}；有活跃会话时将推迟执行`
-                      : '已是最新版本'
-                    : '请先在节点页「Runner 包」页签上传 runner 包'
+                      ? `${node.runnerVersion ?? '-'} → ${targetPackage.version}（${targetPackage.targetOs}/${targetPackage.targetArch}）；有活跃会话时将推迟执行`
+                      : '已是对应平台的最新托管版本'
+                    : '请先在「Runner 包」页签上传该节点 OS/架构对应的 Go 包；节点还须上报 runnerArch'
                 }
               >
-                <Button icon={<RocketOutlined />} disabled={!pkg || !outdated} onClick={onUpgrade}>
+                <Button icon={<RocketOutlined />} disabled={!targetPackage || !outdated} onClick={onUpgrade}>
                   升级 runner
                 </Button>
               </Tooltip>
@@ -408,7 +411,7 @@ export default function AgentNodeDetailPage() {
                   <Descriptions.Item label="runner 版本">
                     {node.runnerVersion ? (
                       outdated ? (
-                        <Tooltip title={`可升级 → ${pkg!.version}`}>
+                        <Tooltip title={`可升级 → ${targetPackage!.version}（${targetPackage!.targetOs}/${targetPackage!.targetArch}）`}>
                           <Tag color="orange">{node.runnerVersion} · 可升级</Tag>
                         </Tooltip>
                       ) : (
@@ -417,6 +420,9 @@ export default function AgentNodeDetailPage() {
                     ) : (
                       '-'
                     )}
+                  </Descriptions.Item>
+                  <Descriptions.Item label="执行体 / 架构">
+                    {node.runnerKind ? `${node.runnerKind.toUpperCase()} / ${node.runnerArch || '未上报'}` : '未上报'}
                   </Descriptions.Item>
                   <Descriptions.Item label="工作区占用">{fmtBytes(node.workspaceBytes)}</Descriptions.Item>
                   <Descriptions.Item label="协议版本">

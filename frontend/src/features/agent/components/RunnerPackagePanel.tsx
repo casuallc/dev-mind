@@ -2,10 +2,11 @@ import { useEffect, useState } from 'react'
 import {
   Alert,
   Button,
-  Descriptions,
-  Empty,
   Modal,
   Space,
+  Table,
+  Tag,
+  Tooltip,
   Typography,
   Upload,
   message,
@@ -13,35 +14,38 @@ import {
 import { DownloadOutlined, InboxOutlined, UploadOutlined } from '@ant-design/icons'
 import {
   downloadRunnerPackage,
-  getRunnerPackage,
+  listRunnerPackages,
   uploadRunnerPackage,
 } from '../api'
-import type { RunnerPackage } from '../types'
+import type { RunnerArch, RunnerOS, RunnerPackage } from '../types'
+import { RUNNER_PACKAGE_SLOTS } from '../utils/runnerPackages'
 import { fmtTime } from '../../../shared/utils/format'
 import { pagePaneScrollStyle } from '../../../shared/utils/pageLayout'
 import { showError } from '../../../shared/utils/showError'
 import { isApiRequestError } from '../../../shared/api/error'
 import { usePermissions } from '../../auth/usePermissions'
 
+const OS_LABELS: Record<RunnerOS, string> = { windows: 'Windows', linux: 'Linux', darwin: 'macOS' }
+
+type PackageRow = { os: RunnerOS; arch: RunnerArch; pkg?: RunnerPackage }
+
 /**
- * FR-09「Runner 包」页签：服务端托管的 devmind-agent-runner.jar（全局单份，上传即替换）。
- * 上传时后端强校验包内 runner-version.txt 与 SelfUpdater，并按构建时间戳防倒退——
- * 旧构建覆盖新构建返回 409，前端弹确认框，用户确认后带 force=true 降级重传；
- * 节点升级走节点列表的「升级」按钮。
+ * CAP-121「Runner 包」页签：只管理 Go 六平台槽位，不再展示或维护历史 Java 单包。
+ * 上传从规范文件名识别版本、OS 与架构；节点列表/详情按相同平台元数据选包升级。
  */
 export default function RunnerPackagePanel() {
   const { canAction } = usePermissions()
   const canUpload = canAction('admin.agent-nodes.action.upload-package')
-  const [pkg, setPkg] = useState<RunnerPackage | null>(null)
+  const [packages, setPackages] = useState<RunnerPackage[]>([])
   const [loading, setLoading] = useState(false)
   const [file, setFile] = useState<File | null>(null)
   const [uploading, setUploading] = useState(false)
 
   const reload = () => {
     setLoading(true)
-    getRunnerPackage()
-      .then(setPkg)
-      .catch(() => setPkg(null)) // 404 = 尚未上传
+    listRunnerPackages()
+      .then(setPackages)
+      .catch((e) => showError(e, '加载 Runner 包失败'))
       .finally(() => setLoading(false))
   }
 
@@ -52,15 +56,14 @@ export default function RunnerPackagePanel() {
     setUploading(true)
     try {
       const res = await uploadRunnerPackage(file, force)
-      message.success(`已上传 runner 包 ${res.version}（旧包已替换）`)
+      message.success(`已上传 Go runner ${res.targetOs}/${res.targetArch} 包 ${res.version}`)
       setFile(null)
       reload()
     } catch (e) {
       if (!force && isApiRequestError(e) && e.status === 409) {
-        // 版本防倒退拦截：确认后强制降级重传
         Modal.confirm({
           title: '旧构建会覆盖新构建',
-          content: `${e.message}。确认要降级覆盖吗？`,
+          content: `${e.message}。确认要降级覆盖该平台槽位吗？`,
           okText: '强制覆盖',
           okButtonProps: { danger: true },
           cancelText: '取消',
@@ -74,59 +77,37 @@ export default function RunnerPackagePanel() {
     }
   }
 
+  const rows: PackageRow[] = RUNNER_PACKAGE_SLOTS.map(({ os, arch }) => ({
+    os,
+    arch,
+    pkg: packages.find((pkg) => pkg.targetOs === os && pkg.targetArch === arch),
+  }))
+
   return (
     <div style={pagePaneScrollStyle}>
       <Alert
         type="info"
         showIcon
         style={{ marginBottom: 12 }}
-        message="全局托管一份 devmind-agent-runner.jar，上传即替换。版本低于当前托管包的旧构建会被拒收（确认降级可强制覆盖）。节点机上首次手工部署后，后续在「节点列表」点「升级」即可让节点自动下载、换包、重启。"
+        message="Go runner 按 OS/架构分别托管，上传只替换对应槽位。文件名须为 devmind-agent-runner-go-<版本>-<windows|linux|darwin>-<amd64|arm64>.zip|.tar.gz；旧版 Go runner 首次需手工部署支持自升级的基线，之后即可在节点列表或详情页升级。"
       />
-      {pkg ? (
-        <Descriptions
-          bordered
-          size="small"
-          column={1}
-          style={{ maxWidth: 720, marginBottom: 16 }}
-          title="当前托管包"
-        >
-          <Descriptions.Item label="版本">{pkg.version}</Descriptions.Item>
-          <Descriptions.Item label="SHA-256">
-            <Typography.Text copyable={{ text: pkg.sha256 }} code>
-              {pkg.sha256.slice(0, 16)}…
-            </Typography.Text>
-          </Descriptions.Item>
-          <Descriptions.Item label="大小">
-            {(pkg.sizeBytes / 1024 / 1024).toFixed(2)} MB
-          </Descriptions.Item>
-          <Descriptions.Item label="原文件名">{pkg.originalFilename || '-'}</Descriptions.Item>
-          <Descriptions.Item label="上传时间">{fmtTime(pkg.uploadedAt)}</Descriptions.Item>
-          <Descriptions.Item label="上传人">{pkg.uploadedBy || '-'}</Descriptions.Item>
-        </Descriptions>
-      ) : (
-        <Empty
-          style={{ margin: '24px 0' }}
-          description={loading ? '加载中…' : '尚未上传 runner 包'}
-        />
-      )}
-      <Space direction="vertical" style={{ width: 480 }}>
-        {canUpload && (
+      {canUpload && (
+        <Space direction="vertical" style={{ width: '100%', maxWidth: 720, marginBottom: 16 }}>
           <Upload.Dragger
-            accept=".jar"
+            accept=".zip,.tar.gz,.gz"
             maxCount={1}
             beforeUpload={(f) => {
               setFile(f)
-              return false // 本地暂存，点「上传替换」才真正提交
+              return false
             }}
             onRemove={() => setFile(null)}
             fileList={file ? [{ uid: '-1', name: file.name }] : []}
           >
             <p className="ant-upload-drag-icon"><InboxOutlined /></p>
-            <p className="ant-upload-text">点击或拖拽 devmind-agent-runner.jar 到此</p>
+            <p className="ant-upload-text">点击或拖拽 Go runner 发布包到此</p>
+            <p className="ant-upload-hint">Windows 使用 .zip；Linux / macOS 使用 .tar.gz</p>
           </Upload.Dragger>
-        )}
-        <Space>
-          {canUpload && (
+          <div>
             <Button
               type="primary"
               icon={<UploadOutlined />}
@@ -134,18 +115,62 @@ export default function RunnerPackagePanel() {
               loading={uploading}
               onClick={() => doUpload(false)}
             >
-              上传替换
+              上传到对应平台
             </Button>
-          )}
-          <Button
-            icon={<DownloadOutlined />}
-            disabled={!pkg}
-            onClick={() => downloadRunnerPackage().catch((e) => showError(e))}
-          >
-            下载当前包
-          </Button>
+          </div>
         </Space>
-      </Space>
+      )}
+      <Table<PackageRow>
+        rowKey={(row) => `${row.os}-${row.arch}`}
+        loading={loading}
+        dataSource={rows}
+        pagination={false}
+        size="small"
+        scroll={{ x: 1000 }}
+        columns={[
+          { title: '系统', dataIndex: 'os', width: 100, render: (os: RunnerOS) => OS_LABELS[os] },
+          { title: '架构', dataIndex: 'arch', width: 90, render: (arch: RunnerArch) => <Tag>{arch}</Tag> },
+          {
+            title: '当前版本',
+            width: 220,
+            render: (_, row) => row.pkg?.version || <Typography.Text type="secondary">未上传</Typography.Text>,
+          },
+          {
+            title: '大小',
+            width: 100,
+            render: (_, row) => row.pkg ? `${(row.pkg.sizeBytes / 1024 / 1024).toFixed(2)} MB` : '-',
+          },
+          {
+            title: 'SHA-256',
+            width: 170,
+            render: (_, row) => row.pkg ? (
+              <Tooltip title={row.pkg.sha256}>
+                <Typography.Text copyable={{ text: row.pkg.sha256 }} code>
+                  {row.pkg.sha256.slice(0, 12)}…
+                </Typography.Text>
+              </Tooltip>
+            ) : '-',
+          },
+          { title: '上传时间', width: 170, render: (_, row) => fmtTime(row.pkg?.uploadedAt) },
+          { title: '上传人', width: 120, render: (_, row) => row.pkg?.uploadedBy || '-' },
+          {
+            title: '操作',
+            key: 'action',
+            fixed: 'right',
+            width: 90,
+            render: (_, row) => row.pkg ? (
+              <Button
+                type="link"
+                size="small"
+                icon={<DownloadOutlined />}
+                onClick={() => downloadRunnerPackage(row.pkg!).catch((e) => showError(e))}
+              >
+                下载
+              </Button>
+            ) : '-',
+          },
+        ]}
+      />
     </div>
   )
 }

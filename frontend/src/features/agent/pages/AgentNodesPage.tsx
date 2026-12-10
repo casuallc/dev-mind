@@ -17,12 +17,13 @@ import {
 import { PlusOutlined, ReloadOutlined, RocketOutlined } from '@ant-design/icons'
 import {
   createAgentNode,
-  getRunnerPackage,
+  listRunnerPackages,
   listAgentNodes,
   upgradeAgentNode,
 } from '../api'
 import type { AgentNode, IssuedNode, RunnerPackage } from '../types'
 import RunnerPackagePanel from '../components/RunnerPackagePanel'
+import { packageForNode } from '../utils/runnerPackages'
 import AuditLogsPanel from '../components/AuditLogsPanel'
 import EgressRulesPanel from '../components/EgressRulesPanel'
 import NodeFilesPanel from '../components/NodeFilesPanel'
@@ -41,7 +42,7 @@ const statusColor: Record<string, string> = {
 }
 
 /**
- * CAP-21 后台页：Agent 节点（仅 ADMIN）。页内 Segmented 五视图——「节点列表」「Runner 包」（全局托管包）、
+ * CAP-21 后台页：Agent 节点（仅 ADMIN）。页内 Segmented 五视图——「节点列表」「Runner 包」（CAP-121 Go 六平台托管包）、
  * 「出口规则」（CAP-70）、「审计日志」（CAP-71）与「文件浏览」（CAP-65，?view=files&nodeId= 直达），
  * 原独立菜单均已并入此页（旧路径 /admin/agent/package、/admin/agent/audit-logs、/admin/agent/egress-rules、
  * /admin/agent/files 重定向 ?view=…）；单节点的观测/配置/运维操作收在详情页（/admin/agent/nodes/:id）。
@@ -82,7 +83,7 @@ export default function AgentNodesPage() {
     switchView,
   )
   const [nodes, setNodes] = useState<AgentNode[]>([])
-  const [pkg, setPkg] = useState<RunnerPackage | null>(null)
+  const [packages, setPackages] = useState<RunnerPackage[]>([])
   const [loading, setLoading] = useState(false)
   const [createOpen, setCreateOpen] = useState(false)
   const [issued, setIssued] = useState<IssuedNode | null>(null)
@@ -95,7 +96,7 @@ export default function AgentNodesPage() {
       .then(setNodes)
       .catch((e) => showError(e, '加载节点失败'))
       .finally(() => setLoading(false))
-    getRunnerPackage().then(setPkg).catch(() => setPkg(null)) // 404 = 未上传
+    listRunnerPackages().then(setPackages).catch(() => setPackages([]))
   }
 
   useEffect(() => {
@@ -120,8 +121,11 @@ export default function AgentNodesPage() {
     }
   }
 
-  // 与托管包版本比对：runnerVersion 不一致 = 可升级（版本串含构建时间戳，每次构建唯一）
-  const outdatedNodes = pkg ? nodes.filter((n) => n.runnerVersion && n.runnerVersion !== pkg.version) : []
+  // CAP-121：逐节点按 Go + OS/架构选包；Java、未识别类型或缺包的平台不进入升级流程。
+  const outdatedNodes = nodes.filter((n) => {
+    const pkg = packageForNode(packages, n)
+    return !!(pkg && n.runnerVersion && n.runnerVersion !== pkg.version)
+  })
   const upgradableNodes = outdatedNodes.filter((n) => n.status === 'ONLINE')
   const [batchBusy, setBatchBusy] = useState(false)
 
@@ -155,10 +159,10 @@ export default function AgentNodesPage() {
     let force = false
     Modal.confirm({
       centered: true,
-      title: `升级全部在线旧节点（${upgradableNodes.length} 个）？`,
+      title: `升级全部在线旧 Go 节点（${upgradableNodes.length} 个）？`,
       content: (
         <Space direction="vertical" size={8}>
-          <span>有活跃会话的节点会推迟执行。</span>
+          <span>将按各节点 OS/架构选择对应托管包；有活跃会话的节点会推迟执行。</span>
           <Checkbox onChange={(e) => { force = e.target.checked }}>
             强制升级（先终止各节点的活跃会话；未推送的工作区改动 runner 会尝试 push）
           </Checkbox>
@@ -225,16 +229,18 @@ export default function AgentNodesPage() {
       width: 280,
       render: (s: string | undefined, r: AgentNode) => {
         if (!s) return '-'
-        // 与托管包版本不一致 = 可升级；离线节点只能等上线后再升
-        const outdated = pkg && s !== pkg.version
-        if (!outdated) return <Tag>{s}</Tag>
-        const tip =
-          r.status === 'ONLINE'
-            ? `可升级 → ${pkg.version}`
-            : `可升级 → ${pkg.version}（节点离线，上线后再升级）`
+        const target = packageForNode(packages, r)
+        const outdated = target && s !== target.version
+        const label = r.runnerKind?.toLowerCase() === 'go'
+          ? `${s} · Go${r.runnerArch ? `/${r.runnerArch}` : ''}`
+          : s
+        if (!outdated) return <Tag>{label}</Tag>
+        const tip = r.status === 'ONLINE'
+          ? `可升级 → ${target.version}`
+          : `可升级 → ${target.version}（节点离线，上线后再升级）`
         return (
           <Tooltip title={tip}>
-            <Tag color="orange">{s} · 可升级</Tag>
+            <Tag color="orange">{label} · 可升级</Tag>
           </Tooltip>
         )
       },
@@ -294,7 +300,7 @@ export default function AgentNodesPage() {
           <Space>
             {canUpgradeNode && outdatedNodes.length > 0 && (
               <>
-                <Tag color="orange">{outdatedNodes.length} 个节点可升级 → {pkg!.version}</Tag>
+                <Tag color="orange">{outdatedNodes.length} 个 Go 节点可升级</Tag>
                 <Button
                   icon={<RocketOutlined />}
                   loading={batchBusy}
@@ -335,7 +341,7 @@ export default function AgentNodesPage() {
       ) : (
         <>
           <Typography.Paragraph type="secondary" style={{ marginBottom: 12 }}>
-            节点 = 运行 devmind-agent-runner.jar 的远程机器。服务端不执行会话（零执行，CAP-34），务必注册节点并「设为默认」，未指定节点的会话即自动调度过去；无任何默认节点时创建会话会失败。
+            节点 = 运行 devmind-agent-runner-go 的远程机器。服务端不执行会话（零执行，CAP-34），务必注册节点并「设为默认」，未指定节点的会话即自动调度过去；无任何默认节点时创建会话会失败。
           </Typography.Paragraph>
           <FitTable<AgentNode>
             rowKey="id"
@@ -383,7 +389,7 @@ export default function AgentNodesPage() {
         </Form>
       </Modal>
 
-      <NodeCreatedModal issued={issued} pkgMissing={!pkg} onClose={() => setIssued(null)} />
+      <NodeCreatedModal issued={issued} pkgMissing={packages.length === 0} onClose={() => setIssued(null)} />
     </Card>
   )
 }

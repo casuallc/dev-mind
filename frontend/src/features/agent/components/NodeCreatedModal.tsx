@@ -44,9 +44,9 @@ export default function NodeCreatedModal({ issued, pkgMissing, onClose }: Props)
               title: '回到本页确认节点已 ONLINE',
               description: (
                 <Typography.Text type="secondary">
-                  命令会下载安装脚本并执行：检查 JDK 21+、下载 runner 包、写 agent.properties，并默认注册
-                  {isWin ? ' Windows 服务（WinSW）' : ' systemd 服务（devmind-agent）'}
-                  ——开机自启、崩溃自拉起、自升级由服务管理器接管；无{isWin ? '管理员' : ' root '}
+                  命令会下载安装脚本并执行：识别 amd64/arm64、下载对应 Go runner 包、写
+                  runner.json 与独立 token 文件，并默认注册{isWin ? '原生 Windows 服务' : ' systemd 服务（devmind-agent）'}
+                  ——开机自启、崩溃自拉起，后续可直接从节点界面升级；无{isWin ? '管理员' : ' root '}
                   权限时自动降级为后台运行（{isWin ? '-NoService' : '--no-service'} 可强制后台模式）。
                 </Typography.Text>
               ),
@@ -59,6 +59,11 @@ export default function NodeCreatedModal({ issued, pkgMissing, onClose }: Props)
             {isWin ? <WindowsOutlined /> : <CodeOutlined />} 下载脚本文件
           </Typography.Link>
           手工拷贝到目标机执行。
+        </Typography.Text>
+        <Typography.Text type="secondary" style={{ display: 'block', marginTop: 8 }}>
+          自签/私有 CA 的 HTTPS 站点：先在目标机准备 CA PEM，下载脚本后追加
+          <Typography.Text code>{isWin ? ' -CAFile <ca.pem>' : ' --ca-file <ca.pem>'}</Typography.Text>
+          执行；安装下载与 runner 的 WSS 连接都会使用该 CA，不会跳过证书校验。
         </Typography.Text>
       </>
     )
@@ -89,7 +94,7 @@ export default function NodeCreatedModal({ issued, pkgMissing, onClose }: Props)
               type="warning"
               showIcon
               style={{ marginBottom: 12 }}
-              message="尚未上传 runner 包——安装过程中的下载步骤会失败，请切到「Runner 包」页签上传。"
+              message="尚未上传 Go runner 包——请先在「Runner 包」页签上传目标 OS/架构对应的发布包，否则安装下载会失败。"
             />
           )}
           <Tabs
