@@ -173,6 +173,13 @@
       "cap": "CAP-34"
     },
     {
+      "id": "regression.go-runner-self-upgrade",
+      "test": "Regression.test_go_runner_self_upgrade",
+      "suite": "regression",
+      "owner": "agent",
+      "cap": "CAP-121"
+    },
+    {
       "id": "regression.node-file-operations",
       "test": "Regression.test_node_file_operations",
       "suite": "regression",

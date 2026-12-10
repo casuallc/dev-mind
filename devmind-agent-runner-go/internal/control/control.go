@@ -29,8 +29,13 @@ type Callbacks struct {
 
 type Link struct {
 	conn *websocket.Conn
-	out  chan protocol.Frame
+	out  chan outbound
 	done chan struct{}
+}
+
+type outbound struct {
+	frame   protocol.Frame
+	written chan struct{}
 }
 
 // Run handles the control connection until ctx is cancelled. Callbacks run
@@ -88,7 +93,7 @@ func connect(ctx context.Context, opts Options, callbacks Callbacks) (time.Durat
 		return 0, 0
 	}
 	start := time.Now()
-	l := &Link{conn: conn, out: make(chan protocol.Frame, 128), done: make(chan struct{})}
+	l := &Link{conn: conn, out: make(chan outbound, 128), done: make(chan struct{})}
 	conn.SetReadLimit(protocol.MaxFrame)
 	refreshDeadline := func() error { return conn.SetReadDeadline(time.Now().Add(50 * time.Second)) }
 	_ = refreshDeadline()
@@ -133,7 +138,7 @@ func (l *Link) writeLoop(heartbeat func() protocol.Frame) {
 	ticker := time.NewTicker(15 * time.Second)
 	defer ticker.Stop()
 	for {
-		var next protocol.Frame
+		var next outbound
 		select {
 		case next = <-l.out:
 		case <-l.done:
@@ -142,13 +147,17 @@ func (l *Link) writeLoop(heartbeat func() protocol.Frame) {
 			if l.conn.WriteControl(websocket.PingMessage, nil, time.Now().Add(writeTimeout)) != nil {
 				return
 			}
-			next = protocol.Frame{"type": "heartbeat"}
+			next.frame = protocol.Frame{"type": "heartbeat"}
 			if heartbeat != nil {
-				next = heartbeat()
+				next.frame = heartbeat()
 			}
 		}
 		_ = l.conn.SetWriteDeadline(time.Now().Add(writeTimeout))
-		if l.conn.WriteJSON(next) != nil {
+		writeErr := l.conn.WriteJSON(next.frame)
+		if next.written != nil {
+			close(next.written)
+		}
+		if writeErr != nil {
 			return
 		}
 	}
@@ -158,7 +167,7 @@ func (l *Link) writeLoop(heartbeat func() protocol.Frame) {
 // connection so the next hello can reconcile sessions with undelivered exits.
 func (l *Link) Send(f protocol.Frame) bool {
 	select {
-	case l.out <- f:
+	case l.out <- outbound{frame: f}:
 		return true
 	default:
 		l.conn.Close()
@@ -177,12 +186,34 @@ func (l *Link) SendWait(ctx context.Context, f protocol.Frame) bool {
 	default:
 	}
 	select {
-	case l.out <- f:
+	case l.out <- outbound{frame: f}:
 		return true
 	case <-l.done:
 		return false
 	case <-ctx.Done():
 		l.conn.Close()
+		return false
+	}
+}
+
+// SendSync waits until the connection's sole writer has attempted this frame.
+// Upgrade uses it to ensure the server receives the ack before the runner exits.
+func (l *Link) SendSync(ctx context.Context, f protocol.Frame) bool {
+	written := make(chan struct{})
+	message := outbound{frame: f, written: written}
+	select {
+	case l.out <- message:
+	case <-l.done:
+		return false
+	case <-ctx.Done():
+		return false
+	}
+	select {
+	case <-written:
+		return true
+	case <-l.done:
+		return false
+	case <-ctx.Done():
 		return false
 	}
 }

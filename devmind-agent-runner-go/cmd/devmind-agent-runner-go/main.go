@@ -12,6 +12,7 @@ import (
 	"syscall"
 
 	"devmind-agent-runner-go/internal/runner"
+	"devmind-agent-runner-go/internal/upgrade"
 )
 
 var version = "go-preview"
@@ -38,10 +39,20 @@ func run() error {
 	flag.IntVar(&cli.MaxConcurrent, "max-concurrent", 2, "maximum concurrent Claude processes (1–16)")
 	showVersion := flag.Bool("version", false, "print version and exit")
 	check := flag.Bool("check-config", false, "validate configuration without connecting")
+	applyUpgrade := flag.String("apply-upgrade", "", "internal: staged binary for the independent upgrade helper")
+	upgradeTarget := flag.String("upgrade-target", "", "internal: runner binary to replace")
+	upgradePID := flag.Int("upgrade-pid", 0, "internal: old runner process ID")
+	upgradeMode := flag.String("upgrade-mode", "process", "internal: process, windows-service, systemd or launchd")
+	upgradeService := flag.String("upgrade-service", "", "internal: managed service name")
+	upgradeLog := flag.String("upgrade-log", "", "internal: upgrade helper log path")
 	flag.Parse()
 	if *showVersion {
 		fmt.Println(version)
 		return nil
+	}
+	if *applyUpgrade != "" {
+		return upgrade.Apply(upgrade.ApplyOptions{Staged: *applyUpgrade, Target: *upgradeTarget, PID: *upgradePID,
+			Mode: *upgradeMode, ServiceName: *upgradeService, LogPath: *upgradeLog, Args: flag.Args()})
 	}
 	if flag.NArg() > 0 {
 		return errors.New("unexpected positional arguments")
@@ -108,6 +119,8 @@ func runConfigured(cfg settings, service string, check bool) error {
 		return nil
 	}
 	opts.WindowsService = service
+	opts.Executable = os.Args[0]
+	opts.Args = append([]string(nil), os.Args[1:]...)
 	start := func(ctx context.Context) error { return runner.Run(ctx, opts) }
 	if service != "" {
 		return runService(service, start)

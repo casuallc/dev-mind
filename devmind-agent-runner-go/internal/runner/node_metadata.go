@@ -33,6 +33,8 @@ func detectRuntimeIdentity(service, windowsService string) runtimeIdentity {
 		identity.mode = "windows-service"
 	case runtime.GOOS == "linux" && strings.TrimSpace(os.Getenv("INVOCATION_ID")) != "":
 		identity.mode = "systemd"
+	case runtime.GOOS == "darwin" && identity.name != "":
+		identity.mode = "launchd"
 	}
 	return identity
 }

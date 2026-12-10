@@ -197,6 +197,16 @@ type ExecBundle struct {
 	ID   string `json:"id"`
 }
 
+type Upgrade struct {
+	Version    string `json:"version"`
+	SHA256     string `json:"sha256"`
+	SizeBytes  int64  `json:"sizeBytes"`
+	Force      bool   `json:"force"`
+	RunnerKind string `json:"runnerKind"`
+	TargetOS   string `json:"targetOs"`
+	TargetArch string `json:"targetArch"`
+}
+
 type PackageInstall struct {
 	PackageID  int64  `json:"packageId"`
 	SHA256     string `json:"sha256"`
@@ -304,6 +314,8 @@ func DecodeCommand(data []byte) (Command, error) {
 		command.Payload = new(VerifyPack)
 	case "verify_patch":
 		command.Payload = new(VerifyPatch)
+	case "upgrade":
+		command.Payload = new(Upgrade)
 	case "pkg":
 		command.Payload = new(PackageInstall)
 	case "proc":

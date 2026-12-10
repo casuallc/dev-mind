@@ -12,6 +12,8 @@ import urllib.parse
 import uuid
 import subprocess
 import json
+import re
+import tarfile
 import threading
 import time
 import zipfile
@@ -1452,6 +1454,110 @@ echo shell-stderr >&2""")
                 break
             observed = [(ev["type"], (ev.get("content") or "")[:200]) for ev in events[-5:]]
             self.assertLess(time.monotonic(), deadline, f"项目映射会话未就绪，最后事件 {observed}")
+            time.sleep(0.2)
+
+    def test_go_runner_self_upgrade(self):
+        """CAP-121：真实旧/新 Go 二进制经托管包、WS 指令和独立 updater 完成换权重连。"""
+        go = os.environ.get("E2E_GO") or shutil.which("go")
+        self.assertTrue(go, "Go 未安装；也可用 E2E_GO 显式指定 go 可执行文件")
+        folder = self.workspace / ("go-upgrade-" + uuid.uuid4().hex[:8])
+        folder.mkdir()
+        goos, goarch = subprocess.check_output([go, "env", "GOOS", "GOARCH"], text=True).splitlines()
+        suffix = ".exe" if goos == "windows" else ""
+        binary_name = "devmind-agent-runner-go" + suffix
+        target = folder / binary_name
+        new_binary = folder / "new" / binary_name
+        new_binary.parent.mkdir()
+        old_version, new_version = "v1.20261210.0001", "v1.20261210.0002"
+        build_env = dict(os.environ)
+        build_env.pop("HTTP_PROXY", None)
+        build_env.pop("HTTPS_PROXY", None)
+        for output, version in ((target, old_version), (new_binary, new_version)):
+            subprocess.run([go, "build", "-ldflags", "-X main.version=" + version,
+                            "-o", str(output), "./cmd/devmind-agent-runner-go"],
+                           cwd=ROOT / "devmind-agent-runner-go", env=build_env, check=True,
+                           capture_output=True, timeout=120)
+
+        # updater 会脱离旧 runner 的进程树；从私有升级日志取本次新 PID，确保失败路径也清理。
+        def stop_replaced_processes():
+            # A new runner can reconnect during the helper's three-second startup
+            # probe, before its PID log line is written. Wait briefly on failure
+            # paths too, otherwise that detached process would outlive the test.
+            deadline = time.monotonic() + 6
+            pids = set()
+            while True:
+                logs = list(folder.glob(".upgrade-*/upgrade.log"))
+                for log in logs:
+                    text = log.read_text(encoding="utf-8")
+                    pids.update(int(match.group(1)) for match in re.finditer(
+                        r"(?:new runner process started|previous runner process restarted) pid=(\d+)", text))
+                if pids or not logs or time.monotonic() >= deadline:
+                    break
+                time.sleep(0.2)
+            for pid in pids:
+                if os.name == "nt":
+                    subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"], capture_output=True)
+                else:
+                    try:
+                        os.kill(pid, signal.SIGTERM)
+                    except ProcessLookupError:
+                        pass
+        self.addCleanup(stop_replaced_processes)
+
+        node_id, token = self._cap104_issue_node("e2e-go-upgrade-" + uuid.uuid4().hex[:8])
+        parsed = urllib.parse.urlsplit(self.api.base)
+        server_url = urllib.parse.urlunsplit(
+            ("wss" if parsed.scheme == "https" else "ws", parsed.netloc, "/ws/agent", "", ""))
+        config = folder / "runner.json"
+        config.write_text(json.dumps({"worklogRoot": "worklog", "gcInitialDelayMinutes": 600}),
+                          encoding="utf-8")
+        self._start_runner_process(node_id, folder, [
+            str(target), "-config", str(config), "-server-url", server_url,
+            "-workspace-root", str(folder / "workspaces"), "-claude-path", str(target),
+        ], dict(os.environ, DEVMIND_RUNNER_TOKEN=token), min_protocol=2)
+        initial = next(n for n in self.api.request("GET", "/agent-nodes") if str(n["id"]) == node_id)
+        self.assertEqual(old_version, initial["runnerVersion"])
+        self.assertEqual("go", initial["runnerKind"])
+        self.assertEqual(goarch, initial["runnerArch"])
+
+        archive = io.BytesIO()
+        if goos == "windows":
+            with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED) as package:
+                package.write(new_binary, binary_name)
+            extension = ".zip"
+        else:
+            with tarfile.open(fileobj=archive, mode="w:gz") as package:
+                package.add(new_binary, binary_name)
+            extension = ".tar.gz"
+        filename = f"devmind-agent-runner-go-{new_version}-{goos}-{goarch}{extension}"
+        uploaded = self.api.upload("/agent-nodes/runner-package?type=GO", filename, archive.getvalue())
+        self.assertEqual(new_version, uploaded["version"])
+        self.assertEqual(goos, uploaded["targetOs"])
+        self.assertEqual(goarch, uploaded["targetArch"])
+        listed = self.api.request("GET", "/agent-nodes/runner-packages?type=GO")
+        self.assertIn(uploaded["id"], [pkg["id"] for pkg in listed])
+        self.assertEqual(archive.getvalue(), self.api.download(
+            "/agent-nodes/runner-package/download?" + urllib.parse.urlencode(
+                {"type": "GO", "os": goos, "arch": goarch})))
+
+        accepted = self.api.request("POST", f"/agent-nodes/{node_id}/upgrade")
+        self.assertEqual("ACCEPTED", accepted["status"])
+        deadline = time.monotonic() + 90
+        while True:
+            current = next(n for n in self.api.request("GET", "/agent-nodes") if str(n["id"]) == node_id)
+            if current.get("status") == "ONLINE" and current.get("runnerVersion") == new_version:
+                break
+            self.assertLess(time.monotonic(), deadline, "升级后新 Go runner 未以目标版本重连；见 updater 日志")
+            time.sleep(0.5)
+        self.assertEqual("go", current["runnerKind"])
+        self.assertEqual(goarch, current["runnerArch"])
+        self.assertEqual(new_binary.read_bytes(), target.read_bytes())
+        self.assertTrue((folder / (binary_name + ".previous")).is_file(), "旧版本回滚副本缺失")
+        logs = list(folder.glob(".upgrade-*/upgrade.log"))
+        self.assertTrue(logs, "独立 updater 日志缺失")
+        deadline = time.monotonic() + 15
+        while "upgrade completed" not in logs[0].read_text(encoding="utf-8"):
+            self.assertLess(time.monotonic(), deadline, "新 runner 已重连，但 updater 未完成启动检查")
             time.sleep(0.2)
 
     def test_node_file_operations(self):

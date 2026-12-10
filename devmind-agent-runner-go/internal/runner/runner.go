@@ -53,6 +53,8 @@ type Options struct {
 	GCInitialDelay         time.Duration
 	GCInterval             time.Duration
 	Version                string
+	Executable             string
+	Args                   []string
 }
 
 type config struct {
@@ -73,6 +75,7 @@ func Run(ctx context.Context, opts Options) error {
 	r := runner{
 		config:     config{opts.Endpoint, opts.Token, opts.Claude, opts.ClaudeConfigDir, opts.MaxConcurrent},
 		workspaces: workspaces, version: opts.Version, tlsConfig: opts.TLSConfig, sessions: make(map[string]*session),
+		executable: opts.Executable, args: opts.Args,
 		workspaceRoot:          opts.WorkspaceRoot,
 		worklogRoot:            opts.WorklogRoot,
 		execAllowlist:          opts.ExecAllowlist,
@@ -114,6 +117,8 @@ type runner struct {
 	workspaceRoot     string
 	worklogRoot       string
 	version           string
+	executable        string
+	args              []string
 	tlsConfig         *tls.Config
 	transfers         *transfer.Client
 	mu                sync.Mutex
@@ -157,10 +162,15 @@ type runner struct {
 	// bindings 持久化 CAP-115 终端工作区绑定（term-/req-/sid- 键 → 聚合根目录）
 	bindings *terminalBindingStore
 	// tunnelReset 容量 1 的重建信号槽（v27 tunnel_reset）；隧道 goroutine 只在连接期消费
-	tunnelReset chan struct{}
+	tunnelReset    chan struct{}
+	upgradeRunning bool
+	runCancel      context.CancelFunc
 }
 
 func (r *runner) run(ctx context.Context) {
+	ctx, cancel := context.WithCancel(ctx)
+	r.runCancel = cancel
+	defer cancel()
 	r.execSlots = make(chan struct{}, max(1, r.maxConcurrent))
 	reconcile, cancel := context.WithTimeout(ctx, 30*time.Second)
 	report := r.workspaces.ReconcileSessions(reconcile, r.claude)
@@ -211,6 +221,7 @@ func (r *runner) connected(link *control.Link) {
 		r.sessions[id].requestStatus()
 	}
 	hello := frame{"type": "hello", "os": runtime.GOOS + " / " + runtime.GOARCH,
+		"runnerKind": "go", "runnerArch": runtime.GOARCH,
 		"capabilities": "claude", "version": r.version, "protocolVersion": r.protocolVersion(), "activeSessions": active}
 	if len(r.labels) != 0 {
 		hello["labels"] = r.labels
@@ -257,6 +268,8 @@ func (r *runner) dispatch(ctx context.Context, l *control.Link, command protocol
 			ack["error"] = "Invalid session identifier"
 		case strings.HasPrefix(f.Model, "-") || strings.HasPrefix(f.PermissionMode, "-"):
 			ack["error"] = "Invalid model or permission mode"
+		case r.upgradeRunning:
+			ack["error"] = "Runner upgrade in progress"
 		case s != nil || len(r.sessions) >= r.maxConcurrent:
 			ack["error"] = "Session already active or runner at capacity"
 		default:
@@ -292,7 +305,7 @@ func (r *runner) dispatch(ctx context.Context, l *control.Link, command protocol
 			s.cancel()
 		}
 	case "upgrade":
-		l.Send(frame{"type": "upgrade_ack", "ok": false, "reason": "Install the Go binary manually"})
+		r.startUpgrade(ctx, l, command.Payload.(*protocol.Upgrade))
 	case "exec":
 		r.startExec(ctx, l, command)
 	case "verify_push", "verify_pack", "verify_patch":

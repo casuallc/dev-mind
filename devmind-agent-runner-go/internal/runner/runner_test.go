@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -210,6 +211,9 @@ func TestControlAndClaudeSession(t *testing.T) {
 	if hello["protocolVersion"] != float64(2) {
 		t.Fatalf("unexpected protocol version: %v", hello)
 	}
+	if hello["runnerKind"] != "go" || hello["runnerArch"] != runtime.GOARCH {
+		t.Fatalf("hello omitted explicit Go runner identity: %v", hello)
+	}
 	fileRequest := frame{"type": "file", "requestId": "file-write", "root": dir,
 		"roots": []string{dir}, "path": "browse.txt", "op": "write", "content": "node content"}
 	sendFrame(t, conn, fileRequest)
@@ -231,6 +235,11 @@ func TestControlAndClaudeSession(t *testing.T) {
 		"contextManifest": manifest})
 	if nextFrame(t, conn, "launched")["ok"] != true {
 		t.Fatal("scenario chat launch rejected")
+	}
+	sendFrame(t, conn, frame{"type": "upgrade", "version": "v1", "sha256": "unused", "sizeBytes": 1,
+		"runnerKind": "go", "targetOs": runtime.GOOS, "targetArch": runtime.GOARCH})
+	if ack := nextFrame(t, conn, "upgrade_ack"); ack["ok"] != false || ack["reason"] != "busy" || ack["activeSessions"] != float64(1) {
+		t.Fatalf("non-forced upgrade did not report busy active session: %v", ack)
 	}
 	sendFrame(t, conn, frame{"type": "input", "sessionId": "chat-1", "text": "queued"})
 	sendFrame(t, conn, frame{"type": "exec", "execId": "unsupported"})
