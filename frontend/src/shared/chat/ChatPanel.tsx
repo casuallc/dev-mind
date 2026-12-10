@@ -13,6 +13,7 @@ import { Button, Card, Image, Input, message, Space, Tag, Typography } from 'ant
 import { CloseOutlined, FileOutlined, PaperClipOutlined, SendOutlined, StopOutlined } from '@ant-design/icons'
 import { api } from '../api/client'
 import { uploadAttachment, type AttachmentView } from '../attachments/api'
+import { CHAT_UPLOAD_TAG, SESSION_UPLOAD_TAG } from '../attachments/sourceTags'
 import { attachmentRawUrl } from '../attachments/url'
 import { clipboardFiles } from '../attachments/paste'
 import type { ChatApiBase, ChatEvent, ChatFileAttachment, ChatImageAttachment, ChatSummaryBase, StreamMeta, WorkspaceSnapshot } from './types'
@@ -79,6 +80,7 @@ export default function ChatPanel({
   // CAP-49：模型执行体（服务端直连 CHAT 端点）——生成中不能注入（后端拒），可中断；不支持图片
   const isModel = summary.executor === 'MODEL'
   const generating = isModel && summary.state === 'RUNNING'
+  const sourceTag = apiBase === '/sessions' ? SESSION_UPLOAD_TAG : CHAT_UPLOAD_TAG
 
   // 连接状态回传外层（徽标）
   useEffect(() => {
@@ -171,7 +173,7 @@ export default function ChatPanel({
           continue
         }
         setUploading((n) => n + 1)
-        uploadAttachment(file, file.name)
+        uploadAttachment(file, file.name, 'PRIVATE', undefined, undefined, sourceTag)
           .then((v) =>
             isImage
               ? setPendingImages((prev) => [...prev, v])
@@ -181,7 +183,7 @@ export default function ChatPanel({
           .finally(() => setUploading((n) => n - 1))
       }
     },
-    [isModel, allowFiles, allowImages, pendingFiles.length],
+    [isModel, allowFiles, allowImages, pendingFiles.length, sourceTag],
   )
 
   // 粘贴挂在输入区容器上（不只 TextArea）：焦点在缩略图/按钮区时 Ctrl+V 同样生效。

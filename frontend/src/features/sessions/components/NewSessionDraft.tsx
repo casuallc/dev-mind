@@ -13,6 +13,7 @@ import type { SessionSummary } from '../types'
 import { useSessionOptionData } from '../hooks/useSessionOptionData'
 import { useCurrentProject } from '../../../app/useCurrentProject'
 import { isImageAttachment, uploadAttachment, type AttachmentView } from '../../../shared/attachments/api'
+import { SESSION_UPLOAD_TAG } from '../../../shared/attachments/sourceTags'
 import { attachmentRawUrl } from '../../../shared/attachments/url'
 import { clipboardFiles } from '../../../shared/attachments/paste'
 import { showError } from '../../../shared/utils/showError'
@@ -81,7 +82,7 @@ export default function NewSessionDraft({
   const addAttachments = (files: Iterable<File>) => {
     for (const file of files) {
       setUploading((n) => n + 1)
-      uploadAttachment(file, file.name)
+      uploadAttachment(file, file.name, 'PRIVATE', undefined, undefined, SESSION_UPLOAD_TAG)
         .then((v) => setPendingAttachments((prev) => [...prev, v]))
         .catch((e) => showError(e, '附件上传失败'))
         .finally(() => setUploading((n) => n - 1))
