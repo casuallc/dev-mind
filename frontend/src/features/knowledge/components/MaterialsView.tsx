@@ -1,6 +1,7 @@
-// CAP-119 FR-01/02 资料视图：资料列表（按状态过滤 + 标题过滤）、接收异常核查、资料详情/正文阅读入口。
-// 提交资料抽屉由页面壳持有（extra 主操作），提交成功回调本视图直接打开详情。
-// 操作列收纳高频动作（原件下载/重试解析/授权管理直达），低频动作（阅读正文/分析链/选链）仍在详情抽屉。
+// CAP-119 FR-01/02 资料视图：资料列表（按状态过滤 + 标题过滤）、接收异常核查。
+// 提交资料抽屉由页面壳持有（extra 主操作），提交成功回调本视图跳详情页。
+// 详情为二级页面（点标题或操作列「详情」进入）；操作列收纳高频动作：
+// 分析链抽屉 / 原件下载（二次确认）/ 授权抽屉；低频动作（阅读正文/修订切换）在详情页。
 import {
   useCallback,
   useEffect,
@@ -14,6 +15,7 @@ import {
   Drawer,
   Empty,
   Input,
+  Modal,
   Select,
   Space,
   Table,
@@ -22,6 +24,7 @@ import {
   message,
 } from 'antd'
 import type { ColumnsType } from 'antd/es/table'
+import { useNavigate } from 'react-router-dom'
 import FitTable from '../../../shared/components/FitTable'
 import { fmtTime } from '../../../shared/utils/format'
 import { showError } from '../../../shared/utils/showError'
@@ -39,11 +42,12 @@ import {
 import type { AnomalyView, MaterialView, RevisionView } from '../types'
 import { ACCESS_MODE_OPTIONS } from '../types'
 import { ClassificationTags, ParseStatusTag, SensitivityTag, ClipText } from './labels'
-import MaterialDetailDrawer from './MaterialDetailDrawer'
+import MaterialAnalysisDrawer from './MaterialAnalysisDrawer'
 import MaterialGrantsDrawer from './MaterialGrantsDrawer'
 
 export interface MaterialsViewHandle {
   reload: () => void
+  /** 跳转资料详情页（提交成功等场景直接落详情） */
   openMaterial: (id: string) => void
 }
 
@@ -70,8 +74,7 @@ export default function MaterialsView({ ref }: { ref?: Ref<MaterialsViewHandle> 
   const [loading, setLoading] = useState(false)
   const [status, setStatus] = useState<string | undefined>()
   const [keyword, setKeyword] = useState('')
-  const [materialId, setMaterialId] = useState<string | null>(null)
-  const [detailOpen, setDetailOpen] = useState(false)
+  const [analysisTarget, setAnalysisTarget] = useState<MaterialView | null>(null)
   const [grantTarget, setGrantTarget] = useState<MaterialView | null>(null)
   const [rowBusyId, setRowBusyId] = useState<string | null>(null)
 
@@ -101,10 +104,11 @@ export default function MaterialsView({ ref }: { ref?: Ref<MaterialsViewHandle> 
     if (canResolveAnomaly) loadAnomalies()
   }, [canResolveAnomaly, loadAnomalies])
 
-  const openMaterial = useCallback((id: string) => {
-    setMaterialId(id)
-    setDetailOpen(true)
-  }, [])
+  const navigate = useNavigate()
+  const openMaterial = useCallback(
+    (id: string) => navigate(`/admin/knowledge/materials/${encodeURIComponent(id)}`),
+    [navigate],
+  )
 
   useImperativeHandle(ref, () => ({ reload: load, openMaterial }), [load, openMaterial])
 
@@ -149,14 +153,21 @@ export default function MaterialsView({ ref }: { ref?: Ref<MaterialsViewHandle> 
     }
   }
 
-  const onDownloadRow = (row: MaterialView) =>
-    void withLatestRevision(row, async (revision) => {
-      if (!revision.attachmentId) {
-        message.info('最新版无原件附件（纯文本录入）')
-        return
-      }
-      await downloadOriginal(revision)
+  const onDownloadRow = (row: MaterialView) => {
+    Modal.confirm({
+      title: '下载原件？',
+      content: `将下载「${row.title}」最新版（第 ${row.latestRevisionNo} 版）的原件文件。`,
+      okText: '下载',
+      onOk: () =>
+        withLatestRevision(row, async (revision) => {
+          if (!revision.attachmentId) {
+            message.info('最新版无原件附件（纯文本录入）')
+            return
+          }
+          await downloadOriginal(revision)
+        }),
     })
+  }
 
   const onRetryParseRow = (row: MaterialView) =>
     void withLatestRevision(row, async (revision) => {
@@ -166,7 +177,15 @@ export default function MaterialsView({ ref }: { ref?: Ref<MaterialsViewHandle> 
     })
 
   const columns: ColumnsType<MaterialView> = [
-    { title: '标题', dataIndex: 'title', render: (v: string) => <ClipText text={v} max={80} /> },
+    {
+      title: '标题',
+      dataIndex: 'title',
+      render: (v: string, r) => (
+        <Typography.Link onClick={() => openMaterial(r.id)}>
+          <ClipText text={v} max={80} />
+        </Typography.Link>
+      ),
+    },
     { title: '来源记录', dataIndex: 'sourceRecordId', width: 150 },
     {
       title: '访问范围',
@@ -224,11 +243,14 @@ export default function MaterialsView({ ref }: { ref?: Ref<MaterialsViewHandle> 
     {
       title: '操作',
       key: 'op',
-      width: 210,
+      width: 240,
       render: (_, r) => (
         <Space size={0} wrap>
           <Button type="link" style={{ padding: 0 }} onClick={() => openMaterial(r.id)}>
             详情
+          </Button>
+          <Button type="link" style={{ padding: 0 }} onClick={() => setAnalysisTarget(r)}>
+            分析链
           </Button>
           <Button
             type="link"
@@ -261,8 +283,8 @@ export default function MaterialsView({ ref }: { ref?: Ref<MaterialsViewHandle> 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0 }}>
       <Typography.Paragraph type="secondary" style={{ marginBottom: 8 }}>
-        资料是知识的原料。操作列可直接下载原件、重试解析、管理授权；点「详情」按顶部流水线推进：AI 分析 →
-        候选转草稿 → 到「知识库」页签提交审核发布。
+        资料是知识的原料。点标题或「详情」进入详情页按流水线推进：AI 分析 → 候选转草稿 → 到「知识库」页签提交审核发布；
+        操作列可直接看分析链、下载原件、重试解析、管理授权。
       </Typography.Paragraph>
       <div style={{ display: 'flex', gap: 8, marginBottom: 12, flexWrap: 'wrap' }}>
         <Input.Search
@@ -305,10 +327,10 @@ export default function MaterialsView({ ref }: { ref?: Ref<MaterialsViewHandle> 
         }}
       />
 
-      <MaterialDetailDrawer
-        materialId={materialId}
-        open={detailOpen}
-        onClose={() => setDetailOpen(false)}
+      <MaterialAnalysisDrawer
+        materialId={analysisTarget?.id ?? null}
+        open={analysisTarget != null}
+        onClose={() => setAnalysisTarget(null)}
       />
 
       <MaterialGrantsDrawer

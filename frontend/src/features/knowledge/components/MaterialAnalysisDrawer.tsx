@@ -1,13 +1,9 @@
-// CAP-119 资料详情抽屉：状态流水线、修订列表与正文阅读、分析链。
-// 全部读取经 KnowledgeAccessGateway（资料级 ACL，未授权 404）。
-// CAP-120 FR-03 顶部状态流水线（已接收→已解析→AI 分析→转草稿与审核），按当前状态给唯一主按钮。
-// 交互拆分：授权管理独立为 MaterialGrantsDrawer（列表操作列直达）；分析结果用二级抽屉（DRAWER_NESTED）；
-// 基本信息默认折叠，抽屉标题即资料标题。
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
+// CAP-119 资料分析链抽屉：从资料列表操作列「分析链」或资料详情页流水线进入。
+// 含当前选链、运行历史（步骤展开）、重新选链 / 多资料分析 / 结果查看与候选回流（FR-11~15）。
+import { useCallback, useEffect, useRef, useState } from 'react'
 import {
   Alert,
   Button,
-  Collapse,
   Descriptions,
   Drawer,
   Empty,
@@ -17,9 +13,7 @@ import {
   Select,
   Space,
   Spin,
-  Steps,
   Table,
-  Tabs,
   Tag,
   Typography,
   message,
@@ -27,18 +21,14 @@ import {
 import type { ColumnsType } from 'antd/es/table'
 import {
   createMultiMaterialAnalysis,
-  downloadOriginal,
   flowBackAnalysisDrafts,
   getAnalysisResult,
   getMaterial,
-  getOutline,
-  getSection,
   listAnalysisRecommendations,
   listMaterials,
   listRevisionAnalysisRuns,
   reselectAnalysisChain,
   retryAnalysisRun,
-  retryParse,
 } from '../api'
 import type {
   AnalysisRecommendationView,
@@ -47,9 +37,7 @@ import type {
   AnalysisStepRunView,
   MaterialDetail,
   MaterialView,
-  OutlineView,
   RevisionView,
-  SectionRef,
 } from '../types'
 import {
   ANALYSIS_MODE_COLOR,
@@ -61,24 +49,26 @@ import {
   ANALYSIS_SELECTION_SOURCE_LABEL,
   ANALYSIS_STEP_STATUS_COLOR,
   ANALYSIS_STEP_STATUS_LABEL,
-  SENSITIVITY_LABEL,
-  ACCESS_MODE_OPTIONS,
 } from '../types'
-import { ClassificationTags, ParseStatusTag, SensitivityTag } from './labels'
 import { fmtTime } from '../../../shared/utils/format'
 import { showError } from '../../../shared/utils/showError'
 import { DRAWER_NESTED, DRAWER_SCREEN } from '../../../shared/utils/overlay'
 import { usePermissions } from '../../auth/usePermissions'
 
+/** 打开抽屉后自动执行的意图（详情页流水线主按钮直达）：开选链弹窗 / 查看某次运行结果。 */
+export type AnalysisDrawerIntent =
+  | { type: 'reselect' }
+  | { type: 'result'; run: AnalysisRunView }
+  | null
+
 interface Props {
   materialId: string | null
   open: boolean
   onClose: () => void
+  intent?: AnalysisDrawerIntent
+  /** 运行状态变化（重试/新建运行/回流）后回调，详情页用来刷新流水线 */
+  onRunsChanged?: () => void
 }
-
-const ACCESS_MODE_LABEL: Record<string, string> = Object.fromEntries(
-  ACCESS_MODE_OPTIONS.map((o) => [o.value, o.label]),
-)
 
 /** FR-14 结构化结果字段兜底（模型输出经服务端校验，这里只做渲染防御）。 */
 function strList(value: unknown): string[] {
@@ -108,19 +98,13 @@ function applicabilityText(value: unknown): string {
     .join('；')
 }
 
-export default function MaterialDetailDrawer({ materialId, open, onClose }: Props) {
+export default function MaterialAnalysisDrawer({ materialId, open, onClose, intent = null, onRunsChanged }: Props) {
   const { canAction } = usePermissions()
   const canContribute = canAction('admin.knowledge.action.contribute')
 
   const [detail, setDetail] = useState<MaterialDetail | null>(null)
-  const [loading, setLoading] = useState(false)
+  const [detailLoading, setDetailLoading] = useState(false)
   const [activeRevision, setActiveRevision] = useState<RevisionView | null>(null)
-  const [outline, setOutline] = useState<OutlineView | null>(null)
-  const [outlineLoading, setOutlineLoading] = useState(false)
-  const [activeSection, setActiveSection] = useState<SectionRef | null>(null)
-  const [sectionBody, setSectionBody] = useState('')
-  const [sectionInfo, setSectionInfo] = useState<{ total: number; nextOffset: number | null } | null>(null)
-  const [sectionLoading, setSectionLoading] = useState(false)
   const [analysisRuns, setAnalysisRuns] = useState<AnalysisRunView[]>([])
   const [analysisLoading, setAnalysisLoading] = useState(false)
   const [reselectOpen, setReselectOpen] = useState(false)
@@ -143,30 +127,44 @@ export default function MaterialDetailDrawer({ materialId, open, onClose }: Prop
   // FR-15：候选回流（默认全选，用户可取消勾选）
   const [flowBackIndexes, setFlowBackIndexes] = useState<number[]>([])
   const [flowBacking, setFlowBacking] = useState(false)
+  // intent 每次打开只消费一次
+  const intentConsumed = useRef(false)
 
-  const load = useCallback(() => {
-    if (!materialId) return
-    setLoading(true)
-    getMaterial(materialId)
-      .then((d) => {
-        setDetail(d)
-        const latest = d.revisions.find((r) => r.id === activeRevision?.id) ?? d.revisions[0] ?? null
-        setActiveRevision(latest)
-      })
-      .catch((e) => showError(e, '加载资料失败'))
-      .finally(() => setLoading(false))
-    // activeRevision 仅用于保持当前选择，不作为重载依赖
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [materialId])
+  const openReselect = (rev: RevisionView | null = activeRevision) => {
+    if (!rev) return
+    setReselectOpen(true)
+    setReselectValue(undefined)
+    setReselectLoading(true)
+    listAnalysisRecommendations(
+      rev.businessDomains.map((d) => d.code),
+      rev.contentTypes.map((c) => c.code),
+    )
+      .then(setReselectOptions)
+      .catch(() => setReselectOptions([]))
+      .finally(() => setReselectLoading(false))
+  }
+
+  const openResult = async (run: AnalysisRunView) => {
+    setResultOpen(true)
+    setResultRun(run)
+    setResult(null)
+    setFlowBackIndexes([])
+    setResultLoading(true)
+    try {
+      const loaded = await getAnalysisResult(run.id)
+      setResult(loaded)
+      setFlowBackIndexes(loaded.candidates.map((_, i) => i))
+    } catch (e) {
+      showError(e, '加载分析结果失败')
+    } finally {
+      setResultLoading(false)
+    }
+  }
 
   useEffect(() => {
     if (!open) {
       setDetail(null)
       setActiveRevision(null)
-      setOutline(null)
-      setActiveSection(null)
-      setSectionBody('')
-      setSectionInfo(null)
       setAnalysisRuns([])
       setReselectOpen(false)
       setResultOpen(false)
@@ -178,10 +176,27 @@ export default function MaterialDetailDrawer({ materialId, open, onClose }: Prop
       setMultiTemplateValue(undefined)
       setFlowBackIndexes([])
       setFlowBacking(false)
+      intentConsumed.current = false
       return
     }
-    load()
-  }, [open, load])
+    if (!materialId) return
+    setDetailLoading(true)
+    getMaterial(materialId)
+      .then((d) => {
+        setDetail(d)
+        const latest = [...d.revisions].sort((a, b) => b.revisionNo - a.revisionNo)[0] ?? null
+        setActiveRevision(latest)
+        if (intent && !intentConsumed.current) {
+          intentConsumed.current = true
+          if (intent.type === 'result') void openResult(intent.run)
+          else if (intent.type === 'reselect' && latest) openReselect(latest)
+        }
+      })
+      .catch((e) => showError(e, '加载资料失败'))
+      .finally(() => setDetailLoading(false))
+    // intent 只在打开瞬间消费一次，不作为依赖
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, materialId])
 
   // 切换修订 → 重新拉该修订的分析运行历史（重新选链会新增运行，旧运行保留）
   const loadAnalysisRuns = useCallback(() => {
@@ -200,26 +215,13 @@ export default function MaterialDetailDrawer({ materialId, open, onClose }: Prop
     if (open) loadAnalysisRuns()
   }, [open, loadAnalysisRuns])
 
-  const openReselect = () => {
-    if (!activeRevision) return
-    setReselectOpen(true)
-    setReselectValue(undefined)
-    setReselectLoading(true)
-    listAnalysisRecommendations(
-      activeRevision.businessDomains.map((d) => d.code),
-      activeRevision.contentTypes.map((c) => c.code),
-    )
-      .then(setReselectOptions)
-      .catch(() => setReselectOptions([]))
-      .finally(() => setReselectLoading(false))
-  }
-
   const onRetryRun = async (run: AnalysisRunView) => {
     setRetryingRunId(run.id)
     try {
       await retryAnalysisRun(run.id)
       message.success('已重新提交分析任务，成功步骤将复用')
       loadAnalysisRuns()
+      onRunsChanged?.()
     } catch (e) {
       showError(e, '重试分析任务失败')
     } finally {
@@ -235,29 +237,11 @@ export default function MaterialDetailDrawer({ materialId, open, onClose }: Prop
       message.success(`已按新分析链创建运行（${run.templateKey ?? run.mode}）`)
       setReselectOpen(false)
       loadAnalysisRuns()
-      load()
-      setActiveRevision({ ...activeRevision })
+      onRunsChanged?.()
     } catch (e) {
       showError(e, '重新选链失败')
     } finally {
       setReselection(false)
-    }
-  }
-
-  const openResult = async (run: AnalysisRunView) => {
-    setResultOpen(true)
-    setResultRun(run)
-    setResult(null)
-    setFlowBackIndexes([])
-    setResultLoading(true)
-    try {
-      const loaded = await getAnalysisResult(run.id)
-      setResult(loaded)
-      setFlowBackIndexes(loaded.candidates.map((_, i) => i))
-    } catch (e) {
-      showError(e, '加载分析结果失败')
-    } finally {
-      setResultLoading(false)
     }
   }
 
@@ -317,126 +301,13 @@ export default function MaterialDetailDrawer({ materialId, open, onClose }: Prop
       message.success(`已创建多资料分析运行（${run.inputRevisionIds.length} 份资料）`)
       setMultiOpen(false)
       loadAnalysisRuns()
+      onRunsChanged?.()
     } catch (e) {
       showError(e, '创建多资料分析失败')
     } finally {
       setMultiCreating(false)
     }
   }
-
-  // 切换修订 → 重新拉目录并清空阅读区
-  useEffect(() => {
-    setActiveSection(null)
-    setSectionBody('')
-    setSectionInfo(null)
-    setOutline(null)
-    if (!activeRevision) return
-    setOutlineLoading(true)
-    getOutline(activeRevision.id)
-      .then(setOutline)
-      .catch((e) => {
-        setOutline(null)
-        showError(e, '加载正文目录失败')
-      })
-      .finally(() => setOutlineLoading(false))
-  }, [activeRevision])
-
-  const openSection = async (section: SectionRef) => {
-    if (!activeRevision) return
-    setActiveSection(section)
-    setSectionLoading(true)
-    try {
-      const res = await getSection(activeRevision.id, section.ref, 0)
-      setSectionBody(res.body)
-      setSectionInfo({ total: res.totalChars, nextOffset: res.nextOffset })
-    } catch (e) {
-      setSectionBody('')
-      setSectionInfo(null)
-      showError(e, '加载章节正文失败')
-    } finally {
-      setSectionLoading(false)
-    }
-  }
-
-  const loadMoreSection = async () => {
-    if (!activeRevision || !activeSection || !sectionInfo?.nextOffset) return
-    setSectionLoading(true)
-    try {
-      const res = await getSection(activeRevision.id, activeSection.ref, sectionInfo.nextOffset)
-      setSectionBody((prev) => prev + res.body)
-      setSectionInfo({ total: res.totalChars, nextOffset: res.nextOffset })
-    } catch (e) {
-      showError(e, '加载后续正文失败')
-    } finally {
-      setSectionLoading(false)
-    }
-  }
-
-  const onRetryParse = (revision: RevisionView) => {
-    retryParse(revision.id)
-      .then((run) => {
-        message.success(`已重新解析：${run.artifact.status}`)
-        load()
-        if (activeRevision?.id === revision.id) setActiveRevision({ ...revision })
-      })
-      .catch((e) => showError(e, '重试解析失败'))
-  }
-
-  const revisionColumns: ColumnsType<RevisionView> = [
-    { title: '版本', dataIndex: 'revisionNo', width: 80, render: (n: number) => `第 ${n} 版` },
-    { title: '标题', dataIndex: 'title' },
-    { title: '格式', dataIndex: 'format', width: 80 },
-    {
-      title: '源修订',
-      dataIndex: 'sourceRevision',
-      width: 120,
-      render: (v: string | null) => v ?? <Typography.Text type="secondary">未知</Typography.Text>,
-    },
-    {
-      title: '解析',
-      dataIndex: 'parseStatus',
-      width: 100,
-      render: (v: string) => <ParseStatusTag value={v} />,
-    },
-    {
-      title: '分类',
-      key: 'class',
-      width: 220,
-      render: (_, r) => (
-        <Space size={[4, 4]} wrap>
-          <ClassificationTags values={r.businessDomains} />
-          <ClassificationTags values={r.contentTypes} />
-        </Space>
-      ),
-    },
-    { title: '采集时间', dataIndex: 'collectedAt', width: 170, render: (v: string) => fmtTime(v) },
-    {
-      title: '操作',
-      key: 'actions',
-      width: 200,
-      render: (_, r) => (
-        <Space>
-          <Button type="link" style={{ padding: 0 }} onClick={() => setActiveRevision(r)}>
-            阅读
-          </Button>
-          {r.attachmentId && (
-            <Button
-              type="link"
-              style={{ padding: 0 }}
-              onClick={() => downloadOriginal(r).catch((e) => showError(e, '下载原件失败'))}
-            >
-              原件
-            </Button>
-          )}
-          {canContribute && (
-            <Button type="link" style={{ padding: 0 }} onClick={() => onRetryParse(r)}>
-              重试解析
-            </Button>
-          )}
-        </Space>
-      ),
-    },
-  ]
 
   const stepColumns: ColumnsType<AnalysisStepRunView> = [
     { title: '顺序', dataIndex: 'order', width: 60 },
@@ -591,350 +462,100 @@ export default function MaterialDetailDrawer({ materialId, open, onClose }: Prop
     },
   ]
 
-  const sections = outline?.sections ?? []
-  const material = detail?.material
+  const revisions = detail?.revisions ?? []
   const revisionAnalysisMode = activeRevision?.analysisMode ?? null
-
-  // CAP-120 FR-03 状态流水线：从当前修订解析态 + 该修订分析运行历史推导，给出唯一下一步主按钮
-  const pipeline = useMemo(() => {
-    if (!material || !activeRevision) return null
-    const ps = activeRevision.parseStatus
-    const parsed = ps === 'PARSED' || ps === 'PARTIAL'
-    const parseFailed = ps === 'FAILED'
-    const byCreatedDesc = (a: AnalysisRunView, b: AnalysisRunView) => b.createdAt.localeCompare(a.createdAt)
-    const running = analysisRuns.some((r) => r.status === 'RUNNING' || r.status === 'QUEUED')
-    const succeeded = [...analysisRuns].sort(byCreatedDesc).find((r) => r.status === 'SUCCEEDED') ?? null
-    const latest = [...analysisRuns].sort(byCreatedDesc)[0] ?? null
-    const failed =
-      !running && !succeeded && latest && (latest.status === 'FAILED' || latest.status === 'SKIPPED')
-        ? latest
-        : null
-
-    const stepParse = parsed ? 'finish' : parseFailed ? 'error' : 'process'
-    const stepAnalysis = !parsed
-      ? 'wait'
-      : running
-        ? 'process'
-        : succeeded
-          ? 'finish'
-          : failed
-            ? 'error'
-            : 'wait'
-    const stepDraft = succeeded ? 'process' : 'wait'
-
-    let action: ReactNode = null
-    if (canContribute) {
-      if (parseFailed) {
-        action = (
-          <Button type="primary" onClick={() => onRetryParse(activeRevision)}>
-            重试解析
-          </Button>
-        )
-      } else if (!parsed) {
-        action = <Typography.Text type="secondary">解析中，稍后刷新查看</Typography.Text>
-      } else if (running) {
-        action = (
-          <Typography.Text type="secondary">
-            AI 分析进行中，完成后可在这里查看结果转草稿
-          </Typography.Text>
-        )
-      } else if (succeeded) {
-        action = (
-          <Button type="primary" onClick={() => void openResult(succeeded)}>
-            查看结果，转草稿
-          </Button>
-        )
-      } else if (failed) {
-        action = (
-          <Button type="primary" loading={retryingRunId === failed.id} onClick={() => void onRetryRun(failed)}>
-            重试分析
-          </Button>
-        )
-      } else {
-        action = (
-          <Button type="primary" onClick={openReselect}>
-            发起 AI 分析
-          </Button>
-        )
-      }
-    }
-
-    return (
-      <div
-        style={{
-          display: 'flex',
-          alignItems: 'center',
-          gap: 16,
-          flexWrap: 'wrap',
-          marginBottom: 16,
-          padding: '12px 16px',
-          background: '#fafafa',
-          borderRadius: 8,
-        }}
-      >
-        <Steps
-          size="small"
-          style={{ flex: 1, minWidth: 480 }}
-          items={[
-            { title: '已接收', status: 'finish' },
-            { title: '已解析', status: stepParse },
-            { title: 'AI 分析', status: stepAnalysis },
-            {
-              title: '转草稿与审核',
-              status: stepDraft,
-              description: succeeded ? '转草稿后到「知识库」页签提交审核发布' : undefined,
-            },
-          ]}
-        />
-        {action}
-      </div>
-    )
-  }, [material, activeRevision, analysisRuns, canContribute, retryingRunId])
-
-  const body = useMemo(() => {
-    if (!material) return <Empty description="选择左侧资料查看详情" />
-    return (
-      <>
-        {pipeline}
-        <Collapse
-          ghost
-          style={{ marginBottom: 8 }}
-          items={[
-            {
-              key: 'meta',
-              label: (
-                <Space size={8}>
-                  <span>基本信息</span>
-                  <SensitivityTag value={material.sensitivity} />
-                  <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-                    {material.maintainer} · {ACCESS_MODE_LABEL[material.accessMode] ?? material.accessMode}
-                  </Typography.Text>
-                </Space>
-              ),
-              children: (
-                <Descriptions size="small" column={2} bordered>
-                  <Descriptions.Item label="标题" span={2}>
-                    {material.title}
-                  </Descriptions.Item>
-                  <Descriptions.Item label="维护人">{material.maintainer}</Descriptions.Item>
-                  <Descriptions.Item label="敏感级">
-                    <SensitivityTag value={material.sensitivity} />
-                  </Descriptions.Item>
-                  <Descriptions.Item label="访问范围">
-                    {ACCESS_MODE_LABEL[material.accessMode] ?? material.accessMode}
-                    {material.projectId ? `（${material.projectId}）` : ''}
-                  </Descriptions.Item>
-                  <Descriptions.Item label="来源">
-                    {material.sourceInstanceId} / {material.sourceRecordId}
-                  </Descriptions.Item>
-                  <Descriptions.Item label="最新版本">第 {material.latestRevisionNo} 版</Descriptions.Item>
-                  <Descriptions.Item label="解析状态">
-                    <ParseStatusTag value={material.parseStatus} />
-                  </Descriptions.Item>
-                  <Descriptions.Item label="创建时间">{fmtTime(material.createdAt)}</Descriptions.Item>
-                  <Descriptions.Item label="更新时间">{fmtTime(material.updatedAt)}</Descriptions.Item>
-                  <Descriptions.Item label="业务领域" span={2}>
-                    <ClassificationTags values={material.businessDomains} />
-                  </Descriptions.Item>
-                  <Descriptions.Item label="内容类型" span={2}>
-                    <ClassificationTags values={material.contentTypes} />
-                  </Descriptions.Item>
-                </Descriptions>
-              ),
-            },
-          ]}
-        />
-
-        <Tabs
-          items={[
-            {
-              key: 'revisions',
-              label: '修订与正文',
-              children: (
-                <>
-                  <Table<RevisionView>
-                    rowKey="id"
-                    size="small"
-                    pagination={false}
-                    loading={loading}
-                    columns={revisionColumns}
-                    dataSource={detail?.revisions ?? []}
-                    rowClassName={(r) => (r.id === activeRevision?.id ? 'ant-table-row-selected' : '')}
-                  />
-                  <div style={{ display: 'flex', gap: 16, marginTop: 16, minHeight: 320 }}>
-                    <div style={{ width: 280, flexShrink: 0, borderRight: '1px solid #f0f0f0', paddingRight: 8 }}>
-                      <Typography.Text strong>目录</Typography.Text>
-                      <Spin spinning={outlineLoading}>
-                        {sections.length === 0 ? (
-                          <Empty
-                            image={Empty.PRESENTED_IMAGE_SIMPLE}
-                            description={outline ? `解析状态：${outline.status}` : '暂无目录'}
-                          />
-                        ) : (
-                          <List
-                            size="small"
-                            dataSource={sections}
-                            renderItem={(s) => (
-                              <List.Item
-                                style={{
-                                  cursor: 'pointer',
-                                  paddingLeft: s.kind === 'HEADING' ? 8 : 20,
-                                  background: activeSection?.ref === s.ref ? '#e6f4ff' : undefined,
-                                }}
-                                onClick={() => openSection(s)}
-                              >
-                                <Typography.Text ellipsis style={{ maxWidth: 240 }}>
-                                  {s.label || s.ref}
-                                </Typography.Text>
-                              </List.Item>
-                            )}
-                          />
-                        )}
-                      </Spin>
-                    </div>
-                    <div style={{ flex: 1, minWidth: 0 }}>
-                      {!activeSection ? (
-                        <Empty description="从左侧目录选择章节读取正文" />
-                      ) : (
-                        <Spin spinning={sectionLoading}>
-                          <Typography.Title level={5} style={{ marginTop: 0 }}>
-                            {activeSection.label || activeSection.ref}
-                          </Typography.Title>
-                          {sectionInfo && (
-                            <Typography.Paragraph type="secondary" style={{ marginBottom: 8 }}>
-                              已读 {sectionBody.length} / {sectionInfo.total} 字符
-                            </Typography.Paragraph>
-                          )}
-                          <pre
-                            style={{
-                              whiteSpace: 'pre-wrap',
-                              wordBreak: 'break-word',
-                              background: '#fafafa',
-                              padding: 12,
-                              borderRadius: 6,
-                              margin: 0,
-                              fontFamily: 'inherit',
-                            }}
-                          >
-                            {sectionBody}
-                          </pre>
-                          {sectionInfo?.nextOffset != null && (
-                            <Button style={{ marginTop: 12 }} onClick={loadMoreSection}>
-                              加载后续内容
-                            </Button>
-                          )}
-                        </Spin>
-                      )}
-                    </div>
-                  </div>
-                </>
-              ),
-            },
-            {
-              key: 'analysis',
-              label: '分析链',
-              children: (
-                <>
-                  <Typography.Paragraph type="secondary">
-                    选链在提交时固化到修订与提交记录：分类、模板版本、插件配置与输入修订清单快照在分析任务上；
-                    同一修订重新选链会新建运行并保留历史，执行顺序以模板发布版本为准。
-                  </Typography.Paragraph>
-                  {!activeRevision ? (
-                    <Empty description="先选择修订查看分析链" />
-                  ) : (
-                    <>
-                      <Descriptions size="small" column={4} bordered style={{ marginBottom: 12 }}>
-                        <Descriptions.Item label="当前选链">
-                          {revisionAnalysisMode ? (
-                            <Tag color={ANALYSIS_MODE_COLOR[revisionAnalysisMode]}>
-                              {ANALYSIS_MODE_LABEL[revisionAnalysisMode] ?? revisionAnalysisMode}
-                            </Tag>
-                          ) : (
-                            <Typography.Text type="secondary">未记录</Typography.Text>
-                          )}
-                        </Descriptions.Item>
-                        <Descriptions.Item label="模板">
-                          {activeRevision.analysisTemplateKey
-                            ? `${activeRevision.analysisTemplateKey} v${activeRevision.analysisTemplateVersion ?? '-'}`
-                            : '-'}
-                        </Descriptions.Item>
-                        <Descriptions.Item label="运行">
-                          {activeRevision.analysisRunId ?? '-'}
-                        </Descriptions.Item>
-                        <Descriptions.Item label="操作">
-                          {canContribute && (
-                            <Space>
-                              <Button size="small" onClick={openReselect}>
-                                重新选链
-                              </Button>
-                              <Button size="small" onClick={openMulti}>
-                                多资料分析
-                              </Button>
-                            </Space>
-                          )}
-                        </Descriptions.Item>
-                      </Descriptions>
-                      <Table<AnalysisRunView>
-                        rowKey="id"
-                        size="small"
-                        pagination={false}
-                        loading={analysisLoading}
-                        columns={analysisColumns}
-                        dataSource={analysisRuns}
-                        expandable={{
-                          expandedRowRender: (r) => (
-                            <Table<AnalysisStepRunView>
-                              rowKey="id"
-                              size="small"
-                              pagination={false}
-                              columns={stepColumns}
-                              dataSource={r.steps}
-                            />
-                          ),
-                        }}
-                        locale={{
-                          emptyText: <Empty description="暂无分析运行（基础解析不创建运行）" />,
-                        }}
-                      />
-                    </>
-                  )}
-                </>
-              ),
-            },
-          ]}
-        />
-      </>
-    )
-  }, [material, detail, loading, pipeline, activeRevision, outline, outlineLoading, sections, activeSection, sectionBody, sectionInfo, sectionLoading, canContribute, analysisRuns, analysisLoading, revisionAnalysisMode])
 
   return (
     <>
       <Drawer
-        title={material ? material.title : '资料详情'}
-      width={DRAWER_SCREEN}
-      open={open}
-      onClose={onClose}
-      destroyOnHidden
-      extra={
-        material ? (
-          <Space>
-            <Tag color="blue">{material.sourceInstanceId}</Tag>
-            <Tag>{material.status === 'ARCHIVED' ? '已归档' : '有效'}</Tag>
-            <Typography.Text type="secondary">敏感级：{SENSITIVITY_LABEL[material.sensitivity] ?? material.sensitivity}</Typography.Text>
-          </Space>
-        ) : null
-      }
-    >
-        <Spin spinning={loading && !detail}>{body}</Spin>
-        {detail && detail.revisions.some((r) => r.parseStatus === 'FAILED') && (
-          <Alert
-            style={{ marginTop: 12 }}
-            type="warning"
-            showIcon
-            message="存在解析失败的修订，可尝试重试解析；重试不改变修订内容摘要。"
-          />
-        )}
+        title={detail ? `分析链：${detail.material.title}` : '分析链'}
+        width={DRAWER_SCREEN}
+        open={open}
+        onClose={onClose}
+        destroyOnHidden
+      >
+        <Spin spinning={detailLoading && !detail}>
+          <Typography.Paragraph type="secondary">
+            选链在提交时固化到修订与提交记录：分类、模板版本、插件配置与输入修订清单快照在分析任务上；
+            同一修订重新选链会新建运行并保留历史，执行顺序以模板发布版本为准。
+          </Typography.Paragraph>
+          {!activeRevision ? (
+            <Empty description={detail ? '该资料暂无修订' : '加载中'} />
+          ) : (
+            <>
+              {revisions.length > 1 && (
+                <Space style={{ marginBottom: 12 }}>
+                  <Typography.Text type="secondary">修订</Typography.Text>
+                  <Select
+                    style={{ width: 200 }}
+                    value={activeRevision.id}
+                    onChange={(id) =>
+                      setActiveRevision(revisions.find((r) => r.id === id) ?? activeRevision)
+                    }
+                    options={[...revisions]
+                      .sort((a, b) => b.revisionNo - a.revisionNo)
+                      .map((r) => ({ value: r.id, label: `第 ${r.revisionNo} 版（${r.parseStatus}）` }))}
+                  />
+                </Space>
+              )}
+              <Descriptions size="small" column={4} bordered style={{ marginBottom: 12 }}>
+                <Descriptions.Item label="当前选链">
+                  {revisionAnalysisMode ? (
+                    <Tag color={ANALYSIS_MODE_COLOR[revisionAnalysisMode]}>
+                      {ANALYSIS_MODE_LABEL[revisionAnalysisMode] ?? revisionAnalysisMode}
+                    </Tag>
+                  ) : (
+                    <Typography.Text type="secondary">未记录</Typography.Text>
+                  )}
+                </Descriptions.Item>
+                <Descriptions.Item label="模板">
+                  {activeRevision.analysisTemplateKey
+                    ? `${activeRevision.analysisTemplateKey} v${activeRevision.analysisTemplateVersion ?? '-'}`
+                    : '-'}
+                </Descriptions.Item>
+                <Descriptions.Item label="运行">
+                  {activeRevision.analysisRunId ?? '-'}
+                </Descriptions.Item>
+                <Descriptions.Item label="操作">
+                  {canContribute && (
+                    <Space>
+                      <Button size="small" onClick={() => openReselect()}>
+                        {analysisRuns.length === 0 ? '发起 AI 分析' : '重新选链'}
+                      </Button>
+                      <Button size="small" onClick={openMulti}>
+                        多资料分析
+                      </Button>
+                    </Space>
+                  )}
+                </Descriptions.Item>
+              </Descriptions>
+              <Table<AnalysisRunView>
+                rowKey="id"
+                size="small"
+                pagination={false}
+                loading={analysisLoading}
+                columns={analysisColumns}
+                dataSource={analysisRuns}
+                expandable={{
+                  expandedRowRender: (r) => (
+                    <Table<AnalysisStepRunView>
+                      rowKey="id"
+                      size="small"
+                      pagination={false}
+                      columns={stepColumns}
+                      dataSource={r.steps}
+                    />
+                  ),
+                }}
+                locale={{
+                  emptyText: <Empty description="暂无分析运行（基础解析不创建运行）" />,
+                }}
+              />
+            </>
+          )}
+        </Spin>
       </Drawer>
+
       <Modal
         title={analysisRuns.length === 0 ? '发起 AI 分析' : '重新选链'}
         open={reselectOpen}
@@ -959,6 +580,7 @@ export default function MaterialDetailDrawer({ materialId, open, onClose }: Prop
           }))}
         />
       </Modal>
+
       <Modal
         title="多资料分析"
         open={multiOpen}
@@ -1002,6 +624,7 @@ export default function MaterialDetailDrawer({ materialId, open, onClose }: Prop
           </Form.Item>
         </Form>
       </Modal>
+
       <Drawer
         title={`分析结果${resultRun ? `：${resultRun.templateKey ?? resultRun.mode} v${resultRun.templateVersion ?? '-'}` : ''}`}
         open={resultOpen}

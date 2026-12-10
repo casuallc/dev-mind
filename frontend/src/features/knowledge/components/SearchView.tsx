@@ -1,5 +1,5 @@
 // CAP-119 M0/M4 检索与阅读视图：关键字 + 组合筛选（FR-21）检索可读资料与知识条目。
-// 命中区分 MATERIAL / ITEM：资料打开详情（目录/正文/原件），知识打开条目详情（证据/适用性）。
+// 命中区分 MATERIAL / ITEM：资料跳资料详情页（目录/正文/原件），知识打开条目详情（证据/适用性）。
 import { useEffect, useRef, useState } from 'react'
 import {
   Alert,
@@ -13,6 +13,7 @@ import {
   message,
 } from 'antd'
 import type { ColumnsType } from 'antd/es/table'
+import { useNavigate } from 'react-router-dom'
 import FitTable from '../../../shared/components/FitTable'
 import { showError } from '../../../shared/utils/showError'
 import { getClassifications, listSources, searchKnowledge } from '../api'
@@ -25,7 +26,6 @@ import type {
   SourceInstanceView,
 } from '../types'
 import { ClassificationTags, ParseStatusTag } from './labels'
-import MaterialDetailDrawer from './MaterialDetailDrawer'
 import ItemDetailDrawer from './ItemDetailDrawer'
 import ItemEditorDrawer from './ItemEditorDrawer'
 
@@ -58,12 +58,11 @@ export default function SearchView() {
   const [sources, setSources] = useState<SourceInstanceView[]>([])
   const lastQuery = useRef<{ keyword: string; filters: SearchFilters } | null>(null)
 
-  const [materialId, setMaterialId] = useState<string | null>(null)
-  const [materialOpen, setMaterialOpen] = useState(false)
   const [itemId, setItemId] = useState<string | null>(null)
   const [itemOpen, setItemOpen] = useState(false)
   const [editorOpen, setEditorOpen] = useState(false)
   const [editing, setEditing] = useState<ItemRevisionView | null>(null)
+  const navigate = useNavigate()
 
   useEffect(() => {
     getClassifications().then(setClassifications).catch(() => setClassifications(null))
@@ -97,8 +96,7 @@ export default function SearchView() {
 
   const openHit = (hit: SearchHit) => {
     if (hit.kind === 'MATERIAL' && hit.materialId) {
-      setMaterialId(hit.materialId)
-      setMaterialOpen(true)
+      navigate(`/admin/knowledge/materials/${encodeURIComponent(hit.materialId)}`)
     } else if (hit.kind === 'ITEM' && hit.itemId) {
       setItemId(hit.itemId)
       setItemOpen(true)
@@ -307,11 +305,6 @@ export default function SearchView() {
         }}
       />
 
-      <MaterialDetailDrawer
-        materialId={materialId}
-        open={materialOpen}
-        onClose={() => setMaterialOpen(false)}
-      />
       <ItemDetailDrawer
         itemId={itemId}
         open={itemOpen}
