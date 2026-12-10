@@ -14,6 +14,7 @@ import {
   Drawer,
   Empty,
   Input,
+  Modal,
   Select,
   Space,
   Table,
@@ -29,6 +30,7 @@ import { DRAWER_DEFAULT } from '../../../shared/utils/overlay'
 import { isAdmin } from '../../auth/authStore'
 import { usePermissions } from '../../auth/usePermissions'
 import {
+  deleteMaterial,
   downloadOriginal,
   getMaterial,
   listAnomalies,
@@ -165,6 +167,28 @@ export default function MaterialsView({ ref }: { ref?: Ref<MaterialsViewHandle> 
       load()
     })
 
+  /** 资料硬删除：后端对排队/执行中的分析任务返回 409，这里原样透出。 */
+  const onDeleteRow = (row: MaterialView) => {
+    Modal.confirm({
+      centered: true,
+      title: '删除资料？',
+      content: `将删除资料「${row.title}」及其全部修订、解析产物、分析任务与授权（不影响已回流生成的知识草稿）。`,
+      okText: '删除',
+      okButtonProps: { danger: true },
+      cancelText: '取消',
+      onOk: async () => {
+        try {
+          await deleteMaterial(row.id)
+          message.success('已删除')
+          if (materialId === row.id) setDetailOpen(false)
+          load()
+        } catch (e) {
+          showError(e, '删除失败')
+        }
+      },
+    })
+  }
+
   const columns: ColumnsType<MaterialView> = [
     { title: '标题', dataIndex: 'title', render: (v: string) => <ClipText text={v} max={80} /> },
     { title: '来源记录', dataIndex: 'sourceRecordId', width: 150 },
@@ -224,7 +248,7 @@ export default function MaterialsView({ ref }: { ref?: Ref<MaterialsViewHandle> 
     {
       title: '操作',
       key: 'op',
-      width: 210,
+      width: 250,
       render: (_, r) => (
         <Space size={0} wrap>
           <Button type="link" style={{ padding: 0 }} onClick={() => openMaterial(r.id)}>
@@ -251,6 +275,11 @@ export default function MaterialsView({ ref }: { ref?: Ref<MaterialsViewHandle> 
           {canManageGrant && (
             <Button type="link" style={{ padding: 0 }} onClick={() => openMaterial(r.id, 'grants')}>
               授权
+            </Button>
+          )}
+          {canContribute && (
+            <Button type="link" style={{ padding: 0 }} danger onClick={() => onDeleteRow(r)}>
+              删除
             </Button>
           )}
         </Space>
@@ -310,6 +339,7 @@ export default function MaterialsView({ ref }: { ref?: Ref<MaterialsViewHandle> 
         open={detailOpen}
         onClose={() => setDetailOpen(false)}
         initialTab={detailTab}
+        onDeleted={load}
       />
 
       <Drawer
