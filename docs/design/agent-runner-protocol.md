@@ -83,6 +83,9 @@
 | v26 | CAP-115 | terminal_ws_prepare + workspace_file_write（**门控**；终端工作区物化、持久绑定及受限文件直写） |
 | v27 | CAP-70 补丁 | tunnel_reset（**门控**；经健康控制通道人工触发出口隧道断开重连，fire-and-forget） |
 
+CAP-121 的 Go 自升级复用既有 upgrade 帧，只新增可选平台字段，不提升 CURRENT；不支持该能力的旧 Go
+runner 仍按原逻辑返回手工部署提示。
+
 ## 4. 下行帧（server → runner）
 
 每帧必有 `type`。带 ⏳ 的是「发帧 + 同步等 ack」模式（runner 必须回对应 ack 帧）。
@@ -132,8 +135,15 @@ ack `launched`：`{sessionId, ok, error?}`。
 
 ### 4.3 `upgrade` ⏳（ack: `upgrade_ack`，超时 `upgradeAckTimeoutMs`）
 `{version, sha256, sizeBytes, force}`。runner 忙碌回 `ok:false, reason:"busy", activeSessions:n`；
-force=true 先 killAll 排空（上限 30s）再下载。ack 落线后 spawn SelfUpdater 退出换包；
+force=true 先 killAll 排空（Java 上限 30s）再下载。ack 落线后 spawn SelfUpdater 退出换包；
 服务管理模式（`DEVMIND_RUNNER_SERVICE=1`）以**退出码 42** 退出让服务管理器拉起。
+
+**CAP-121 Go 扩展**：下行另带 `runnerKind:"go", targetOs, targetArch` 三个可选字段，服务端按节点
+hello 身份选择托管槽，runner 再核对当前 GOOS/GOARCH。Go runner 先校验完整归档的大小/SHA-256，
+解出固定二进制并用原配置执行 `-check-config`，再启动独立 updater；ok ack 真正写入 WS 后旧进程退出，
+updater 换包并恢复 windows-service/systemd/launchd/process 运行形态。force 等待会话排空上限 60s；
+下载、校验或预检失败不换包，换入后启动失败尝试恢复 `.previous`。ok ack 只代表 updater 已接管，
+完成信号仍是新进程以目标版本重新 hello。
 
 ### 4.4 `collect_output` ⏳ v4+（ack: `output_collected`，等 75s）
 `{sessionId}`。运行中会话即时扫描 `.devmind/output/` 上传（先上传后 ack，服务端 ack 后回读无竞态）。
@@ -210,9 +220,11 @@ upload/download（≤100MB）走 runner 主动 HTTP 中转（`GET/POST /api/agen
 ## 5. 上行帧（runner → server）
 
 ### 5.1 `hello`（每次（重）连后首帧）
-`{type, os, capabilities:"claude", version, activeSessions[], protocolVersion, labels?[], toolchain?{}, workspaceBytes?}`。
+`{type, os, capabilities:"claude", version, activeSessions[], protocolVersion, labels?[], toolchain?{}, workspaceBytes?, runnerKind?, runnerArch?}`。
 - labels 非空才带（带上即覆盖服务端编辑值）；toolchain 探测完成才带；workspaceBytes 未算完（-1）不带。
 - activeSessions 是**对账真相源**（连接前先做孤儿进程/无主目录对账再上线）。
+- CAP-121 起 Go runner 显式上报 `runnerKind:"go"` 与 `runnerArch=runtime.GOARCH`，供六平台包匹配；
+  未上报或 Java 节点不进入 Go 升级链路。
 
 ### 5.2 `heartbeat`（15s 周期）
 `{type:"heartbeat", workspaceBytes?}`。

@@ -65,9 +65,20 @@ Runner 建立控制连接前会核对托管会话及存量 Java 布局中的 `.r
 
 使用私有 CA 或自签名证书的 `wss://` 节点可通过 `caFile` 或 `-ca-file` 配置经独立渠道核验过的 PEM 证书。该设置仅用于此 runner 的 DevMind 连接，仍校验主机名与证书有效期。
 
+## 界面升级
+
+CAP-121 起，管理员可在「Agent 节点 → Runner 包」上传 `cmd/package-runner` 生成的 Go 发布包，平台按
+windows/linux/darwin × amd64/arm64 六槽分别托管。节点 hello 上报 `runnerKind=go` 与实际架构后，
+列表或详情页只为其匹配同平台包；下载、归档校验和换包由 runner 完成。Windows 服务、systemd、
+launchd 与裸进程均可恢复运行，新版本启动检查失败时尝试恢复旧二进制。
+
+有活跃会话时升级默认推迟，管理员确认后才能强制终止并升级。升级 ok 应答仅表示独立辅助进程已接管，
+最终成功以节点以目标版本重新 ONLINE 为准。不认识自升级协议的旧 Go runner 仍需最后手工部署一次新基线。
+
 ## 安装为服务
 
-在解压目录中运行下列命令。三套脚本都提供 `start`、`stop`、`restart`、`status`、`logs` 和 `uninstall`。升级时先停止服务，在原目录替换 runner 二进制，再启动；卸载服务会保留配置、token 和工作区。
+在解压目录中运行下列命令。三套脚本都提供 `start`、`stop`、`restart`、`status`、`logs` 和 `uninstall`。
+仅首次部署或回滚时需要手工停止服务并替换二进制；卸载服务会保留配置、token 和工作区。
 
 ### Linux systemd
 
@@ -120,7 +131,7 @@ Go runner 直接接入 Windows Service Control Manager。安装后开机启动�
 - CAP-104 程序型用例包支持凭节点令牌下载、校验响应 SHA-256、树形解包、输入文件注入，并通过 `exec_log` 分片回传结果和附件。命令沿用节点执行模式的 `execAllowlist` 规则。执行前探测 Java、Node 或 Python 运行时。下发的 PATH 和 JAVA_HOME 可选择节点侧 `toolchainPaths`、PATH 或 JAVA_HOME 已授权的运行时，缺少运行时或版本不符时按 `[toolchain]` 语义阻断执行。
 - CAP-70 反向出口隧道随 v21 启用：独立 `/ws/agent-tunnel` 连接、host 白名单二次校验、TCP 双向 relay、流控与心跳保活，已经过隔离回归（`regression.tunnel-egress-relay`）。隧道人工重建（v27 `tunnel_reset`）已接入实际分发，通过容量 1 的非阻塞信号槽幂等触发断开重连。
 - Go 节点默认上报 v2。显式配置 `execShell` 后上报 v27，累计覆盖普通 exec、决策实验室评测和微调、程序型用例包、运行中产物回传、持久工作日志会话、固定工作区和实时视图、开发中验证链、终端工作区及出口隧道。决策实验室所用 Python 解释器须在节点的 `execAllowlist` 中。节点代理可按 `git`、`claude`、`exec` 配置，代理更新从后续任务起生效。
-- Go 自升级仍返回手工安装提示；发布升级链尚未接入服务端现有 JAR 包接口。
+- CAP-121 Go 自升级支持按 OS/架构匹配托管包，下载后校验大小与 SHA-256、解出固定二进制并预检配置，再由独立辅助进程换包和恢复运行；失败尝试回滚。`regression.go-runner-install-script` 与 `regression.go-runner-self-upgrade` 覆盖真实安装上线和裸进程换包重连。
 
 ## 隔离回归
 

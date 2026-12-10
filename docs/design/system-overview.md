@@ -28,7 +28,7 @@ devmind-app（组装入口，瘦 jar）
    │
    │ WS 帧协议（launch/exec/terminal/file/workspace_query/collect_output…，带版本门控）
    ▼
-agent-runner 节点（瘦 jar 无 Spring，可 Windows 服务托管）
+agent-runner 节点（Go 单二进制，可 Windows 服务/systemd/launchd 托管；Java 瘦 jar 仅供历史回滚）
    │  拉起 claude 子进程 · 执行构建/部署/测试脚本 · 工作区 git 操作
    │  上下文包经 GET /api/agent/context/{sid}?token= 拉取物化
    ▼
@@ -46,7 +46,7 @@ agent-runner 节点（瘦 jar 无 Spring，可 Windows 服务托管）
 | 项目开发会话 | headless claude + 需求粒度 worktree（`feature/req-<id>`），cwd 上抬「项目+用户」，多库聚合，流式输出，工作区实时视图+远程终端（持久 shell/补全/取消） | CAP-05/31/34/42/50/51/53/54/58/59/60 |
 | 通用问答 | 无项目纯问答（/chats），CLI 或 MODEL 执行体（服务端直连 CHAT 端点 SSE） | CAP-30/49 |
 | 场景化上下文 | 场景模板 + 上下文包（文档/Skill 等注入 CLAUDE.local.md + settings 白名单），服务端装配 runner 拉取 | CAP-33/34/40 |
-| 节点管理 | 节点注册/心跳/指令下发，节点级外网代理，文件浏览器，九分类审计日志 | CAP-21/43/65/71 |
+| 节点管理 | Go 节点注册/心跳/指令下发，按 OS/架构托管六个 Go 包槽位并支持界面升级、换包失败恢复；节点级外网代理、文件浏览器、九分类审计日志 | CAP-21/43/65/71/121 |
 | 出口隧道 | 服务端按域名规则经节点代理访问内网（反向隧道流） | CAP-70 |
 | 产出链路 | 退出前回传 + collect_output 即时回传 + 手动推送为需求文档；二进制走附件通道 | CAP-37/39/83 |
 | 决策引擎 | laya 边车（分诊/打分），评测+微调闭环+checkpoint 准入闸门，classify 服务托管 | CAP-55/56/57 |
@@ -135,7 +135,7 @@ CAP-63 多租户 ｜ CAP-66 安全扫描 ｜ CAP-79 记忆闭环 ｜ CAP-81 远�
 | devmind-common | 公共契约：错误码/SPI/DomainEvent/agent.runtime 会话内核/VerifyToken |
 | devmind-auth / project / docs / skill | 认证 RBAC / 项目+研发主线 / 文档库 / Skill 管理 |
 | devmind-session / chat | 项目开发会话 / 通用问答 |
-| devmind-agent / agent-runner | 节点注册与指令下发（WS）/ runner 执行体（瘦 jar） |
+| devmind-agent / agent-runner / agent-runner-go | 节点注册与指令下发（WS）、Go 六平台包托管与升级 / 历史 Java 回滚执行体 / 当前 Go 执行体（原生服务与自升级） |
 | devmind-execution / build / deploy / test / release | 执行底座 + 四大执行器 |
 | devmind-artifact / attachment | 制品登记存储 / 公共附件 |
 | devmind-flow | 需求流程 + 编排（DispatchPlanner/WorkItemOrchestrator/PipelineOrchestrator） |
@@ -163,7 +163,7 @@ CAP-63 多租户 ｜ CAP-66 安全扫描 ｜ CAP-79 记忆闭环 ｜ CAP-81 远�
 | 本机（Windows） | 开发机；后端 :8080 / 前端 :5173 / 本机 runner（WinSW 服务 devmind-agent，C:\Users\kingdee\devmind-runner） |
 | 172.20.140.143 | /apusic/dev-mind 端口 8088，PG 156/devmind |
 | 172.20.140.224 | 端口 8088，与 143 同库；节点 build-224 / gpu(140.88)；CAP-56 闸门在线 |
-| 8.135.37.194 | 平台自举（构建/部署/自更新），admin 密码独立，节点 4 代理必备；runner-194 Windows 服务 |
+| 8.135.37.194 | 平台自举（构建/部署/自更新），admin 密码独立，节点 4 代理必备；正式 runner 为 Go 原生 Windows 服务 `devmind-agent-go`，Java 服务仅保留手工回滚 |
 | 172.20.140.88 | GPU 节点：laya 边车（LAYA_DEVICE=cpu 与 vLLM 共卡）+ DECISION 端点 8377 |
 
 部署细节见 [docs/guides/](../guides/)（env-migration-runbook、platform-self-deploy-194 等）与 deploy 脚本（scripts/deploy-*.sh）。
