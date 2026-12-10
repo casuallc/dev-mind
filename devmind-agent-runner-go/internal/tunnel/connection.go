@@ -29,6 +29,10 @@ type Options struct {
 	Endpoint  *url.URL
 	TLSConfig *tls.Config
 	Token     string
+	// Reset 每收到一个信号就断开当前隧道连接并重连（协议 v27 tunnel_reset 人工重建，
+	// 应对主通道健康但隧道通道僵尸的假死场景）。仅在连接建立期间消费信号；
+	// 未连接期间的积存信号在下次拨号前丢弃，等效 Java forceReconnect 的幂等空转。
+	Reset <-chan struct{}
 }
 
 func tunnelEndpoint(control *url.URL) url.URL {
@@ -46,8 +50,13 @@ func Run(ctx context.Context, opts Options) {
 	var delay time.Duration
 	var lastCode int
 	for ctx.Err() == nil {
+		// 拨号前丢弃未连接期间积存的重建信号：隧道本就在重连循环里
+		select {
+		case <-opts.Reset:
+		default:
+		}
 		start := time.Now()
-		code := connect(ctx, dialer, &endpoint, opts.Token)
+		code := connect(ctx, dialer, &endpoint, opts.Token, opts.Reset)
 		if ctx.Err() != nil {
 			return
 		}
@@ -71,7 +80,7 @@ func Run(ctx context.Context, opts Options) {
 	}
 }
 
-func connect(ctx context.Context, dialer websocket.Dialer, endpoint *url.URL, token string) int {
+func connect(ctx context.Context, dialer websocket.Dialer, endpoint *url.URL, token string, reset <-chan struct{}) int {
 	ws, response, err := dialer.DialContext(ctx, endpoint.String(), nil)
 	if err != nil {
 		if response != nil {
@@ -89,7 +98,7 @@ func connect(ctx context.Context, dialer websocket.Dialer, endpoint *url.URL, to
 		}
 		return 0
 	}
-	return serve(ctx, ws)
+	return serve(ctx, ws, reset)
 }
 
 type connection struct {
@@ -102,10 +111,19 @@ type connection struct {
 	allowed allowlist
 }
 
-func serve(parent context.Context, ws *websocket.Conn) int {
+func serve(parent context.Context, ws *websocket.Conn, reset <-chan struct{}) int {
 	ctx, cancel := context.WithCancel(parent)
 	link := &connection{ctx: ctx, cancel: cancel, out: make(chan []byte, 256), streams: make(map[int32]*stream)}
 	stop := context.AfterFunc(ctx, func() { ws.Close() })
+	// 隧道人工重建（v27）：断开当前连接，Run 的重连循环随即接管
+	go func() {
+		select {
+		case <-ctx.Done():
+		case <-reset:
+			log.Printf("egress tunnel reset requested, reconnecting")
+			ws.Close()
+		}
+	}()
 	writerDone := make(chan struct{})
 	go func() {
 		defer close(writerDone)

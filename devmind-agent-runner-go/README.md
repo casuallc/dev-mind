@@ -115,7 +115,7 @@ Go runner 直接接入 Windows Service Control Manager。安装后开机启动�
 - CAP-58/59 会话终端通过 `execShell` 启用。可按需设置 `terminalAllowlist` 和 `terminalTimeoutSec`，默认使用内置命令白名单和 60 秒超时，空白名单禁用命令执行。字面参数可用引号分组，支持管道和条件连接，`cd` 单独执行。按当前目录补全文件和目录，按白名单补全命令。主动取消后可从最后确认的目录继续操作。独立终端工作区仍受后续版本门控。
 - CAP-65 节点文件支持配置白名单内的目录列表、文本预览和保存、改名、删除及 HTTP 上传下载。改名保留同名目标，递归删除须显式确认，上传校验通过后才替换目标。
 - CAP-104 程序型用例包支持凭节点令牌下载、校验响应 SHA-256、树形解包、输入文件注入，并通过 `exec_log` 分片回传结果和附件。命令沿用节点执行模式的 `execAllowlist` 规则。执行前探测 Java、Node 或 Python 运行时。下发的 PATH 和 JAVA_HOME 可选择节点侧 `toolchainPaths`、PATH 或 JAVA_HOME 已授权的运行时，缺少运行时或版本不符时按 `[toolchain]` 语义阻断执行。
-- CAP-70 反向出口隧道随 v21 启用：独立 `/ws/agent-tunnel` 连接、host 白名单二次校验、TCP 双向 relay、流控与心跳保活，已经过隔离回归（`regression.tunnel-egress-relay`）。
+- CAP-70 反向出口隧道随 v21 启用：独立 `/ws/agent-tunnel` 连接、host 白名单二次校验、TCP 双向 relay、流控与心跳保活，已经过隔离回归（`regression.tunnel-egress-relay`）。隧道人工重建（v27 `tunnel_reset`）已实现，待 v22/v26 补齐、上报 v27 后由服务端下发。
 - Go 节点默认上报 v2。显式配置 `execShell` 后上报 v21，覆盖普通 exec、决策实验室评测和微调、运行中产物回传、持久工作日志会话、固定工作区和实时视图及出口隧道。决策实验室所用 Python 解释器须在节点的 `execAllowlist` 中。节点代理可按 `git`、`claude`、`exec` 配置，代理更新从后续任务起生效。程序型用例包仍受 v24 门控。
 - 平台终端、构建、文件浏览和自升级的完整流程仍由 Java runner 提供。
 

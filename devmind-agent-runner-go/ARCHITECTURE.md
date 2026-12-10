@@ -61,6 +61,7 @@ Go runner 的目标是在现有 DevMind 服务端上逐步承接 Java runner 的
 - v19 的 `workspace_finalize.deleteRemoteBranch` 和 v20 的 `input.files` 是可选字段。收口先推基线，并在确认远端会话提交已并入基线后删除指定分支。文件附件按输入顺序落盘到会话工作区的 `.devmind/incoming/`，随后向 CLI 发送相对路径。两个字段都通过固定工作区隔离回归验收。
 - v21 的反向出口隧道使用独立的 `/ws/agent-tunnel` 连接。`protocol` 中的二进制帧编解码与 Java 共用帧格式，已用 Java 生成的字节样例做双向验证。`tunnel` 负责建连、白名单校验、TCP 转发、流控和断线收尾。整个数据通道已通过 `regression.tunnel-egress-relay` 隔离回归（SOCKS → 隧道 → echo 双向 relay、规则增删快照、未命中拒连），execShell 模式上报 v21 时随 runner 启动。
 - 程序型用例包由 `exec.bundle.kind=test-program` 和资产 ID 标识，服务端门控为 v24。程序执行前校验下载哈希、清单、目标平台和运行时。程序执行后通过 `exec_log` 上报带哈希的结果和附件分片，再发送 `exec_exit`。执行异常和超时沿用 exec 终态，解包工作区在终态上报前清理。回传批次在执行 goroutine 上等待控制通道队列，控制读循环继续处理入站消息。Go 的 WebSocket 集成测试覆盖失败终态和超过队列长度的附件批次。
+- v27 的 `tunnel_reset` 经控制通道下发，`tunnel` 的 Reset 信号槽（容量 1、非阻塞投递）在连接期消费并断开重连；未连接期积存信号拨号前丢弃，对齐 Java `forceReconnect` 的幂等空转。Go 当前上报 v21，该帧待 v22/v26 补齐、上报 v27 后由服务端实际下发。
 - 节点标签随 hello 上报。工具链在后台启动探测并按配置周期刷新，hello 带最新非空快照，heartbeat 只带发生变化的非空快照，遵循服务端现有的可选字段语义。协议集成测试覆盖首次上报、刷新和重连。
 - `hello` 上报 `runUser`、`serviceMode`、`serviceName` 和 `workDir`，无法获得的可选值省略。`workspaceBytes` 在首次成功测量后随 `hello` 和 `heartbeat` 上报，空根目录上报 0。后台测量只访问托管根目录，统计失败时沿用最近成功值。
 - 建立控制连接前，在托管根目录内按工作区布局读取 `.runner-pid`，校验进程启动时间与节点配置的可执行文件。Linux 同时校验工作目录。进程回收后保留工作区供后续超龄巡检。Go 追加 `go` 标记使用毫秒级精确匹配，旧 Java 记录保留原有的 5 秒容差。无法验证的记录保持原样。

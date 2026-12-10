@@ -104,6 +104,31 @@ func TestTunnelHeartbeatKeepsConnectionAlive(t *testing.T) {
 	}
 }
 
+func TestTunnelResetReconnects(t *testing.T) {
+	server := startTunnelServer(t, []string{"example.com"})
+	defer server.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	reset := make(chan struct{}, 1)
+	go Run(ctx, Options{Endpoint: server.URL, Token: "node-token", Reset: reset})
+
+	first := server.WaitConnection(ctx)
+	reset <- struct{}{}
+
+	select {
+	case <-first.disconnected:
+	case <-ctx.Done():
+		t.Fatal("reset did not drop the established tunnel")
+	}
+
+	second := server.WaitNewConnection(ctx, first)
+	if second == nil {
+		t.Fatal("tunnel did not reconnect after reset")
+	}
+}
+
 // ---- test infrastructure ----
 
 type tunnelServer struct {
@@ -200,6 +225,11 @@ func (ts *tunnelServer) heartbeat(conn *serverConn) {
 }
 
 func (ts *tunnelServer) WaitConnection(ctx context.Context) *serverConn {
+	return ts.WaitNewConnection(ctx, nil)
+}
+
+// WaitNewConnection 等待一个不同于 previous 的隧道连接建立。
+func (ts *tunnelServer) WaitNewConnection(ctx context.Context, previous *serverConn) *serverConn {
 	tick := time.NewTicker(10 * time.Millisecond)
 	defer tick.Stop()
 	for {
@@ -210,7 +240,7 @@ func (ts *tunnelServer) WaitConnection(ctx context.Context) *serverConn {
 			ts.connMu.Lock()
 			c := ts.conn
 			ts.connMu.Unlock()
-			if c != nil {
+			if c != nil && c != previous {
 				return c
 			}
 		}

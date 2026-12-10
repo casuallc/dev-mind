@@ -88,6 +88,7 @@ func Run(ctx context.Context, opts Options) error {
 		sessionRetention:  workspace.SessionRetention{Sessions: opts.SessionRetention, Worktrees: opts.WorktreeRetention, WorklogRoot: opts.WorklogRoot},
 		gcInitialDelay:    opts.GCInitialDelay,
 		gcInterval:        opts.GCInterval,
+		tunnelReset:       make(chan struct{}, 1),
 	}
 	r.run(ctx)
 	return nil
@@ -137,6 +138,8 @@ type runner struct {
 	fileJobs            int
 	terminalAllowlist   []string
 	terminalTimeout     time.Duration
+	// tunnelReset 容量 1 的重建信号槽（v27 tunnel_reset）；隧道 goroutine 只在连接期消费
+	tunnelReset chan struct{}
 }
 
 func (r *runner) run(ctx context.Context) {
@@ -170,7 +173,7 @@ func (r *runner) run(ctx context.Context) {
 		r.children.Add(1)
 		go func() {
 			defer r.children.Done()
-			tunnel.Run(ctx, tunnel.Options{Endpoint: r.endpoint, TLSConfig: r.tlsConfig, Token: r.token})
+			tunnel.Run(ctx, tunnel.Options{Endpoint: r.endpoint, TLSConfig: r.tlsConfig, Token: r.token, Reset: r.tunnelReset})
 		}()
 	}
 	control.Run(ctx, control.Options{Endpoint: r.endpoint, TLSConfig: r.tlsConfig, Token: r.token}, control.Callbacks{
@@ -301,6 +304,12 @@ func (r *runner) dispatch(ctx context.Context, l *control.Link, command protocol
 		}
 	case "file":
 		r.startFileOperation(ctx, l, command)
+	case "tunnel_reset":
+		// v27 隧道人工重建：fire-and-forget，非阻塞投递（积存即丢弃，隧道侧幂等）
+		select {
+		case r.tunnelReset <- struct{}{}:
+		default:
+		}
 	default:
 		if ack, ok := unsupportedRequests[command.Type]; ok {
 			l.Send(frame{"type": ack, "requestId": command.RequestID, "ok": false, "error": unsupported})
