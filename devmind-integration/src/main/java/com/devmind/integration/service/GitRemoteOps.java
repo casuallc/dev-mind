@@ -336,10 +336,20 @@ public class GitRemoteOps {
                 List.of("for-each-ref", "--format=%(refname:short)", "refs/remotes/origin"));
     }
 
+    /** 当前检出的分支名（symbolic-ref --short HEAD）；游离 HEAD（detached）返回 ok=false。 */
+    public GitResult currentBranch(String repoPath) {
+        return exec(repoPath, null, List.of("symbolic-ref", "--quiet", "--short", "HEAD"));
+    }
+
     /**
      * CAP-29：fetch 后把已检出的默认分支快进到 origin/&lt;branch&gt;（纯本地操作，无网络/凭据）。
      * 服务端克隆是只读用途的非裸库，本地分支不随 fetch 移动；失败（分叉等）由调用方决定
      * 是否回落 {@link #checkoutReset}（远端 force push 后 ff 永不恢复，必须重置）。
+     *
+     * <p><b>注意</b>：merge --ff-only 作用于当前检出的 HEAD——HEAD 游离（detached）或停在
+     * 其他分支时只移动 HEAD、目标分支引用原地踏步且返回成功，调用方须先用
+     * {@link #currentBranch} 确认检出状态（194 dev-mind 实炸：克隆被手工 checkout 旧提交
+     * 进入游离 HEAD，本地 master 落后远端 546 个提交而抓取日志全绿）。</p>
      */
     public GitResult ffOnly(String repoPath, String upstreamRef) {
         return exec(repoPath, null, List.of("merge", "--ff-only", upstreamRef));

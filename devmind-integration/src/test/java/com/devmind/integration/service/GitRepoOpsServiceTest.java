@@ -214,6 +214,53 @@ class GitRepoOpsServiceTest {
         assertEquals("main-1", mainRows.items().get(0).subject());
     }
 
+    @Test
+    void listCommitsForClonePrefersOriginRefWhenLocalBranchStale() {
+        // 194 dev-mind 实炸：CLONE 镜像 HEAD 被手工 checkout 旧提交进入游离状态后，
+        // 本地 main 长期落后（ff 只移动游离 HEAD），而 origin/main 每次 fetch 必刷新——
+        // 只读镜像必须优先读 origin/<branch>
+        Path origin = tmp.resolve("origin3.git");
+        git(tmp, "init", "--bare", "-b", "main", origin.toString());
+        Path seed = tmp.resolve("seed3");
+        git(tmp, "clone", "-q", origin.toString(), seed.toString());
+        emptyCommit(seed, "main-1");
+        git(seed, "push", "-q", "origin", "main");
+
+        Path clone = tmp.resolve("clone3");
+        git(tmp, "clone", "-q", origin.toString(), clone.toString());
+
+        // 远端前进 + 克隆只 fetch（本地 main 不动，复刻游离 HEAD 下的落后形态）
+        emptyCommit(seed, "main-2");
+        git(seed, "push", "-q", "origin", "main");
+        git(clone, "fetch", "-q", "origin", "+refs/heads/*:refs/remotes/origin/*");
+
+        GitRepositoryEntity repo = addRepo(GitRepositoryEntity.SOURCE_CLONE,
+                GitRepositoryEntity.CLONE_READY, clone, "main", "main");
+        PageView<RepoCommitView> rows = service.listCommits(repo.getId(), null, null, null, null);
+
+        assertEquals(2, rows.total());
+        assertEquals("main-2", rows.items().get(0).subject());
+    }
+
+    @Test
+    void listCommitsForLocalKeepsLocalBranchFirst() {
+        // LOCAL 本地路径仓是用户工作目录：本地分支是真相，即使 origin/main 更新也读本地
+        Path origin = tmp.resolve("origin4.git");
+        git(tmp, "init", "--bare", "-b", "main", origin.toString());
+        Path dir = tmp.resolve("local4");
+        git(tmp, "clone", "-q", origin.toString(), dir.toString());
+        emptyCommit(dir, "local-1");
+        git(dir, "push", "-q", "origin", "main");
+        // 本地前进一个提交但不推送：origin/main 落后本地——LOCAL 仓必须仍读本地分支
+        emptyCommit(dir, "local-2");
+
+        GitRepositoryEntity repo = addRepo(GitRepositoryEntity.SOURCE_LOCAL, null, dir, "main", "main");
+        PageView<RepoCommitView> rows = service.listCommits(repo.getId(), null, null, null, null);
+
+        assertEquals(2, rows.total());
+        assertEquals("local-2", rows.items().get(0).subject());
+    }
+
     // ---------------- 提交日志：分页 ----------------
 
     @Test
