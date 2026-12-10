@@ -49,7 +49,7 @@
 ## 3. 协议版本协商
 
 - runner 在 `hello.protocolVersion` 上报版本；缺席按 **v1** 对待（`DEFAULT_WHEN_ABSENT`）。
-- 当前版本 **CURRENT = 18**（`AgentProtocol`）。
+- 当前版本 **CURRENT = 27**（`AgentProtocol`）。
 - 门控原则：**「必须认识」的帧/字段**在服务端 `supports(nodeId, v)` 拦截，不达标直接 409 引导升级（不静默发送）；**可选字段**不门控，老 runner 忽略即优雅降级。
 - 版本史（详见 `AgentProtocol` javadoc）：
 
@@ -74,9 +74,14 @@
 | v17 | CAP-59 | terminal_complete + terminal_cancel（**门控**）；terminal_exec_ack 增 cancelled（可选，不门控） |
 | v18 | CAP-65 | file/file_ack（节点文件浏览器，**门控**——roots 全量随帧下发，大文件走 HTTP 中转 `files-transfer`） |
 | v19 | CAP-42 补丁 | workspace_finalize 携带 deleteRemoteBranch（可选，不门控——老 runner 忽略 = 维持 push 分支供 diff 的现状） |
-| v23 | CAP-41 M3 补丁 | worklog_push 携带 gitAuthorName/gitAuthorEmail（可选，不门控；随 v6 帧于 CAP-74 M3 一并下线，CURRENT 仍为 23 不回退） |
+| v20 | CAP-68 | input 携带 files 文件附件（可选，不门控；runner 落盘 `.devmind/incoming/` 后向 CLI 传相对路径） |
+| v21 | CAP-70 | `/ws/agent-tunnel` 反向出口隧道（**门控**；独立二进制流通道，不经控制 WS） |
+| v22 | CAP-73 | verify_push/verify_pack/verify_patch + verify_log/verify_ack（**门控**；产物字节走节点 token 认证的 HTTP 上传/下载） |
+| v23 | CAP-41 M3 补丁 | worklog_push 携带 gitAuthorName/gitAuthorEmail（可选，不门控；随 v6 帧于 CAP-74 M3 一并下线，CURRENT 不回退） |
 | v24 | CAP-104 M1.5 | exec 帧 `bundle.kind="test-program"` 程序型用例（**门控**） |
 | v25 | 2026-11-13 | launch 两段式受理（**语义澄清不门控**）：`launched{ok:true}` = 「已受理」（纯帧校验通过即回），不再等进程拉起；准备失败/被终止改经 system 事件 + exit 帧异步回报。帧格式不变，老服务端兼容 |
+| v26 | CAP-115 | terminal_ws_prepare + workspace_file_write（**门控**；终端工作区物化、持久绑定及受限文件直写） |
+| v27 | CAP-70 补丁 | tunnel_reset（**门控**；经健康控制通道人工触发出口隧道断开重连，fire-and-forget） |
 
 ## 4. 下行帧（server → runner）
 

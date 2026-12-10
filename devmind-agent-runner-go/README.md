@@ -16,7 +16,8 @@ Go runner 通过现有的 `/ws/agent` 接口接入 DevMind。目标节点需要�
 | `internal/runner` | 命令分发和会话编排 |
 | `internal/workspace` | 问答沙箱、项目路径映射、Git 工作区及只读查询 |
 | `internal/claude`、`internal/process` | Claude CLI 参数和流式消息、跨平台进程管理 |
-| `internal/sessionio`、`internal/transfer` | 上下文和附件落盘、DevMind HTTP 下载及校验 |
+| `internal/sessionio`、`internal/transfer` | 上下文和附件落盘、DevMind HTTP 上传下载及校验 |
+| `internal/verify` | CAP-73 产物 manifest、ZIP 安全校验与增量补丁 |
 | `internal/tunnel` | CAP-70 反向出口隧道客户端（二进制流帧、白名单、TCP relay） |
 | `cmd/package-runner` | 跨平台构建、发布归档和 SHA-256 清单 |
 | `deploy` | 配置模板和三种服务管理脚本 |
@@ -46,7 +47,7 @@ go run ./cmd/package-runner -version v0.1.0
 
 使用 `worklogRoot` 或 `-worklog-root` 指定工作日志草稿根目录，缺省为服务账号的 `~/worklog`。每个用户使用自己的持久目录，已有草稿和 Git 元数据会保留。
 
-`execAllowlist` 默认为空。默认模式按程序名或绝对路径逐行执行字面参数。显式设置 `execShell`（例如 `bash` 或 Git Bash 的绝对路径）时，节点上报协议 v20，并使用与 Java runner 一致的整段脚本执行方式、逐行首项前缀匹配和内置命令豁免。此兼容模式由管理员授权整段脚本，适用于可信的项目构建和部署步骤。配置中的 `workDir` 是无仓库且无项目映射时的执行目录，缺省为 `workspaceRoot/work`。CAP-66 可通过 `scanToolPaths` 为 `sca`、`sast` 和 `secrets` 指定二进制或工具目录。
+`execAllowlist` 默认为空。默认模式按程序名或绝对路径逐行执行字面参数。显式设置 `execShell`（例如 `bash` 或 Git Bash 的绝对路径）时，节点上报协议 v27，并使用与 Java runner 一致的整段脚本执行方式、逐行首项前缀匹配和内置命令豁免。此兼容模式由管理员授权整段脚本，适用于可信的项目构建和部署步骤。配置中的 `workDir` 是无仓库且无项目映射时的执行目录，缺省为 `workspaceRoot/work`。CAP-66 可通过 `scanToolPaths` 为 `sca`、`sast` 和 `secrets` 指定二进制或工具目录。
 
 `labels` 配置节点标签数组。只在非空时随 hello 上报，服务端据此更新节点标签。
 
@@ -111,14 +112,15 @@ Go runner 直接接入 Windows Service Control Manager。安装后开机启动�
 - `workspace_finalize` 校验工作区归属，在临时 worktree 合并并以普通 push 更新基线。冲突和推送失败保留原 worktree，多仓可重试失败项。带工作区键的会话收口后保留 worktree 并尝试快进旧分支，旧布局在成功后清理。平台收口仍受 v7 门控，带工作区键的请求需 v10。操作者署名和远端分支清理沿用 v12、v19 可选字段。
 - 已登记工作目录的会话支持退出前回传 `.devmind/output/`。文本走 JSON，二进制走附件接口，上传失败以事件报告并保留进程退出码。即时回传和工作日志会话可通过 Go 模块验证，平台入口分别受 v4、v5 门控。工作日志回传按会话启动时间过滤历史产物，保留 10 分钟宽限。
 - 普通 exec 支持本地目录、指定 Git 分支或提交的构建 worktree、同执行链目录复用、stdout/stderr 和进程树超时。CAP-56 的评测和微调执行包支持下载、ZIP 校验、临时解包与参数绑定。
+- CAP-73 开发中验证链（v22）支持 `verify_push`、`verify_pack`、`verify_patch`：显式需求分支推送、独立持久 verify clone、构建产物 manifest/ZIP、节点 HTTP 上传下载、按需求增量补丁及 pre/post hook 恢复。ZIP 校验拒绝路径逃逸、符号链接、重复/缺失/未列出文件和哈希不符；补丁只操作本需求 manifest 范围，保留环境配置与数据。已通过 `regression.verify-in-dev-runner` 真实 Spring + Go runner 隔离回归，包括首次全量同步和同 commit 强制重验零变更。
 - CAP-57 分类服务支持从平台分发安装包、启动、查看状态、重启和停止。安装包通过大小和 SHA-256 校验后换版。重新启动 runner 进程后，可凭持久化 PID 和创建时间识别仍在运行的服务。服务管理器是否保留子进程取决于部署方式。
-- CAP-58/59 会话终端通过 `execShell` 启用。可按需设置 `terminalAllowlist` 和 `terminalTimeoutSec`，默认使用内置命令白名单和 60 秒超时，空白名单禁用命令执行。字面参数可用引号分组，支持管道和条件连接，`cd` 单独执行。按当前目录补全文件和目录，按白名单补全命令。主动取消后可从最后确认的目录继续操作。独立终端工作区仍受后续版本门控。
-- CAP-115 终端工作区（v26 `terminal_ws_prepare` / `workspace_file_write`）已实现：准备帧物化 term-/req-/sid- 键工作区并持久化绑定（`terminal-bindings.json`，与 Java 格式互通），重启后自动恢复视图；直写限 256 KiB、自动建父目录、支持 expectedSha 乐观锁（冲突回当前 SHA）。绑定工作区的终端放开写档（`git:*`、构建工具、单目标 `>`/`>>` 重定向，父目录须已存在），递归删除根/HOME 与 `info/exclude` 写入硬块与 Java 对齐；绑定工作区也可用 `terminalWriteAllowlist` 覆盖写档白名单（空表拒一切）、`terminalAllowRedirect` 单独放开未绑定会话的重定向。释放成功即解绑。该帧集在 v22 补齐、上报 v27 前保持休眠。
+- CAP-58/59 会话终端通过 `execShell` 启用。可按需设置 `terminalAllowlist` 和 `terminalTimeoutSec`，默认使用内置命令白名单和 60 秒超时，空白名单禁用命令执行。字面参数可用引号分组，支持管道和条件连接，`cd` 单独执行。按当前目录补全文件和目录，按白名单补全命令。主动取消后可从最后确认的目录继续操作。
+- CAP-115 终端工作区（v26 `terminal_ws_prepare` / `workspace_file_write`）已接入实际分发：准备帧物化 term-/req-/sid- 键工作区并持久化绑定（`terminal-bindings.json`，与 Java 格式互通），重启后自动恢复视图；直写限 256 KiB、自动建父目录、支持 expectedSha 乐观锁（冲突回当前 SHA）。绑定工作区的终端放开写档（`git:*`、构建工具、单目标 `>`/`>>` 重定向，父目录须已存在），递归删除根/HOME 与 `info/exclude` 写入硬块与 Java 对齐；绑定工作区也可用 `terminalWriteAllowlist` 覆盖写档白名单（空表拒一切）、`terminalAllowRedirect` 单独放开未绑定会话的重定向。释放成功即解绑。
 - CAP-65 节点文件支持配置白名单内的目录列表、文本预览和保存、改名、删除及 HTTP 上传下载。改名保留同名目标，递归删除须显式确认，上传校验通过后才替换目标。
 - CAP-104 程序型用例包支持凭节点令牌下载、校验响应 SHA-256、树形解包、输入文件注入，并通过 `exec_log` 分片回传结果和附件。命令沿用节点执行模式的 `execAllowlist` 规则。执行前探测 Java、Node 或 Python 运行时。下发的 PATH 和 JAVA_HOME 可选择节点侧 `toolchainPaths`、PATH 或 JAVA_HOME 已授权的运行时，缺少运行时或版本不符时按 `[toolchain]` 语义阻断执行。
-- CAP-70 反向出口隧道随 v21 启用：独立 `/ws/agent-tunnel` 连接、host 白名单二次校验、TCP 双向 relay、流控与心跳保活，已经过隔离回归（`regression.tunnel-egress-relay`）。隧道人工重建（v27 `tunnel_reset`）已实现，待 v22 补齐、上报 v27 后由服务端下发。
-- Go 节点默认上报 v2。显式配置 `execShell` 后上报 v21，覆盖普通 exec、决策实验室评测和微调、运行中产物回传、持久工作日志会话、固定工作区和实时视图及出口隧道。决策实验室所用 Python 解释器须在节点的 `execAllowlist` 中。节点代理可按 `git`、`claude`、`exec` 配置，代理更新从后续任务起生效。程序型用例包仍受 v24 门控。
-- 平台终端、构建、文件浏览和自升级的完整流程仍由 Java runner 提供。
+- CAP-70 反向出口隧道随 v21 启用：独立 `/ws/agent-tunnel` 连接、host 白名单二次校验、TCP 双向 relay、流控与心跳保活，已经过隔离回归（`regression.tunnel-egress-relay`）。隧道人工重建（v27 `tunnel_reset`）已接入实际分发，通过容量 1 的非阻塞信号槽幂等触发断开重连。
+- Go 节点默认上报 v2。显式配置 `execShell` 后上报 v27，累计覆盖普通 exec、决策实验室评测和微调、程序型用例包、运行中产物回传、持久工作日志会话、固定工作区和实时视图、开发中验证链、终端工作区及出口隧道。决策实验室所用 Python 解释器须在节点的 `execAllowlist` 中。节点代理可按 `git`、`claude`、`exec` 配置，代理更新从后续任务起生效。
+- Go 自升级仍返回手工安装提示；发布升级链尚未接入服务端现有 JAR 包接口。
 
 ## 隔离回归
 
@@ -136,5 +138,6 @@ python ../tests/e2e/run.py --suite regression --isolated --case regression.decis
 python ../tests/e2e/run.py --suite regression --isolated --case regression.classify-runner-lifecycle
 python ../tests/e2e/run.py --suite regression --isolated --case regression.node-file-operations
 python ../tests/e2e/run.py --suite regression --isolated --case regression.tunnel-egress-relay
+python ../tests/e2e/run.py --suite regression --isolated --case regression.verify-in-dev-runner
 Remove-Item Env:E2E_GO_RUNNER, Env:E2E_GO_CLAUDE_FIXTURE
 ```

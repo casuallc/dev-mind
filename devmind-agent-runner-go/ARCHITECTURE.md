@@ -17,6 +17,7 @@ Go runner 的目标是在现有 DevMind 服务端上逐步承接 Java runner 的
 | `internal/workspace` | 工作目录解析、作用域校验、Git worktree、收口、释放和重启对账 | 先统一问答沙箱，再接项目映射及托管工作区 |
 | `internal/transfer`、`internal/sessionio` | `transfer` 负责 DevMind HTTP 传输、认证和校验。`sessionio` 负责上下文、文件附件和会话产物的目录布局 | 随上下文和产物链路迁出 `runner` 中的实现 |
 | `internal/execjob`、`internal/terminal` | 执行任务、构建和测试包流程，以及终端会话和命令生命周期 | 共用工作区和进程管理，按协议分别收尾 |
+| `internal/verify` | CAP-73 产物 manifest、ZIP 校验和增量补丁算法 | 不依赖控制通道或 Git，由 `runner` 编排、 `workspace` 提供受限目录 |
 | `internal/toolchain` | 节点工具链探测、版本解析和执行期运行时选择 | 共用进程树控制，探测只使用节点授权的路径 |
 | `internal/nodeops`、`internal/tunnel`、`internal/update` | 节点文件和受管服务操作、出口数据通道、发布包安装与回滚 | 各自实现相应控制帧及本地边界 |
 | `cmd/package-runner`、`deploy` | 跨平台构建、发布归档、校验清单和服务安装 | 保留发布与部署入口 |
@@ -44,7 +45,7 @@ Go runner 的目标是在现有 DevMind 服务端上逐步承接 Java runner 的
 修改前交叉核对 [AgentProtocol](../devmind-common/src/main/java/com/devmind/common/agent/AgentProtocol.java)、[服务端组帧和门控](../devmind-agent/src/main/java/com/devmind/agent/registry/AgentConnectionRegistry.java)、[Java 分发](../devmind-agent-runner/src/main/java/com/devmind/agent/runner/AgentRunnerMain.java)及[协议说明](../docs/design/agent-runner-protocol.md)。版本与门控以现行服务端代码为准。
 
 - 保持消息类型、字段名、缺省值和错误语义。新增或迁移一类帧时，记录下行字段、上行事件、应答时机、失败/取消、最低协议版本和对应测试。为旧服务端可能省略的字段验证兼容路径。
-- 当前 Go 默认上报 v2，管理员配置兼容执行解释器 `execShell` 后上报 v21，Java 常量为 v27。版本门控按累计版本比较。提升上报版本前，逐项验证该版本及此前版本的有效门控契约。独立能力确需提前开放时，先设计并验证服务端能力门控与旧节点兼容行为。
+- 当前 Go 默认上报 v2，管理员配置兼容执行解释器 `execShell` 后上报 v27，Java 常量为 v27。版本门控按累计版本比较。提升上报版本前，逐项验证该版本及此前版本的有效门控契约。独立能力确需提前开放时，先设计并验证服务端能力门控与旧节点兼容行为。
 - 保留控制连接关闭码语义。1008 走认证失败退避，4000 走重复实例退避。应用心跳、控制帧和任务输出由单写路径有序发送。
 - 无法处理的请求按已知契约返回明确失败。对涉及仓库、代理、权限或强制产物的字段，完整执行对应特性或显式失败。
 - v3 的 `exec` 使用 `execId` 关联 `exec_log`、`exec_exit`。工作区准备、脚本运行和输出排空在后台执行，脚本保存于执行临时目录。执行并发按节点配置限制，等待队列最多容纳 64 个任务。回传在写队列满时等待，保持日志在退出帧之前。Java 脚本兼容模式通过节点配置授权，沿用 Java 对行首项的匹配语义，默认模式保留逐条字面参数校验。
@@ -59,10 +60,12 @@ Go runner 的目标是在现有 DevMind 服务端上逐步承接 Java runner 的
 - v17 的 `terminal_complete` 从最后确认的工作目录独立读取补全候选，按白名单补全命令，目录候选以 `/` 结尾，最多回传 100 条。`terminal_cancel` 取消当前执行，执行回包携带 `cancelled=true` 和退出码 130。后续命令从最后确认的目录启动新 shell，空闲回收同样保留该目录。
 - v18 的节点文件操作使用服务端随 `file` 帧下发的根目录白名单。节点重新精确匹配根目录，使用受限目录句柄解析相对路径，拒绝通过符号链接访问文件或目录。列表最多返回 1000 项，文本操作上限为 512 KiB，回包还受服务端 WebSocket 帧大小限制。同目录改名使用系统的禁止覆盖操作。删除非空目录须显式确认递归。HTTP 上传和下载均限制在 100 MiB 并校验 SHA-256，上传校验通过后以同目录改名发布。
 - v19 的 `workspace_finalize.deleteRemoteBranch` 和 v20 的 `input.files` 是可选字段。收口先推基线，并在确认远端会话提交已并入基线后删除指定分支。文件附件按输入顺序落盘到会话工作区的 `.devmind/incoming/`，随后向 CLI 发送相对路径。两个字段都通过固定工作区隔离回归验收。
-- v21 的反向出口隧道使用独立的 `/ws/agent-tunnel` 连接。`protocol` 中的二进制帧编解码与 Java 共用帧格式，已用 Java 生成的字节样例做双向验证。`tunnel` 负责建连、白名单校验、TCP 转发、流控和断线收尾。整个数据通道已通过 `regression.tunnel-egress-relay` 隔离回归（SOCKS → 隧道 → echo 双向 relay、规则增删快照、未命中拒连），execShell 模式上报 v21 时随 runner 启动。
-- 程序型用例包由 `exec.bundle.kind=test-program` 和资产 ID 标识，服务端门控为 v24。程序执行前校验下载哈希、清单、目标平台和运行时。程序执行后通过 `exec_log` 上报带哈希的结果和附件分片，再发送 `exec_exit`。执行异常和超时沿用 exec 终态，解包工作区在终态上报前清理。回传批次在执行 goroutine 上等待控制通道队列，控制读循环继续处理入站消息。Go 的 WebSocket 集成测试覆盖失败终态和超过队列长度的附件批次。
-- v26 的 `terminal_ws_prepare` 按 term-/req-/sid- 键物化工作区（复用 `OpenRepositories`），成功后将「键 → 聚合根目录」持久化到 `terminal-bindings.json`（JSON 对象、临时文件改名发布，与 Java 格式互通），并钉住目录身份的视图；重启时恢复存活绑定、丢弃失效目录。`workspace_file_write` 以视图受限直写：拒 `.git` 分量与符号链接、父目录自动创建、上限 256 KiB，`expectedSha` 乐观锁冲突时回当前 SHA。绑定工作区的终端切换到写档策略（`git:*` + 构建工具 + 单目标 `>`/`>>` 重定向，重定向父目录须已存在且无符号链接），递归删除根/HOME 与 `info/exclude` 写入为全档位硬块；工作区释放成功即解绑。该帧集在 v22 补齐、上报 v27 前保持休眠。
-- v27 的 `tunnel_reset` 经控制通道下发，`tunnel` 的 Reset 信号槽（容量 1、非阻塞投递）在连接期消费并断开重连；未连接期积存信号拨号前丢弃，对齐 Java `forceReconnect` 的幂等空转。Go 当前上报 v21，该帧待 v22 补齐、上报 v27 后由服务端实际下发。
+- v21 的反向出口隧道使用独立的 `/ws/agent-tunnel` 连接。`protocol` 中的二进制帧编解码与 Java 共用帧格式，已用 Java 生成的字节样例做双向验证。`tunnel` 负责建连、白名单校验、TCP 转发、流控和断线收尾。整个数据通道已通过 `regression.tunnel-egress-relay` 隔离回归（SOCKS → 隧道 → echo 双向 relay、规则增删快照、未命中拒连），execShell 模式随 runner 启动。
+- v22 的开发中验证链接入 `verify_push`、`verify_pack` 和 `verify_patch`，统一回传 `verify_log` 与 `verify_ack`。push 只推送显式需求分支，不创建或重置会话工作树；pack 在 `<project>/verify/<key>` 的独立持久 clone 中 reset 到指定提交、执行构建步骤、生成 manifest 和 ZIP 并经节点 HTTP 上传；patch 下载校验后在独立 staging 解包，仅按本需求 manifest 增改删，保留 manifest 外文件并原子发布节点状态。pre hook 失败不动现场，pre 成功后的失败尽力执行 post hook；覆盖开始后失败明确报告现场可能为混合版本。真实 Spring + Go runner 隔离回归 `regression.verify-in-dev-runner` 覆盖首次全量补丁和同 commit 幂等重验。
+- v23 的 `worklog_push` 可选署名字段随 CAP-74 推送链下线不再使用；Go 保留兼容 ack。v24 程序型用例包由 `exec.bundle.kind=test-program` 和资产 ID 标识，服务端门控为 v24。程序执行前校验下载哈希、清单、目标平台和运行时。程序执行后通过 `exec_log` 上报带哈希的结果和附件分片，再发送 `exec_exit`。执行异常和超时沿用 exec 终态，解包工作区在终态上报前清理。回传批次在执行 goroutine 上等待控制通道队列，控制读循环继续处理入站消息。Go 的 WebSocket 集成测试覆盖失败终态和超过队列长度的附件批次。
+- v25 将 launch 改为两段式受理：同步段完成纯帧校验、容量检查和登记后立即回 `launched{ok:true}`，工作区准备、上下文拉取及进程启动在后台执行；准备失败通过 system 事件和 exit 帧收尾，准备期间的输入按序缓冲。线格式不变。
+- v26 的 `terminal_ws_prepare` 按 term-/req-/sid- 键物化工作区（复用 `OpenRepositories`），成功后将「键 → 聚合根目录」持久化到 `terminal-bindings.json`（JSON 对象、临时文件改名发布，与 Java 格式互通），并钉住目录身份的视图；重启时恢复存活绑定、丢弃失效目录。`workspace_file_write` 以视图受限直写：拒 `.git` 分量与符号链接、父目录自动创建、上限 256 KiB，`expectedSha` 乐观锁冲突时回当前 SHA。绑定工作区的终端切换到写档策略（`git:*` + 构建工具 + 单目标 `>`/`>>` 重定向，重定向父目录须已存在且无符号链接），递归删除根/HOME 与 `info/exclude` 写入为全档位硬块；工作区释放成功即解绑。
+- v27 的 `tunnel_reset` 经控制通道下发，`tunnel` 的 Reset 信号槽（容量 1、非阻塞投递）在连接期消费并断开重连；未连接期积存信号拨号前丢弃，对齐 Java `forceReconnect` 的幂等空转。execShell 模式当前上报 v27，该帧已接入实际分发。
 - 节点标签随 hello 上报。工具链在后台启动探测并按配置周期刷新，hello 带最新非空快照，heartbeat 只带发生变化的非空快照，遵循服务端现有的可选字段语义。协议集成测试覆盖首次上报、刷新和重连。
 - `hello` 上报 `runUser`、`serviceMode`、`serviceName` 和 `workDir`，无法获得的可选值省略。`workspaceBytes` 在首次成功测量后随 `hello` 和 `heartbeat` 上报，空根目录上报 0。后台测量只访问托管根目录，统计失败时沿用最近成功值。
 - 建立控制连接前，在托管根目录内按工作区布局读取 `.runner-pid`，校验进程启动时间与节点配置的可执行文件。Linux 同时校验工作目录。进程回收后保留工作区供后续超龄巡检。Go 追加 `go` 标记使用毫秒级精确匹配，旧 Java 记录保留原有的 5 秒容差。无法验证的记录保持原样。
