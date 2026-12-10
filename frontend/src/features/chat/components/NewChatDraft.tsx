@@ -15,6 +15,7 @@ import { listModelEndpoints } from '../../model/api'
 import type { ModelEndpoint } from '../../model/types'
 import ModelEndpointSelect from './ModelEndpointSelect'
 import { uploadAttachment, type AttachmentView } from '../../../shared/attachments/api'
+import { CHAT_UPLOAD_TAG } from '../../../shared/attachments/sourceTags'
 import { attachmentRawUrl } from '../../../shared/attachments/url'
 import { clipboardFiles } from '../../../shared/attachments/paste'
 import { showError } from '../../../shared/utils/showError'
@@ -107,7 +108,7 @@ export default function NewChatDraft({
         continue
       }
       setUploading((n) => n + 1)
-      uploadAttachment(file, file.name)
+      uploadAttachment(file, file.name, 'PRIVATE', undefined, undefined, CHAT_UPLOAD_TAG)
         .then((v) => setPendingImages((prev) => [...prev, v]))
         .catch((err) => showError(err, '图片上传失败'))
         .finally(() => setUploading((n) => n - 1))
