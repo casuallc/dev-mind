@@ -14,11 +14,14 @@ const (
 	// TunnelVersion 上报即承诺实现 v21 及此前的全部「必须认识」帧，
 	// 并在控制连接之外维护 /ws/agent-tunnel 出口隧道。
 	TunnelVersion = 21
+	// VerifyVersion 是 v22 台阶：verify_push / verify_pack / verify_patch（CAP-73）。
+	VerifyVersion = 22
 	// TerminalWorkspaceVersion 是 v26 台阶：terminal_ws_prepare 物化终端工作区、
-	// workspace_file_write 直写工作区文件（CAP-115）。保留常量用于版本史对照——
-	// v22 verify 帧未实现，版本门控按累计比较，该帧集在上报 v27 前保持休眠。
+	// workspace_file_write 直写工作区文件（CAP-115）。
 	TerminalWorkspaceVersion = 26
-	MaxFrame                 = 16 << 20
+	// CurrentVersion 包含 v27 的 tunnel_reset；版本门控按累计能力比较。
+	CurrentVersion = 27
+	MaxFrame       = 16 << 20
 
 	CloseUnauthorized = 1008
 	CloseReplaced     = 4000
@@ -220,6 +223,53 @@ type BuildRepository struct {
 	Token     string `json:"token"`
 }
 
+// VerifyPush 是 CAP-73 会话节点的需求分支推送指令（v22）。
+type VerifyPush struct {
+	RunID          int64      `json:"runId"`
+	ProjectID      string     `json:"projectId"`
+	WorkspaceOwner string     `json:"workspaceOwner"`
+	WorkspaceKey   string     `json:"workspaceKey"`
+	RemoteURL      string     `json:"remoteUrl"`
+	Branch         string     `json:"branch"`
+	Token          string     `json:"token"`
+	TimeoutSec     int64      `json:"timeoutSec"`
+	Proxy          *NodeProxy `json:"proxy"`
+}
+
+type VerifyStep struct {
+	Name       string `json:"name"`
+	Command    string `json:"command"`
+	WorkingDir string `json:"workingDir"`
+}
+
+// VerifyPack 在独立持久 clone 中构建并上传完整部署物树。
+type VerifyPack struct {
+	RunID          int64             `json:"runId"`
+	ProjectID      string            `json:"projectId"`
+	WorkspaceKey   string            `json:"workspaceKey"`
+	RemoteURL      string            `json:"remoteUrl"`
+	Branch         string            `json:"branch"`
+	CommitSHA      string            `json:"commitSha"`
+	Token          string            `json:"token"`
+	Steps          []VerifyStep      `json:"steps"`
+	OutputDir      string            `json:"outputDir"`
+	Env            map[string]string `json:"env"`
+	TimeoutSec     int64             `json:"timeoutSec"`
+	BundleMaxBytes int64             `json:"bundleMaxBytes"`
+	Proxy          *NodeProxy        `json:"proxy"`
+}
+
+// VerifyPatch 将已校验的产物树按本需求清单增量同步到环境目录。
+type VerifyPatch struct {
+	RunID       int64      `json:"runId"`
+	PatchDir    string     `json:"patchDir"`
+	PreHook     string     `json:"preHook"`
+	PostHook    string     `json:"postHook"`
+	ManifestKey string     `json:"manifestKey"`
+	TimeoutSec  int64      `json:"timeoutSec"`
+	Proxy       *NodeProxy `json:"proxy"`
+}
+
 func DecodeCommand(data []byte) (Command, error) {
 	var command Command
 	if err := json.Unmarshal(data, &command); err != nil {
@@ -248,6 +298,12 @@ func DecodeCommand(data []byte) (Command, error) {
 		command.Payload = new(FileOperation)
 	case "exec":
 		command.Payload = new(Exec)
+	case "verify_push":
+		command.Payload = new(VerifyPush)
+	case "verify_pack":
+		command.Payload = new(VerifyPack)
+	case "verify_patch":
+		command.Payload = new(VerifyPatch)
 	case "pkg":
 		command.Payload = new(PackageInstall)
 	case "proc":

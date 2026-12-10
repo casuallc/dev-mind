@@ -458,7 +458,7 @@ func makeDirectory(root *os.Root, path string) error {
 
 func validComponent(value string) bool {
 	switch strings.ToLower(value) {
-	case ".", "..", "main", "sessions", "builds", "_chat", "_session", "_exec", "work", "worktrees":
+	case ".", "..", "main", "sessions", "builds", "verify", "_verify", "_chat", "_session", "_exec", "work", "worktrees":
 		return false
 	}
 	return workspaceID.MatchString(value) && filepath.IsLocal(value) && !strings.HasSuffix(value, ".")
@@ -500,6 +500,16 @@ func WithGitProxy(ctx context.Context, proxy string) context.Context {
 }
 
 func (r Repository) networkGit(ctx context.Context, timeout time.Duration, dir string, args ...string) (string, error) {
+	return r.runNetworkGit(ctx, timeout, dir, false, args...)
+}
+
+// networkGitOutput retains Git's diagnostic output for verify_push. Credentials
+// still travel only in the child environment, never in argv or repository config.
+func (r Repository) networkGitOutput(ctx context.Context, timeout time.Duration, dir string, args ...string) (string, error) {
+	return r.runNetworkGit(ctx, timeout, dir, true, args...)
+}
+
+func (r Repository) runNetworkGit(ctx context.Context, timeout time.Duration, dir string, diagnostics bool, args ...string) (string, error) {
 	if proxy, _ := ctx.Value(gitProxyKey{}).(string); proxy != "" {
 		args = append([]string{"-c", "http.proxy=" + proxy}, args...)
 	}
@@ -510,15 +520,23 @@ func (r Repository) networkGit(ctx context.Context, timeout time.Duration, dir s
 			"GIT_CONFIG_VALUE_0=Authorization: Basic " + auth,
 			"GIT_CONFIG_KEY_1=http.followRedirects", "GIT_CONFIG_VALUE_1=false"}
 	}
-	return runGit(ctx, timeout, dir, env, args...)
+	return runGitMode(ctx, timeout, dir, env, diagnostics, args...)
 }
 
 func runGit(ctx context.Context, timeout time.Duration, dir string, env []string, args ...string) (string, error) {
-	output, err := readGit(ctx, timeout, dir, env, args...)
+	return runGitMode(ctx, timeout, dir, env, false, args...)
+}
+
+func runGitMode(ctx context.Context, timeout time.Duration, dir string, env []string, diagnostics bool, args ...string) (string, error) {
+	output, err := readGitMode(ctx, timeout, dir, env, diagnostics, args...)
 	return strings.TrimSpace(output), err
 }
 
 func readGit(ctx context.Context, timeout time.Duration, dir string, env []string, args ...string) (string, error) {
+	return readGitMode(ctx, timeout, dir, env, false, args...)
+}
+
+func readGitMode(ctx context.Context, timeout time.Duration, dir string, env []string, diagnostics bool, args ...string) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "git", append([]string{"-c", "core.longpaths=true"}, args...)...)
@@ -533,6 +551,9 @@ func readGit(ctx context.Context, timeout time.Duration, dir string, env []strin
 	defer release()
 	var output gitOutput
 	cmd.Stdout = &output
+	if diagnostics {
+		cmd.Stderr = &output
+	}
 	if err := cmd.Start(); err != nil {
 		return "", errors.New("could not start Git")
 	}

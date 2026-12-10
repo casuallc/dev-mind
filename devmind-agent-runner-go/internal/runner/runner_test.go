@@ -21,6 +21,29 @@ import (
 )
 
 func TestMain(m *testing.M) {
+	if len(os.Args) > 1 && os.Args[1] == "verify-fixture" {
+		if len(os.Args) > 2 {
+			switch os.Args[2] {
+			case "build":
+				if err := os.MkdirAll("output", 0700); err != nil {
+					os.Exit(2)
+				}
+				if err := os.WriteFile(filepath.Join("output", "app.txt"), []byte("built"), 0600); err != nil {
+					os.Exit(2)
+				}
+				fmt.Println(os.Getenv("FIXTURE_OUTPUT"))
+				os.Exit(0)
+			case "touch":
+				if len(os.Args) != 4 || os.WriteFile(os.Args[3], []byte(os.Args[2]), 0600) != nil {
+					os.Exit(2)
+				}
+				os.Exit(0)
+			case "fail":
+				os.Exit(9)
+			}
+		}
+		os.Exit(2)
+	}
 	if len(os.Args) == 2 && os.Args[1] == "-version" && os.Getenv("FIXTURE_JAVA_VERSION_FILE") != "" {
 		version, err := os.ReadFile(os.Getenv("FIXTURE_JAVA_VERSION_FILE"))
 		if err != nil || os.Getenv("DEVMIND_RUNNER_TOKEN") != "" {

@@ -157,6 +157,35 @@ func (c *Client) download(ctx context.Context, path string, limit int64, timeout
 	return size, nil
 }
 
+// DownloadTo streams an authenticated artifact into a file without buffering
+// the bundle in memory. The caller validates the ZIP manifest before use.
+func (c *Client) DownloadTo(ctx context.Context, path string, limit int64, timeout time.Duration, target io.Writer) (int64, error) {
+	return c.download(ctx, path, limit, timeout, target, nil)
+}
+
+// UploadArtifact streams a CAP-73 ZIP to the server. Request errors are kept
+// generic because the authenticated URL contains the node token.
+func (c *Client) UploadArtifact(ctx context.Context, path string, body io.Reader, size int64, timeout time.Duration) error {
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	req, err := c.request(ctx, http.MethodPost, path, nil, body)
+	if err != nil || size < 0 {
+		return errors.New("invalid artifact upload request")
+	}
+	req.ContentLength = size
+	req.Header.Set("Content-Type", "application/zip")
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return errors.New("artifact upload failed")
+	}
+	defer resp.Body.Close()
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 32<<10))
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("artifact upload returned HTTP %d", resp.StatusCode)
+	}
+	return nil
+}
+
 func (c *Client) request(ctx context.Context, method, path string, query url.Values, body io.Reader) (*http.Request, error) {
 	endpoint := c.endpoint
 	endpoint.Path = path

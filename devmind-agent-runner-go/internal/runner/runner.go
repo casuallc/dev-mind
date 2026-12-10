@@ -25,34 +25,34 @@ const unsupported = "This Go runner does not support this operation"
 type frame = protocol.Frame
 
 type Options struct {
-	Endpoint          *url.URL
-	TLSConfig         *tls.Config
-	Token             string
-	Claude            string
-	ClaudeConfigDir   string
-	MaxConcurrent     int
-	WorkspaceRoot     string
-	WorklogRoot       string
-	ProjectPaths      map[string]string
-	ExecAllowlist     []string
-	ExecShell         string
+	Endpoint               *url.URL
+	TLSConfig              *tls.Config
+	Token                  string
+	Claude                 string
+	ClaudeConfigDir        string
+	MaxConcurrent          int
+	WorkspaceRoot          string
+	WorklogRoot            string
+	ProjectPaths           map[string]string
+	ExecAllowlist          []string
+	ExecShell              string
 	TerminalAllowlist      []string
 	TerminalWriteAllowlist []string
 	TerminalAllowRedirect  bool
 	TerminalTimeout        time.Duration
-	ExecWorkDir       string
-	ScanToolPaths     map[string]string
-	Labels            []string
-	ToolchainPaths    map[string]string
-	ToolchainRefresh  time.Duration
-	ServiceName       string
-	WindowsService    string
-	BuildRetention    time.Duration
-	SessionRetention  time.Duration
-	WorktreeRetention time.Duration
-	GCInitialDelay    time.Duration
-	GCInterval        time.Duration
-	Version           string
+	ExecWorkDir            string
+	ScanToolPaths          map[string]string
+	Labels                 []string
+	ToolchainPaths         map[string]string
+	ToolchainRefresh       time.Duration
+	ServiceName            string
+	WindowsService         string
+	BuildRetention         time.Duration
+	SessionRetention       time.Duration
+	WorktreeRetention      time.Duration
+	GCInitialDelay         time.Duration
+	GCInterval             time.Duration
+	Version                string
 }
 
 type config struct {
@@ -73,26 +73,26 @@ func Run(ctx context.Context, opts Options) error {
 	r := runner{
 		config:     config{opts.Endpoint, opts.Token, opts.Claude, opts.ClaudeConfigDir, opts.MaxConcurrent},
 		workspaces: workspaces, version: opts.Version, tlsConfig: opts.TLSConfig, sessions: make(map[string]*session),
-		workspaceRoot:     opts.WorkspaceRoot,
-		worklogRoot:       opts.WorklogRoot,
+		workspaceRoot:          opts.WorkspaceRoot,
+		worklogRoot:            opts.WorklogRoot,
 		execAllowlist:          opts.ExecAllowlist,
 		execShell:              opts.ExecShell,
 		terminalAllowlist:      opts.TerminalAllowlist,
 		terminalWriteAllowlist: opts.TerminalWriteAllowlist,
 		terminalAllowRedirect:  opts.TerminalAllowRedirect,
 		terminalTimeout:        opts.TerminalTimeout,
-		execWorkDir:       opts.ExecWorkDir,
-		scanToolPaths:     opts.ScanToolPaths,
-		labels:            opts.Labels,
-		toolchainDetector: toolchain.Detector{Paths: opts.ToolchainPaths},
-		toolchainRefresh:  opts.ToolchainRefresh,
-		identity:          detectRuntimeIdentity(opts.ServiceName, opts.WindowsService),
-		workspaceBytes:    -1,
-		buildRetention:    opts.BuildRetention,
-		sessionRetention:  workspace.SessionRetention{Sessions: opts.SessionRetention, Worktrees: opts.WorktreeRetention, WorklogRoot: opts.WorklogRoot},
-		gcInitialDelay:    opts.GCInitialDelay,
-		gcInterval:        opts.GCInterval,
-		tunnelReset:       make(chan struct{}, 1),
+		execWorkDir:            opts.ExecWorkDir,
+		scanToolPaths:          opts.ScanToolPaths,
+		labels:                 opts.Labels,
+		toolchainDetector:      toolchain.Detector{Paths: opts.ToolchainPaths},
+		toolchainRefresh:       opts.ToolchainRefresh,
+		identity:               detectRuntimeIdentity(opts.ServiceName, opts.WindowsService),
+		workspaceBytes:         -1,
+		buildRetention:         opts.BuildRetention,
+		sessionRetention:       workspace.SessionRetention{Sessions: opts.SessionRetention, Worktrees: opts.WorktreeRetention, WorklogRoot: opts.WorklogRoot},
+		gcInitialDelay:         opts.GCInitialDelay,
+		gcInterval:             opts.GCInterval,
+		tunnelReset:            make(chan struct{}, 1),
 	}
 	r.bindings = openTerminalBindingStore(opts.WorkspaceRoot)
 	for key, dir := range r.bindings.entries() {
@@ -132,6 +132,7 @@ type runner struct {
 	scanToolPaths     map[string]string
 	execSlots         chan struct{}
 	executions        map[string]struct{}
+	verifyJobs        map[string]struct{}
 	labels            []string
 	toolchainDetector toolchain.Detector
 	toolchainRefresh  time.Duration
@@ -144,11 +145,11 @@ type runner struct {
 	gcInitialDelay    time.Duration
 	gcInterval        time.Duration
 
-	workspaceMutations  map[*protocol.WorkspaceMutation]struct{}
-	terminals           map[string]*terminalSlot
-	terminalJobs        int
-	terminalCompletions int
-	fileJobs            int
+	workspaceMutations     map[*protocol.WorkspaceMutation]struct{}
+	terminals              map[string]*terminalSlot
+	terminalJobs           int
+	terminalCompletions    int
+	fileJobs               int
 	terminalAllowlist      []string
 	terminalWriteAllowlist []string
 	terminalAllowRedirect  bool
@@ -223,7 +224,7 @@ func (r *runner) connected(link *control.Link) {
 
 func (r *runner) protocolVersion() int {
 	if r.execShell != "" {
-		return protocol.TunnelVersion
+		return protocol.CurrentVersion
 	}
 	return protocol.Version
 }
@@ -294,6 +295,8 @@ func (r *runner) dispatch(ctx context.Context, l *control.Link, command protocol
 		l.Send(frame{"type": "upgrade_ack", "ok": false, "reason": "Install the Go binary manually"})
 	case "exec":
 		r.startExec(ctx, l, command)
+	case "verify_push", "verify_pack", "verify_patch":
+		r.startVerify(ctx, l, command)
 	case "pkg":
 		r.startPackageInstall(ctx, l, command)
 	case "proc":
@@ -332,9 +335,7 @@ func (r *runner) dispatch(ctx context.Context, l *control.Link, command protocol
 		default:
 		}
 	default:
-		if ack, ok := unsupportedRequests[command.Type]; ok {
-			l.Send(frame{"type": ack, "requestId": command.RequestID, "ok": false, "error": unsupported})
-		}
+		return
 	}
 }
 
@@ -351,10 +352,6 @@ func validLaunchEnv(env map[string]string) bool {
 		}
 	}
 	return true
-}
-
-var unsupportedRequests = map[string]string{
-	"verify_push": "verify_ack", "verify_pack": "verify_ack", "verify_patch": "verify_ack",
 }
 
 func (r *runner) emit(f frame) {
