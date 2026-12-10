@@ -77,6 +77,14 @@ def isolated_app(folder):
     port = int(os.environ.get("E2E_PORT", "18120"))
     with socket.socket() as probe:
         probe.bind(("127.0.0.1", port))
+
+    def free_port():
+        with socket.socket() as probe:
+            probe.bind(("127.0.0.1", 0))
+            return probe.getsockname()[1]
+
+    # CAP-70 出口端点另占两个本机端口；动态分配避免与常驻 dev 实例（默认 18089/18090）冲突。
+    socks_port, http_port = free_port(), free_port()
     data = folder / "data"
     data.mkdir()
     lab_scripts = folder / "lab-scripts"
@@ -104,7 +112,11 @@ def isolated_app(folder):
               "devmind.agent.file-transfer-dir": str(data / "file-transfers"),
               # CAP-66：报告上行端点拼给 runner；情报同步走外网，隔离环境关闭（富化由单测覆盖）
               "devmind.security.server-url": f"http://127.0.0.1:{port}",
-              "devmind.security.intel-enabled": False}
+              "devmind.security.intel-enabled": False,
+              # CAP-70：隔离实例的出口代理端口随实例分配，用例经 E2E_SOCKS_PORT 读取
+              "devmind.egress.socks-port": socks_port,
+              "devmind.egress.http-port": http_port}
+    os.environ["E2E_SOCKS_PORT"] = str(socks_port)
     env["SPRING_APPLICATION_JSON"] = json.dumps(config)
     env["SPRING_CONFIG_LOCATION"] = "classpath:/application.yml"
     mvn = shutil.which("mvn")

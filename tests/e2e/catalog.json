@@ -173,6 +173,13 @@
       "cap": "CAP-65"
     },
     {
+      "id": "regression.tunnel-egress-relay",
+      "test": "Regression.test_tunnel_egress_relay",
+      "suite": "regression",
+      "owner": "agent",
+      "cap": "CAP-70"
+    },
+    {
       "id": "regression.classify-runner-lifecycle",
       "test": "Regression.test_classify_runner_lifecycle",
       "suite": "regression",

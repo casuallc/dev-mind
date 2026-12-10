@@ -12,11 +12,70 @@ import urllib.parse
 import uuid
 import subprocess
 import json
+import threading
 import time
 import zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
+
+
+def _echo_server():
+    """本机回环 echo：隧道 OPEN 的拨号目标。返回 (server socket, port)。"""
+    srv = socket.socket()
+    srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    srv.bind(("127.0.0.1", 0))
+    srv.listen(8)
+
+    def serve():
+        while True:
+            try:
+                conn, _ = srv.accept()
+            except OSError:
+                return
+
+            def relay(c):
+                try:
+                    while True:
+                        data = c.recv(8192)
+                        if not data:
+                            break
+                        c.sendall(data)
+                except OSError:
+                    pass
+                finally:
+                    try:
+                        c.close()
+                    except OSError:
+                        pass
+
+            threading.Thread(target=relay, args=(conn,), daemon=True).start()
+
+    threading.Thread(target=serve, daemon=True).start()
+    return srv, srv.getsockname()[1]
+
+
+def _socks5_connect(socks_port, host, target_port, timeout=15):
+    """最小 SOCKS5 客户端（无认证、domain 地址形态）。返回 (rep, socket)；rep!=0 时 socket 已关闭。"""
+    s = socket.create_connection(("127.0.0.1", socks_port), timeout=timeout)
+    s.sendall(b"\x05\x01\x00")
+    if s.recv(2) != b"\x05\x00":
+        s.close()
+        raise AssertionError("SOCKS5 greeting 被拒")
+    encoded = host.encode()
+    s.sendall(b"\x05\x01\x00\x03" + bytes([len(encoded)]) + encoded + target_port.to_bytes(2, "big"))
+    head = b""
+    while len(head) < 4:
+        chunk = s.recv(4 - len(head))
+        assert chunk, "SOCKS5 应答中断"
+        head += chunk
+    if head[1] != 0:
+        s.close()
+        return head[1], None
+    rest = b""  # BND.ADDR + BND.PORT（服务端固定 0.0.0.0:0 → ATYP=1 共 6 字节）
+    while len(rest) < 6:
+        rest += s.recv(6 - len(rest))
+    return 0, s
 
 
 class Smoke(unittest.TestCase):
@@ -404,7 +463,7 @@ class Regression(unittest.TestCase):
                 str(runner), "-config", str(config), "-server-url", server_url,
                 "-workspace-root", str(folder / "workspaces"),
                 "-claude-path", str(Path(claude).resolve()),
-            ], environment, min_protocol=20 if shell_exec else 2)
+            ], environment, min_protocol=21 if shell_exec else 2)
         jar_source = ROOT / "devmind-agent-runner" / "target" / "devmind-agent-runner.jar"
         self.assertTrue(jar_source.is_file(),
                         "runner jar missing; build with mvn -q install -DskipTests")
@@ -1321,6 +1380,70 @@ echo shell-stderr >&2""")
         self.api.request("POST", base + "/delete", {"root": str(root), "path": "renamed.txt"})
         self.assertEqual([], self.api.request("GET", endpoint("list"))["entries"])
         self.assertEqual("outside", blocked.read_text(encoding="utf-8"))
+
+    def test_tunnel_egress_relay(self):
+        socks_port = int(os.environ.get("E2E_SOCKS_PORT", "0"))
+        self.assertTrue(socks_port, "E2E_SOCKS_PORT 缺失；隧道用例须经 run.py --isolated 运行")
+        echo, echo_port = _echo_server()
+        self.addCleanup(echo.close)
+        name = "e2e-tunnel-" + uuid.uuid4().hex[:8]
+        node = self._cap104_start_runner(name, go_chat=bool(os.environ.get("E2E_GO_RUNNER")), shell_exec=True)
+
+        def tunnel_row():
+            for row in self.api.request("GET", "/egress-rules/status"):
+                if str(row.get("nodeId")) == node:
+                    return row
+            return None
+
+        deadline = time.monotonic() + 90
+        while True:
+            row = tunnel_row()
+            if row and row.get("supportsTunnel") and row.get("tunnelOnline"):
+                break
+            self.assertLess(time.monotonic(), deadline, f"节点隧道未上线: {row}")
+            time.sleep(1)
+        self.assertGreaterEqual(row["protocolVersion"], 21)
+
+        rule = self.api.request("POST", "/egress-rules",
+                                {"hostPattern": "127.0.0.1", "nodeId": int(node), "remark": name})
+        removed = {"value": False}
+
+        def delete_rule():
+            if not removed["value"]:
+                removed["value"] = True
+                self.api.request("DELETE", f"/egress-rules/{rule['id']}")
+
+        self.addCleanup(delete_rule)
+
+        # 规则变更异步重推 allowedHosts 快照，首次 OPEN 可能撞上 runner 旧快照，重试到放行
+        payload = b"e2e-tunnel\x00\xff" + uuid.uuid4().bytes
+        deadline = time.monotonic() + 30
+        while True:
+            rep, s = _socks5_connect(socks_port, "127.0.0.1", echo_port)
+            if rep == 0:
+                break
+            self.assertLess(time.monotonic(), deadline, f"命中规则的 OPEN 未放行: rep={rep}")
+            time.sleep(0.5)
+        s.sendall(payload)
+        got = b""
+        while len(got) < len(payload):
+            chunk = s.recv(8192)
+            self.assertTrue(chunk, "隧道回包中断")
+            got += chunk
+        self.assertEqual(payload, got)
+        s.close()
+
+        # 未命中规则 → rep=2；删规则 → 路由快照重建，原目标回落 rep=2
+        rep, _ = _socks5_connect(socks_port, name + ".invalid", 443)
+        self.assertEqual(2, rep)
+        delete_rule()
+        deadline = time.monotonic() + 30
+        while True:
+            rep, _ = _socks5_connect(socks_port, "127.0.0.1", echo_port, timeout=5)
+            if rep == 2:
+                break
+            self.assertLess(time.monotonic(), deadline, "删规则后 OPEN 未被拒")
+            time.sleep(1)
 
     def test_classify_runner_lifecycle(self):
         name = "e2e-classify-" + uuid.uuid4().hex[:8]

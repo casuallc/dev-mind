@@ -7,9 +7,14 @@ import (
 )
 
 const (
-	Version          = 2
+	Version = 2
+	// InputFileVersion 是 v20 台阶：execShell 兼容模式覆盖 v3~v20 的
+	// 有效门控帧。保留常量用于版本史对照，实际上报见 TunnelVersion。
 	InputFileVersion = 20
-	MaxFrame         = 16 << 20
+	// TunnelVersion 上报即承诺实现 v21 及此前的全部「必须认识」帧，
+	// 并在控制连接之外维护 /ws/agent-tunnel 出口隧道。
+	TunnelVersion = 21
+	MaxFrame      = 16 << 20
 
 	CloseUnauthorized = 1008
 	CloseReplaced     = 4000

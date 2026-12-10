@@ -203,7 +203,7 @@ func (r *runner) connected(link *control.Link) {
 
 func (r *runner) protocolVersion() int {
 	if r.execShell != "" {
-		return protocol.InputFileVersion
+		return protocol.TunnelVersion
 	}
 	return protocol.Version
 }
