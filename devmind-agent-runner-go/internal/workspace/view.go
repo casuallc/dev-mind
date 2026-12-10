@@ -91,7 +91,7 @@ func observeBelow(base, root *os.Root) (*View, error) {
 }
 
 func (v *View) open() (*os.Root, error) {
-	root, err := v.base.OpenRoot(v.relative)
+	root, err := os.OpenRoot(filepath.Join(v.base.Name(), v.relative))
 	if err != nil {
 		return nil, errWorkspaceUnavailable
 	}
@@ -155,10 +155,11 @@ func openViewDir(root *os.Root, name string) (*os.Root, error) {
 	if err != nil {
 		return nil, errWorkspaceUnavailable
 	}
-	if name == "." {
-		return current, nil
+	var parts []string
+	if name != "." {
+		parts = strings.Split(name, "/")
 	}
-	for _, part := range strings.Split(name, "/") {
+	for _, part := range parts {
 		info, err := current.Lstat(part)
 		if err != nil || !info.IsDir() || isGitMetadata(current, info) {
 			current.Close()
@@ -179,7 +180,26 @@ func openViewDir(root *os.Root, name string) (*os.Root, error) {
 		}
 		current = next
 	}
-	return current, nil
+	// Git and child processes need an absolute cwd. Nested os.Root.Name values
+	// are relative to their parent, so reopen the verified path from the base
+	// root's absolute name and confirm it still denotes the traversed directory.
+	absolute := root.Name()
+	if name != "." {
+		absolute = filepath.Join(absolute, filepath.FromSlash(name))
+	}
+	result, err := os.OpenRoot(absolute)
+	if err != nil {
+		current.Close()
+		return nil, errWorkspaceUnavailable
+	}
+	original, originalErr := current.Stat(".")
+	opened, openedErr := result.Stat(".")
+	current.Close()
+	if originalErr != nil || openedErr != nil || !os.SameFile(original, opened) {
+		result.Close()
+		return nil, errWorkspaceUnavailable
+	}
+	return result, nil
 }
 
 // OpenChildDirectory opens a relative directory under root without following links.

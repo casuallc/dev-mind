@@ -30,7 +30,11 @@ func Open(path string, projects map[string]string) (*Manager, error) {
 	if err := os.MkdirAll(path, 0700); err != nil {
 		return nil, fmt.Errorf("create runner workspace root: %w", err)
 	}
-	root, err := os.OpenRoot(path)
+	absolute, err := filepath.Abs(path)
+	if err != nil {
+		return nil, fmt.Errorf("resolve runner workspace root: %w", err)
+	}
+	root, err := os.OpenRoot(absolute)
 	if err != nil {
 		return nil, fmt.Errorf("open runner workspace root: %w", err)
 	}
@@ -90,7 +94,7 @@ func (m *Manager) openSandbox(bucket, id string) (*Directory, error) {
 		m.active.Delete(lease)
 		return nil, errors.New("could not create the session workspace (it may already exist)")
 	}
-	root, err := m.root.OpenRoot(target)
+	root, err := os.OpenRoot(filepath.Join(m.root.Name(), target))
 	if err != nil {
 		_ = m.root.RemoveAll(target)
 		m.active.Delete(lease)

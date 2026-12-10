@@ -31,7 +31,7 @@ func openExistingDirectory(root *os.Root, name string) (*os.Root, error) {
 	if err != nil || !info.IsDir() {
 		return nil, errors.New("classification path must be a directory")
 	}
-	dir, err := root.OpenRoot(name)
+	dir, err := os.OpenRoot(filepath.Join(root.Name(), name))
 	if err != nil {
 		return nil, errors.New("could not open classification directory")
 	}

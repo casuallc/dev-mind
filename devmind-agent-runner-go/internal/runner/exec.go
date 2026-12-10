@@ -6,6 +6,7 @@ import (
 	"math"
 	"os"
 	"path"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -196,7 +197,7 @@ func (r *runner) executeProgram(ctx context.Context, req *protocol.Exec, values 
 	if err := scratch.Root.Mkdir(packageDir, 0700); err != nil {
 		return -1, errors.New("could not create test program workspace")
 	}
-	root, err := scratch.Root.OpenRoot(packageDir)
+	root, err := os.OpenRoot(filepath.Join(scratch.Root.Name(), packageDir))
 	if err != nil {
 		return -1, errors.New("could not open test program workspace")
 	}

@@ -32,7 +32,7 @@ func (m *Manager) operateIdle(ctx context.Context, project, owner, key string, r
 	if err := existingDirectories(m.root, relative); err != nil {
 		return "", errors.New("project workspace is unavailable")
 	}
-	shared, err := m.root.OpenRoot(relative)
+	shared, err := os.OpenRoot(filepath.Join(m.root.Name(), relative))
 	if err != nil {
 		return "", errors.New("could not open the project workspace")
 	}

@@ -26,7 +26,7 @@ func (m *Manager) OpenBuild(ctx context.Context, project, id, branch, commit str
 	if err := m.makeDirectories(filepath.Join(project, "builds")); err != nil {
 		return nil, errors.New("could not create the build workspace parent")
 	}
-	projectRoot, err := m.root.OpenRoot(project)
+	projectRoot, err := os.OpenRoot(filepath.Join(m.root.Name(), project))
 	if err != nil {
 		return nil, errors.New("could not open the build project")
 	}
@@ -139,7 +139,7 @@ func (m *Manager) OpenExec(project, fallback string) (*Directory, error) {
 	if err := makeDirectory(m.root, "work"); err != nil {
 		return nil, errors.New("could not create the runner execution directory")
 	}
-	dir, err := m.root.OpenRoot("work")
+	dir, err := os.OpenRoot(filepath.Join(m.root.Name(), "work"))
 	if err != nil {
 		return nil, errors.New("could not open the runner execution directory")
 	}

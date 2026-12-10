@@ -91,7 +91,7 @@ func (m *Manager) OpenRepositories(ctx context.Context, project, owner, key stri
 	if err := m.makeDirectories(relative); err != nil {
 		return nil, errors.New("could not create the project workspace")
 	}
-	shared, err := m.root.OpenRoot(relative)
+	shared, err := os.OpenRoot(filepath.Join(m.root.Name(), relative))
 	if err != nil {
 		return nil, errors.New("could not open the project workspace")
 	}
@@ -204,7 +204,7 @@ func (m *Manager) prepareRepositories(ctx context.Context, shared *os.Root, code
 	if err := writeRoutingFile(shared); err != nil {
 		return nil, nil, err
 	}
-	code, err := shared.OpenRoot(codePath)
+	code, err := os.OpenRoot(filepath.Join(shared.Name(), codePath))
 	if err != nil {
 		return nil, nil, errors.New("could not open the code workspace")
 	}
@@ -302,7 +302,7 @@ func (r Repository) ensureCache(ctx context.Context, shared *os.Root, cachePath 
 	if info, err := shared.Lstat(cachePath); errors.Is(err, os.ErrNotExist) {
 		temp, err := os.MkdirTemp(filepath.Dir(cache), ".clone-")
 		if err != nil {
-			return errors.New("could not create temporary clone directory")
+			return fmt.Errorf("could not create temporary clone directory: %w", err)
 		}
 		defer os.RemoveAll(temp)
 		if _, err := r.networkGit(ctx, 30*time.Minute, shared.Name(), "clone", "--no-local", "--", r.RemoteURL, temp); err != nil {

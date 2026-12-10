@@ -61,7 +61,7 @@ func InstallPackage(ctx context.Context, workspaceRoot string, client *transfer.
 			removeInstallFiles(packages, stage)
 		}
 	}()
-	root, err := packages.OpenRoot(stage)
+	root, err := os.OpenRoot(filepath.Join(packages.Name(), stage))
 	if err != nil {
 		return "", errors.New("could not open package staging directory")
 	}
