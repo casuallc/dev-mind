@@ -1557,7 +1557,7 @@ echo shell-stderr >&2""")
         self.assertEqual("process", current["serviceMode"])
 
     def test_go_runner_self_upgrade(self):
-        """CAP-121：真实旧/新 Go 二进制经托管包、WS 指令和独立 updater 完成换权重连。"""
+        """CAP-121：真实 Go 包经 WS 完成换权重连，并覆盖 BUSY/force 活跃会话语义。"""
         go = os.environ.get("E2E_GO") or shutil.which("go")
         self.assertTrue(go, "Go 未安装；也可用 E2E_GO 显式指定 go 可执行文件")
         folder = self.workspace / ("go-upgrade-" + uuid.uuid4().hex[:8])
@@ -1577,6 +1577,10 @@ echo shell-stderr >&2""")
                             "-o", str(output), "./cmd/devmind-agent-runner-go"],
                            cwd=ROOT / "devmind-agent-runner-go", env=build_env, check=True,
                            capture_output=True, timeout=120)
+        claude_fixture = folder / ("claude-fixture" + suffix)
+        subprocess.run([go, "test", "-c", "-o", str(claude_fixture), "./internal/runner"],
+                       cwd=ROOT / "devmind-agent-runner-go", env=build_env, check=True,
+                       capture_output=True, timeout=120)
 
         # updater 会脱离旧 runner 的进程树；从私有升级日志取本次新 PID，确保失败路径也清理。
         def stop_replaced_processes():
@@ -1613,7 +1617,7 @@ echo shell-stderr >&2""")
                           encoding="utf-8")
         self._start_runner_process(node_id, folder, [
             str(target), "-config", str(config), "-server-url", server_url,
-            "-workspace-root", str(folder / "workspaces"), "-claude-path", str(target),
+            "-workspace-root", str(folder / "workspaces"), "-claude-path", str(claude_fixture),
         ], dict(os.environ, DEVMIND_RUNNER_TOKEN=token), min_protocol=2)
         initial = next(n for n in self.api.request("GET", "/agent-nodes") if str(n["id"]) == node_id)
         self.assertEqual(old_version, initial["runnerVersion"])
@@ -1640,7 +1644,36 @@ echo shell-stderr >&2""")
             "/agent-nodes/runner-package/download?" + urllib.parse.urlencode(
                 {"type": "GO", "os": goos, "arch": goarch})))
 
-        accepted = self.api.request("POST", f"/agent-nodes/{node_id}/upgrade")
+        # 测试 CLI 收到首条提问后仍保持 stdin 打开，形成真实活跃问答；非强制升级必须拒绝，
+        # 强制升级先取消并排空会话，再由独立 updater 换包。
+        chat = self.api.request("POST", "/chats", {
+            "message": "CAP-121 busy/force", "agentNodeId": node_id})
+        chat_id = chat["id"]
+
+        def cleanup_chat():
+            for method, path in (("POST", f"/chats/{chat_id}/kill"),
+                                 ("DELETE", f"/chats/{chat_id}")):
+                try:
+                    self.api.request(method, path)
+                except AssertionError:
+                    pass  # 已被强制升级终止或删除：清理尽力而为
+        self.addCleanup(cleanup_chat)
+        deadline = time.monotonic() + 30
+        while True:
+            events = self.api.request("GET", f"/chats/{chat_id}/events?afterSeq=-1")
+            if any(ev["type"] == "assistant" and "CAP-121 busy/force" in (ev.get("content") or "")
+                   for ev in events):
+                break
+            self.assertLess(time.monotonic(), deadline, "升级前活跃问答未收到测试 CLI 回显")
+            time.sleep(0.2)
+        busy = self.api.request("POST", f"/agent-nodes/{node_id}/upgrade")
+        self.assertEqual("BUSY", busy["status"])
+        self.assertEqual(1, busy["activeSessions"])
+        current = next(n for n in self.api.request("GET", "/agent-nodes") if str(n["id"]) == node_id)
+        self.assertEqual(old_version, current["runnerVersion"])
+        self.assertNotEqual(new_binary.read_bytes(), target.read_bytes())
+
+        accepted = self.api.request("POST", f"/agent-nodes/{node_id}/upgrade?force=true")
         self.assertEqual("ACCEPTED", accepted["status"])
         deadline = time.monotonic() + 90
         while True:
