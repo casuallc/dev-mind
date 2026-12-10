@@ -1,7 +1,7 @@
 // CAP-119 FR-01/02 资料视图：资料列表（按状态过滤 + 标题过滤）、接收异常核查。
 // 提交资料抽屉由页面壳持有（extra 主操作），提交成功回调本视图跳详情页。
 // 详情为二级页面（点标题或操作列「详情」进入）；操作列收纳高频动作：
-// 分析链抽屉 / 原件下载（二次确认）/ 授权抽屉；低频动作（阅读正文/修订切换）在详情页。
+// 分析链抽屉 / 原件下载（二次确认）/ 授权抽屉 / 删除；低频动作（阅读正文/修订切换）在详情页。
 import {
   useCallback,
   useEffect,
@@ -32,6 +32,7 @@ import { DRAWER_DEFAULT } from '../../../shared/utils/overlay'
 import { isAdmin } from '../../auth/authStore'
 import { usePermissions } from '../../auth/usePermissions'
 import {
+  deleteMaterial,
   downloadOriginal,
   getMaterial,
   listAnomalies,
@@ -176,6 +177,27 @@ export default function MaterialsView({ ref }: { ref?: Ref<MaterialsViewHandle> 
       load()
     })
 
+  /** 资料硬删除：后端对排队/执行中的分析任务返回 409，这里原样透出。 */
+  const onDeleteRow = (row: MaterialView) => {
+    Modal.confirm({
+      centered: true,
+      title: '删除资料？',
+      content: `将删除资料「${row.title}」及其全部修订、解析产物、分析任务与授权（不影响已回流生成的知识草稿）。`,
+      okText: '删除',
+      okButtonProps: { danger: true },
+      cancelText: '取消',
+      onOk: async () => {
+        try {
+          await deleteMaterial(row.id)
+          message.success('已删除')
+          load()
+        } catch (e) {
+          showError(e, '删除失败')
+        }
+      },
+    })
+  }
+
   const columns: ColumnsType<MaterialView> = [
     {
       title: '标题',
@@ -243,7 +265,7 @@ export default function MaterialsView({ ref }: { ref?: Ref<MaterialsViewHandle> 
     {
       title: '操作',
       key: 'op',
-      width: 240,
+      width: 290,
       render: (_, r) => (
         <Space size={0} wrap>
           <Button type="link" style={{ padding: 0 }} onClick={() => openMaterial(r.id)}>
@@ -275,6 +297,11 @@ export default function MaterialsView({ ref }: { ref?: Ref<MaterialsViewHandle> 
               授权
             </Button>
           )}
+          {canContribute && (
+            <Button type="link" style={{ padding: 0 }} danger onClick={() => onDeleteRow(r)}>
+              删除
+            </Button>
+          )}
         </Space>
       ),
     },
@@ -284,7 +311,7 @@ export default function MaterialsView({ ref }: { ref?: Ref<MaterialsViewHandle> 
     <div style={{ display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0 }}>
       <Typography.Paragraph type="secondary" style={{ marginBottom: 8 }}>
         资料是知识的原料。点标题或「详情」进入详情页按流水线推进：AI 分析 → 候选转草稿 → 到「知识库」页签提交审核发布；
-        操作列可直接看分析链、下载原件、重试解析、管理授权。
+        操作列可直接看分析链、下载原件、重试解析、管理授权、删除。
       </Typography.Paragraph>
       <div style={{ display: 'flex', gap: 8, marginBottom: 12, flexWrap: 'wrap' }}>
         <Input.Search

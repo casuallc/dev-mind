@@ -18,9 +18,13 @@ import com.devmind.knowledge.model.KnowledgeRevisionContentTypeEntity;
 import com.devmind.knowledge.model.KnowledgeRevisionDomainEntity;
 import com.devmind.knowledge.model.KnowledgeSourceInstanceEntity;
 import com.devmind.knowledge.model.KnowledgeSubmissionEntity;
+import com.devmind.knowledge.repo.KnowledgeAnalysisRunRepository;
+import com.devmind.knowledge.repo.KnowledgeAnalysisStepRunRepository;
+import com.devmind.knowledge.repo.KnowledgeArtifactRepository;
 import com.devmind.knowledge.repo.KnowledgeBusinessDomainRepository;
 import com.devmind.knowledge.repo.KnowledgeContentTypeRepository;
 import com.devmind.knowledge.repo.KnowledgeIngestAnomalyRepository;
+import com.devmind.knowledge.repo.KnowledgeMaterialGrantRepository;
 import com.devmind.knowledge.repo.KnowledgeMaterialRepository;
 import com.devmind.knowledge.repo.KnowledgeMaterialRevisionRepository;
 import com.devmind.knowledge.repo.KnowledgeRevisionContentTypeRepository;
@@ -80,6 +84,11 @@ public class KnowledgeIngestService {
     private final KnowledgeBusinessDomainRepository domains;
     private final KnowledgeContentTypeRepository contentTypes;
     private final KnowledgeIngestAnomalyRepository anomalies;
+    private final KnowledgeMaterialGrantRepository grants;
+    private final KnowledgeArtifactRepository artifactRepo;
+    private final KnowledgeAnalysisRunRepository analysisRunRepo;
+    private final KnowledgeAnalysisStepRunRepository stepRunRepo;
+    private final KnowledgeAuthorizationService authorization;
     private final KnowledgeArtifactService artifacts;
     private final KnowledgeAnalysisRunService analysisRuns;
     private final IdentityService identityService;
@@ -100,6 +109,11 @@ public class KnowledgeIngestService {
                                   KnowledgeBusinessDomainRepository domains,
                                   KnowledgeContentTypeRepository contentTypes,
                                   KnowledgeIngestAnomalyRepository anomalies,
+                                  KnowledgeMaterialGrantRepository grants,
+                                  KnowledgeArtifactRepository artifactRepo,
+                                  KnowledgeAnalysisRunRepository analysisRunRepo,
+                                  KnowledgeAnalysisStepRunRepository stepRunRepo,
+                                  KnowledgeAuthorizationService authorization,
                                   KnowledgeArtifactService artifacts,
                                   KnowledgeAnalysisRunService analysisRuns,
                                   IdentityService identityService,
@@ -116,6 +130,11 @@ public class KnowledgeIngestService {
         this.domains = domains;
         this.contentTypes = contentTypes;
         this.anomalies = anomalies;
+        this.grants = grants;
+        this.artifactRepo = artifactRepo;
+        this.analysisRunRepo = analysisRunRepo;
+        this.stepRunRepo = stepRunRepo;
+        this.authorization = authorization;
         this.artifacts = artifacts;
         this.analysisRuns = analysisRuns;
         this.identityService = identityService;
@@ -147,6 +166,66 @@ public class KnowledgeIngestService {
                 return register(n, fingerprint);
             }
         }
+    }
+
+    // ---------------- 资料删除 ----------------
+
+    /**
+     * 资料硬删除：ADMIN/维护人/MANAGE 授权可删（与网关一致，无权按 404 处理）；
+     * 存在排队/执行中的分析任务时拒绝，避免执行线程读到已删数据。
+     * 级联清理授权、接收记录、分析任务与步骤、解析产物、分类挂接、修订，最后按孤儿守卫
+     * 清理原件落盘；批次历史与已回流知识的证据链保留（仅作历史引用）。逐仓即时提交，
+     * 原件清理失败只留孤儿文件，不阻塞删除。
+     */
+    public void deleteMaterial(String materialId) {
+        String actor = actor();
+        KnowledgeMaterialEntity material = materials.findById(materialId).orElse(null);
+        if (!authorization.canManageMaterial(material)) {
+            audit.record(actor, "material", materialId, "DELETE", false, "ACL_DENY");
+            throw new DevMindException(ErrorCode.NOT_FOUND, "资料不存在或无权访问");
+        }
+        List<KnowledgeAnalysisRunEntity> runs = analysisRunRepo.findByMaterialIdOrderByCreatedAtDesc(materialId);
+        boolean active = runs.stream().anyMatch(r ->
+                KnowledgeAnalysisRunEntity.STATUS_QUEUED.equals(r.getStatus())
+                        || KnowledgeAnalysisRunEntity.STATUS_RUNNING.equals(r.getStatus()));
+        if (active) {
+            throw new DevMindException(ErrorCode.CONFLICT, "资料存在排队/执行中的分析任务，待结束后再删除");
+        }
+        List<KnowledgeMaterialRevisionEntity> materialRevisions =
+                revisions.findByMaterialIdOrderByRevisionNoDesc(materialId);
+
+        grants.deleteByMaterialId(materialId);
+        submissions.deleteByMaterialId(materialId);
+        for (KnowledgeAnalysisRunEntity run : runs) {
+            stepRunRepo.deleteByRunId(run.getId());
+        }
+        analysisRunRepo.deleteAll(runs);
+        Set<String> attachmentIds = new LinkedHashSet<>();
+        for (KnowledgeMaterialRevisionEntity revision : materialRevisions) {
+            artifactRepo.deleteByRevisionId(revision.getId());
+            revisionDomains.deleteByRevisionId(revision.getId());
+            revisionContentTypes.deleteByRevisionId(revision.getId());
+            if (revision.getAttachmentId() != null) {
+                attachmentIds.add(revision.getAttachmentId());
+            }
+        }
+        revisions.deleteAll(materialRevisions);
+        materials.delete(material);
+
+        // 原件放最后：守卫要求修订引用已解除（孤儿）才放行落盘删除；失败仅留孤儿，不覆盖删除结果。
+        AttachmentStore store = attachmentStore.getIfAvailable();
+        for (String attachmentId : attachmentIds) {
+            try {
+                if (store != null && !revisions.existsByAttachmentId(attachmentId)) {
+                    store.deleteManaged(attachmentId, MANAGED_BY);
+                }
+            } catch (RuntimeException e) {
+                log.warn("资料删除后原件清理失败，留待孤儿清理: attachmentId={} err={}", attachmentId, e.getMessage());
+            }
+        }
+        audit.record(actor, "material", materialId, "DELETE", true,
+                "revisions=" + materialRevisions.size());
+        log.info("知识资料已删除: materialId={} revisions={} actor={}", materialId, materialRevisions.size(), actor);
     }
 
     // ---------------- 登记主流程 ----------------

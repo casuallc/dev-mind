@@ -8,6 +8,7 @@ import com.devmind.knowledge.config.KnowledgeProperties;
 import com.devmind.knowledge.dto.IngestCommand;
 import com.devmind.knowledge.dto.KnowledgeViews.ReceiptView;
 import com.devmind.knowledge.model.KnowledgeArtifactEntity;
+import com.devmind.knowledge.model.KnowledgeAnalysisRunEntity;
 import com.devmind.knowledge.model.KnowledgeBusinessDomainEntity;
 import com.devmind.knowledge.model.KnowledgeContentTypeEntity;
 import com.devmind.knowledge.model.KnowledgeIngestAnomalyEntity;
@@ -20,10 +21,13 @@ import com.devmind.knowledge.model.KnowledgeSubmissionEntity;
 import com.devmind.knowledge.parser.KnowledgeParserRegistry;
 import com.devmind.knowledge.parser.MarkdownParser;
 import com.devmind.knowledge.parser.PlainTextParser;
+import com.devmind.knowledge.repo.KnowledgeAnalysisRunRepository;
+import com.devmind.knowledge.repo.KnowledgeAnalysisStepRunRepository;
 import com.devmind.knowledge.repo.KnowledgeArtifactRepository;
 import com.devmind.knowledge.repo.KnowledgeBusinessDomainRepository;
 import com.devmind.knowledge.repo.KnowledgeContentTypeRepository;
 import com.devmind.knowledge.repo.KnowledgeIngestAnomalyRepository;
+import com.devmind.knowledge.repo.KnowledgeMaterialGrantRepository;
 import com.devmind.knowledge.repo.KnowledgeMaterialRepository;
 import com.devmind.knowledge.repo.KnowledgeMaterialRevisionRepository;
 import com.devmind.knowledge.repo.KnowledgeRevisionContentTypeRepository;
@@ -81,6 +85,10 @@ class KnowledgeIngestServiceTest {
     @Mock KnowledgeContentTypeRepository contentTypes;
     @Mock KnowledgeIngestAnomalyRepository anomalies;
     @Mock KnowledgeArtifactRepository artifactRepo;
+    @Mock KnowledgeMaterialGrantRepository grants;
+    @Mock KnowledgeAnalysisRunRepository analysisRunRepo;
+    @Mock KnowledgeAnalysisStepRunRepository stepRunRepo;
+    @Mock KnowledgeAuthorizationService authorization;
     @Mock ObjectProvider<AttachmentStore> attachmentProvider;
     @Mock AttachmentStore attachmentStore;
     @Mock IdentityService identityService;
@@ -212,7 +220,8 @@ class KnowledgeIngestServiceTest {
 
     private KnowledgeIngestService buildService(KnowledgeArtifactService artifactService) {
         return new KnowledgeIngestService(sources, submissions, materials, revisions, revisionDomains,
-                revisionContentTypes, domains, contentTypes, anomalies, artifactService,
+                revisionContentTypes, domains, contentTypes, anomalies, grants, artifactRepo,
+                analysisRunRepo, stepRunRepo, authorization, artifactService,
                 analysisRuns, identityService, audit, attachmentProvider, props, mapper);
     }
 
@@ -399,6 +408,55 @@ class KnowledgeIngestServiceTest {
                 .isInstanceOf(DevMindException.class)
                 .satisfies(e -> assertThat(((DevMindException) e).getErrorCode())
                         .isEqualTo(ErrorCode.BAD_REQUEST));
+    }
+
+    @Test
+    void deleteMaterialCascadesAndAudits() {
+        ReceiptView receipt = service.submit(text("k1", "# 标题\n正文", "R1", null));
+        when(authorization.canManageMaterial(any())).thenReturn(true);
+
+        service.deleteMaterial(receipt.materialId());
+
+        verify(grants).deleteByMaterialId(receipt.materialId());
+        verify(submissions).deleteByMaterialId(receipt.materialId());
+        verify(artifactRepo).deleteByRevisionId(receipt.revisionId());
+        verify(revisionDomains).deleteByRevisionId(receipt.revisionId());
+        verify(revisionContentTypes).deleteByRevisionId(receipt.revisionId());
+        verify(revisions).deleteAll(any());
+        verify(materials).delete(any());
+        verify(audit).record(eq("alice"), eq("material"), eq(receipt.materialId()), eq("DELETE"),
+                eq(true), any());
+    }
+
+    @Test
+    void deleteMaterialBlockedWhenAnalysisRunActive() {
+        ReceiptView receipt = service.submit(text("k1", "# 标题\n正文", "R1", null));
+        when(authorization.canManageMaterial(any())).thenReturn(true);
+        KnowledgeAnalysisRunEntity running = new KnowledgeAnalysisRunEntity();
+        running.setId("run_1");
+        running.setStatus(KnowledgeAnalysisRunEntity.STATUS_RUNNING);
+        when(analysisRunRepo.findByMaterialIdOrderByCreatedAtDesc(receipt.materialId()))
+                .thenReturn(List.of(running));
+
+        assertThatThrownBy(() -> service.deleteMaterial(receipt.materialId()))
+                .isInstanceOf(DevMindException.class)
+                .satisfies(e -> assertThat(((DevMindException) e).getErrorCode())
+                        .isEqualTo(ErrorCode.CONFLICT));
+        verify(materials, never()).delete(any());
+    }
+
+    @Test
+    void deleteMaterialDeniedForUnauthorized() {
+        ReceiptView receipt = service.submit(text("k1", "# 标题\n正文", "R1", null));
+        when(authorization.canManageMaterial(any())).thenReturn(false);
+
+        assertThatThrownBy(() -> service.deleteMaterial(receipt.materialId()))
+                .isInstanceOf(DevMindException.class)
+                .satisfies(e -> assertThat(((DevMindException) e).getErrorCode())
+                        .isEqualTo(ErrorCode.NOT_FOUND));
+        verify(audit).record(eq("alice"), eq("material"), eq(receipt.materialId()), eq("DELETE"),
+                eq(false), eq("ACL_DENY"));
+        verify(materials, never()).delete(any());
     }
 
     private static IngestCommand text(String submissionKey, String content, String recordId, String sourceRev) {

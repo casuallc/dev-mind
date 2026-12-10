@@ -181,24 +181,24 @@ export default function SearchView() {
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0 }}>
+      {/* 检索区：搜索框与筛选控件统一默认尺寸，筛选统一 140 宽度，避免高低宽窄不一 */}
       <div style={{ marginBottom: 8 }}>
         <Input.Search
           allowClear
-          size="large"
           value={keyword}
           onChange={(e) => setKeyword(e.target.value)}
           placeholder="输入关键字（可与下方筛选组合；按标题、正文、章节、引文匹配）"
           enterButton="检索"
           loading={loading}
           onSearch={(kw) => search(kw, filters)}
-          style={{ maxWidth: 720 }}
+          style={{ width: 480, maxWidth: '100%' }}
         />
       </div>
       <Space size={[8, 8]} wrap style={{ marginBottom: 12 }}>
         <Select
           allowClear
           placeholder="类型"
-          style={{ width: 130 }}
+          style={{ width: 140 }}
           value={filters.kind}
           onChange={(v) => patch({ kind: v ?? undefined })}
           options={[
@@ -210,7 +210,7 @@ export default function SearchView() {
           allowClear
           showSearch
           placeholder="业务领域"
-          style={{ width: 150 }}
+          style={{ width: 140 }}
           value={filters.domain}
           onChange={(v) => patch({ domain: v ?? undefined })}
           options={(classifications?.businessDomains ?? []).map((c) => ({
@@ -222,7 +222,7 @@ export default function SearchView() {
           allowClear
           showSearch
           placeholder="内容类型"
-          style={{ width: 150 }}
+          style={{ width: 140 }}
           value={filters.contentType}
           onChange={(v) => patch({ contentType: v ?? undefined })}
           options={(classifications?.contentTypes ?? []).map((c) => ({
@@ -233,7 +233,7 @@ export default function SearchView() {
         <Select
           allowClear
           placeholder="状态"
-          style={{ width: 200 }}
+          style={{ width: 140 }}
           value={filters.status}
           onChange={(v) => patch({ status: v ?? undefined })}
           options={STATUS_OPTIONS}
@@ -242,7 +242,7 @@ export default function SearchView() {
           allowClear
           showSearch
           placeholder="来源实例"
-          style={{ width: 180 }}
+          style={{ width: 140 }}
           value={filters.sourceId}
           onChange={(v) => patch({ sourceId: v ?? undefined })}
           options={sources.map((s) => ({ value: s.id, label: s.name }))}
@@ -250,21 +250,21 @@ export default function SearchView() {
         <Input
           allowClear
           placeholder="产品"
-          style={{ width: 110 }}
+          style={{ width: 140 }}
           value={filters.product}
           onChange={(e) => patch({ product: e.target.value || undefined })}
         />
         <Input
           allowClear
           placeholder="版本"
-          style={{ width: 110 }}
+          style={{ width: 140 }}
           value={filters.version}
           onChange={(e) => patch({ version: e.target.value || undefined })}
         />
         <Input
           allowClear
           placeholder="环境"
-          style={{ width: 110 }}
+          style={{ width: 140 }}
           value={filters.env}
           onChange={(e) => patch({ env: e.target.value || undefined })}
         />

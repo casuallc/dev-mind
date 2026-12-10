@@ -76,6 +76,10 @@ export const listMaterials = (status?: string) =>
 
 export const getMaterial = (id: string) => api.get<MaterialDetail>(`${BASE}/materials/${encodeURIComponent(id)}`)
 
+/** 资料删除：管理方（ADMIN/维护人/MANAGE 授权）可删，有排队/执行中分析任务时后端 409。 */
+export const deleteMaterial = (id: string) =>
+  api.del<void>(`${BASE}/materials/${encodeURIComponent(id)}`)
+
 export const getRevision = (id: string) =>
   api.get<RevisionView>(`${BASE}/material-revisions/${encodeURIComponent(id)}`)
 
