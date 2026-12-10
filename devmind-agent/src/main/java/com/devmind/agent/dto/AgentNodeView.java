@@ -25,7 +25,7 @@ public record AgentNodeView(Long id, String name, String status, String os, Stri
                             String proxyUrl, String proxyScopes,
                             List<String> fileRoots, Map<String, String> env,
                             String runUser, String serviceMode, String serviceName, String workDir,
-                            Integer activeSessionCount) {
+                            Integer activeSessionCount, String runnerKind, String runnerArch) {
 
     public static AgentNodeView from(AgentNodeEntity e) {
         List<String> roots = AgentFileRoots.parse(e.getFileRoots());
@@ -35,13 +35,15 @@ public record AgentNodeView(Long id, String name, String status, String os, Stri
                 e.getLastHeartbeatAt(), e.getCreatedAt(), e.getWorkspaceBytes(), e.getProtocolVersion(),
                 e.getToolchain(), e.getProxyUrl(), e.getProxyScopes(),
                 roots.isEmpty() ? null : roots, env.isEmpty() ? null : env,
-                e.getRunUser(), e.getServiceMode(), e.getServiceName(), e.getWorkDir(), null);
+                e.getRunUser(), e.getServiceMode(), e.getServiceName(), e.getWorkDir(), null,
+                e.getRunnerKind(), e.getRunnerArch());
     }
 
     /** 填充活跃会话数（列表接口在控制器层聚合会话 SPI 后调用）。 */
     public AgentNodeView withActiveSessionCount(Integer count) {
         return new AgentNodeView(id, name, status, os, labels, capabilities, runnerVersion, isDefault,
                 remoteAddr, lastHeartbeatAt, createdAt, workspaceBytes, protocolVersion, toolchain,
-                proxyUrl, proxyScopes, fileRoots, env, runUser, serviceMode, serviceName, workDir, count);
+                proxyUrl, proxyScopes, fileRoots, env, runUser, serviceMode, serviceName, workDir, count,
+                runnerKind, runnerArch);
     }
 }

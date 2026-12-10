@@ -58,6 +58,14 @@ public class AgentNodeEntity {
     @Column(name = "runner_version", length = 64)
     private String runnerVersion;
 
+    /** CAP-121：go；null = 旧 Java/未识别 runner。 */
+    @Column(name = "runner_kind", length = 16)
+    private String runnerKind;
+
+    /** CAP-121：Go runtime.GOARCH（amd64/arm64）。 */
+    @Column(name = "runner_arch", length = 16)
+    private String runnerArch;
+
     /** CAP-34 FR-05：工作区磁盘占用字节数（hello/heartbeat 上报，旧 runner 无此字段保持 null） */
     @Column(name = "workspace_bytes")
     private Long workspaceBytes;
@@ -128,6 +136,10 @@ public class AgentNodeEntity {
     public void setCapabilities(String capabilities) { this.capabilities = capabilities; }
     public String getRunnerVersion() { return runnerVersion; }
     public void setRunnerVersion(String runnerVersion) { this.runnerVersion = runnerVersion; }
+    public String getRunnerKind() { return runnerKind; }
+    public void setRunnerKind(String runnerKind) { this.runnerKind = runnerKind; }
+    public String getRunnerArch() { return runnerArch; }
+    public void setRunnerArch(String runnerArch) { this.runnerArch = runnerArch; }
     public Long getWorkspaceBytes() { return workspaceBytes; }
     public void setWorkspaceBytes(Long workspaceBytes) { this.workspaceBytes = workspaceBytes; }
     public Integer getProtocolVersion() { return protocolVersion; }

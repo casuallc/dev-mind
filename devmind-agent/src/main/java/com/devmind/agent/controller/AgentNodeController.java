@@ -192,22 +192,34 @@ public class AgentNodeController {
     /** 上传替换当前 runner 包（全局单份）。旧构建覆盖新构建 → 409；?force=true 确认降级。 */
     @PostMapping(value = "/runner-package", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
     public RunnerPackageView uploadPackage(@RequestParam("file") MultipartFile file,
-                                           @RequestParam(defaultValue = "false") boolean force) throws IOException {
-        return packageService.upload(file, identityService.currentActor(), force);
+                                           @RequestParam(defaultValue = "false") boolean force,
+                                           @RequestParam(defaultValue = "JAVA") String type) throws IOException {
+        return packageService.upload(file, identityService.currentActor(), force, type);
     }
 
     @GetMapping("/runner-package")
-    public RunnerPackageView currentPackage() {
-        return packageService.current();
+    public RunnerPackageView currentPackage(@RequestParam(defaultValue = "JAVA") String type,
+                                            @RequestParam(required = false) String os,
+                                            @RequestParam(required = false) String arch) {
+        return packageService.current(type, os, arch);
     }
 
-    /** jar 下载：节点 token（?token=，runner 升级用）或 JWT 登录态（管理页下载）。 */
+    /** CAP-121：Go 六平台槽位当前包；旧前端可继续读单包端点。 */
+    @GetMapping("/runner-packages")
+    public java.util.List<RunnerPackageView> currentPackages(@RequestParam(defaultValue = "GO") String type) {
+        return packageService.list(type);
+    }
+
+    /** 下载：节点 token（?token=，runner 升级用）或 JWT 登录态（管理页下载）。 */
     @GetMapping("/runner-package/download")
-    public ResponseEntity<Resource> downloadPackage(@RequestParam(required = false) String token) {
+    public ResponseEntity<Resource> downloadPackage(@RequestParam(required = false) String token,
+                                                    @RequestParam(defaultValue = "JAVA") String type,
+                                                    @RequestParam(required = false) String os,
+                                                    @RequestParam(required = false) String arch) {
         if (!isNodeToken(token) && !isLoggedIn()) {
             throw new DevMindException(ErrorCode.UNAUTHORIZED, "下载 runner 包需要节点 token 或登录态");
         }
-        RunnerPackageView meta = packageService.current();
+        RunnerPackageView meta = packageService.current(type, os, arch);
         // CAP-71：包下载审计——节点 token 下载记节点，登录态下载记操作人
         var nodeOpt = service.resolveByToken(token);
         var entry = AgentAuditLogService.Entry.of(AgentAuditLogEntity.CAT_PACKAGE, "DOWNLOAD")
@@ -216,12 +228,13 @@ public class AgentNodeController {
         entry = nodeOpt.isPresent() ? entry.node(nodeOpt.get())
                 : entry.actor(identityService.currentActor());
         auditLogService.record(entry);
+        boolean go = "GO".equalsIgnoreCase(type);
+        String filename = meta.originalFilename() == null ? "devmind-agent-runner.jar" : meta.originalFilename();
         return ResponseEntity.ok()
-                .contentType(MediaType.parseMediaType("application/java-archive"))
+                .contentType(go ? MediaType.APPLICATION_OCTET_STREAM : MediaType.parseMediaType("application/java-archive"))
                 .contentLength(meta.sizeBytes())
-                .header(HttpHeaders.CONTENT_DISPOSITION,
-                        "attachment; filename=\"devmind-agent-runner.jar\"")
-                .body(packageService.openForDownload());
+                .header(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=\"" + filename + "\"")
+                .body(packageService.openForDownload(type, os, arch));
     }
 
     /**
@@ -237,14 +250,15 @@ public class AgentNodeController {
         if (!registry.isOnline(String.valueOf(id))) {
             throw new DevMindException(ErrorCode.CONFLICT, "节点不在线: " + node.getName());
         }
-        RunnerPackageEntity pkg = packageService.currentOpt()
-                .orElseThrow(() -> new DevMindException(ErrorCode.CONFLICT, "尚未上传 runner 包"));
+        RunnerPackageEntity pkg = packageService.currentForNode(node)
+                .orElseThrow(() -> new DevMindException(ErrorCode.CONFLICT,
+                        "仅支持 Go runner 升级，且当前节点 OS/架构须已上传对应 Go 包"));
         if (pkg.getVersion().equals(node.getRunnerVersion())) {
             return new UpgradeResultView("ALREADY_LATEST",
                     "节点已是当前版本 " + pkg.getVersion() + "，无需升级", null);
         }
-        AgentConnectionRegistry.UpgradeAck ack =
-                registry.sendUpgrade(id, pkg.getVersion(), pkg.getSha256(), pkg.getSizeBytes(), force);
+        AgentConnectionRegistry.UpgradeAck ack = registry.sendGoUpgrade(id, pkg.getVersion(), pkg.getSha256(),
+                pkg.getSizeBytes(), force, pkg.getTargetOs(), pkg.getTargetArch());
         if (ack.ok()) {
             return new UpgradeResultView("ACCEPTED", "升级指令已下发，节点将自动重启到新版本", null);
         }

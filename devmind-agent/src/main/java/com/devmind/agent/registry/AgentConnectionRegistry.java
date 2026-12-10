@@ -1799,11 +1799,20 @@ public class AgentConnectionRegistry implements AgentNodeConnector {
     }
 
     /**
-     * 下发 upgrade 指令并同步等 ack（CAP-21 FR-09，镜像 launch 模式；ack 超时覆盖 runner 侧
-     * 下载+校验全程，故走独立的 upgradeAckTimeoutMs）。runner 忙碌时回 ok=false reason=busy。
-     * force=true 时 runner 先终止全部活跃会话（正常 kill → exit 帧 → 收尾）再升级。
+     * 历史 Java runner 下发入口（CAP-21，仅保留兼容，不再由新界面调用）。
      */
     public UpgradeAck sendUpgrade(Long nodeDbId, String version, String sha256, long sizeBytes, boolean force) {
+        return sendUpgrade(nodeDbId, version, sha256, sizeBytes, force, null, null, null);
+    }
+
+    /** CAP-121：Go 升级帧显式携带目标平台，runner 收到后二次核对自身平台。 */
+    public UpgradeAck sendGoUpgrade(Long nodeDbId, String version, String sha256, long sizeBytes,
+                                    boolean force, String targetOs, String targetArch) {
+        return sendUpgrade(nodeDbId, version, sha256, sizeBytes, force, "go", targetOs, targetArch);
+    }
+
+    private UpgradeAck sendUpgrade(Long nodeDbId, String version, String sha256, long sizeBytes,
+                                   boolean force, String runnerKind, String targetOs, String targetArch) {
         String nodeId = String.valueOf(nodeDbId);
         WebSocketSession ws = requireConnection(nodeId);
         CompletableFuture<UpgradeAck> future = new CompletableFuture<>();
@@ -1816,6 +1825,11 @@ public class AgentConnectionRegistry implements AgentNodeConnector {
         frame.put("sha256", sha256);
         frame.put("sizeBytes", sizeBytes);
         frame.put("force", force); // 旧 runner 忽略未知字段，仍按非 force 处理（回 busy）
+        if (runnerKind != null) {
+            frame.put("runnerKind", runnerKind);
+            frame.put("targetOs", targetOs);
+            frame.put("targetArch", targetArch);
+        }
         long startMs = System.currentTimeMillis();
         try {
             send(ws, frame);

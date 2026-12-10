@@ -145,6 +145,12 @@ public class AgentNodeService {
             if (meta.runnerVersion() != null) {
                 e.setRunnerVersion(meta.runnerVersion());
             }
+            if (meta.runnerKind() != null && !meta.runnerKind().isBlank()) {
+                e.setRunnerKind(meta.runnerKind().toLowerCase(java.util.Locale.ROOT));
+            }
+            if (meta.runnerArch() != null && !meta.runnerArch().isBlank()) {
+                e.setRunnerArch(meta.runnerArch().toLowerCase(java.util.Locale.ROOT));
+            }
             if (meta.workspaceBytes() != null) {
                 e.setWorkspaceBytes(meta.workspaceBytes());
             }

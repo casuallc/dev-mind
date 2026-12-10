@@ -91,6 +91,18 @@ class AgentConnectionRegistryUpgradeTest {
     }
 
     @Test
+    void goUpgradeCarriesExplicitTargetPlatform() throws Exception {
+        ackLater(50, true, null, 0);
+        AgentConnectionRegistry.UpgradeAck ack = registry.sendGoUpgrade(
+                7L, "v0.1.0-go27.20261210", "x", 1, false, "windows", "amd64");
+        assertTrue(ack.ok());
+        String payload = lastSentPayload();
+        assertTrue(payload.contains("\"runnerKind\":\"go\""), payload);
+        assertTrue(payload.contains("\"targetOs\":\"windows\""), payload);
+        assertTrue(payload.contains("\"targetArch\":\"amd64\""), payload);
+    }
+
+    @Test
     void busyAckCarriesActiveSessions() throws Exception {
         ackLater(50, false, "busy", 2);
         AgentConnectionRegistry.UpgradeAck ack = registry.sendUpgrade(7L, "0.2.0", "x", 1);

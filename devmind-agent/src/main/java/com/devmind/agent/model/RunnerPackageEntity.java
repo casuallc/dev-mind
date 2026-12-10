@@ -39,6 +39,16 @@ public class RunnerPackageEntity {
     @Column(name = "uploaded_by", length = 64)
     private String uploadedBy;
 
+    /** CAP-121：GO；null/JAVA = 历史 Java 单行包。新列可空，兼容存量 PG/H2 自动加列。 */
+    @Column(name = "runner_kind", length = 16)
+    private String runnerKind;
+
+    @Column(name = "target_os", length = 16)
+    private String targetOs;
+
+    @Column(name = "target_arch", length = 16)
+    private String targetArch;
+
     public Long getId() { return id; }
     public void setId(Long id) { this.id = id; }
     public String getVersion() { return version; }
@@ -53,4 +63,10 @@ public class RunnerPackageEntity {
     public void setUploadedAt(Instant uploadedAt) { this.uploadedAt = uploadedAt; }
     public String getUploadedBy() { return uploadedBy; }
     public void setUploadedBy(String uploadedBy) { this.uploadedBy = uploadedBy; }
+    public String getRunnerKind() { return runnerKind == null ? "JAVA" : runnerKind; }
+    public void setRunnerKind(String runnerKind) { this.runnerKind = runnerKind; }
+    public String getTargetOs() { return targetOs; }
+    public void setTargetOs(String targetOs) { this.targetOs = targetOs; }
+    public String getTargetArch() { return targetArch; }
+    public void setTargetArch(String targetArch) { this.targetArch = targetArch; }
 }

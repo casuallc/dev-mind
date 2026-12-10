@@ -130,7 +130,9 @@ public class AgentNodeWsHandler extends TextWebSocketHandler {
                         frame.path("runUser").asText(null),
                         frame.path("serviceMode").asText(null),
                         frame.path("serviceName").asText(null),
-                        frame.path("workDir").asText(null)), active);
+                        frame.path("workDir").asText(null),
+                        frame.path("runnerKind").asText(null),
+                        frame.path("runnerArch").asText(null)), active);
             }
             case "heartbeat" -> {
                 registry.touch(String.valueOf(node.getId()));

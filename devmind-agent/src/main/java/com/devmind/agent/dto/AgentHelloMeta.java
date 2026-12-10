@@ -10,13 +10,23 @@ package com.devmind.agent.dto;
 public record AgentHelloMeta(String os, String capabilities, String runnerVersion,
                              Long workspaceBytes, Integer protocolVersion,
                              String labels, String toolchainJson,
-                             String runUser, String serviceMode, String serviceName, String workDir) {
+                             String runUser, String serviceMode, String serviceName, String workDir,
+                             String runnerKind, String runnerArch) {
 
-    /** 兼容构造（运行身份上报前的 7 参签名）：运行身份字段全 null（= 未上报，不动旧值）。 */
+    /** 兼容运行身份上报前的 7 参签名。 */
     public AgentHelloMeta(String os, String capabilities, String runnerVersion,
                           Long workspaceBytes, Integer protocolVersion,
                           String labels, String toolchainJson) {
         this(os, capabilities, runnerVersion, workspaceBytes, protocolVersion, labels, toolchainJson,
-                null, null, null, null);
+                null, null, null, null, null, null);
+    }
+
+    /** 兼容 CAP-121 前的 11 参签名。 */
+    public AgentHelloMeta(String os, String capabilities, String runnerVersion,
+                          Long workspaceBytes, Integer protocolVersion,
+                          String labels, String toolchainJson,
+                          String runUser, String serviceMode, String serviceName, String workDir) {
+        this(os, capabilities, runnerVersion, workspaceBytes, protocolVersion, labels, toolchainJson,
+                runUser, serviceMode, serviceName, workDir, null, null);
     }
 }

@@ -18,6 +18,7 @@ import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.util.HexFormat;
 import java.util.Optional;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
 
@@ -34,17 +35,18 @@ class RunnerPackageServiceTest {
 
     private RunnerPackageService service;
 
-    /** 极简内存 repo：只支撑 findById/save。 */
+    /** 极简内存 repo：按固定槽位 id 存行。 */
     private static class InMemoryRepo {
-        private RunnerPackageEntity row;
+        private final java.util.Map<Long, RunnerPackageEntity> rows = new ConcurrentHashMap<>();
 
         RunnerPackageRepository create() {
             RunnerPackageRepository repo = mock(RunnerPackageRepository.class);
-            org.mockito.Mockito.when(repo.findById(RunnerPackageService.PKG_ID))
-                    .thenAnswer(inv -> Optional.ofNullable(row));
+            org.mockito.Mockito.when(repo.findById(org.mockito.ArgumentMatchers.anyLong()))
+                    .thenAnswer(inv -> Optional.ofNullable(rows.get(inv.getArgument(0))));
             org.mockito.Mockito.when(repo.save(org.mockito.ArgumentMatchers.any()))
                     .thenAnswer(inv -> {
-                        row = inv.getArgument(0);
+                        RunnerPackageEntity row = inv.getArgument(0);
+                        rows.put(row.getId(), row);
                         return row;
                     });
             return repo;
@@ -170,5 +172,71 @@ class RunnerPackageServiceTest {
     void currentMissingPackageIs404() {
         DevMindException e = assertThrows(DevMindException.class, service::current);
         assertEquals(404, e.getErrorCode().getStatus());
+    }
+
+    private static byte[] fakeGoZip(String binaryName, String extraEntry) throws Exception {
+        ByteArrayOutputStream bos = new ByteArrayOutputStream();
+        try (ZipOutputStream zip = new ZipOutputStream(bos)) {
+            zip.putNextEntry(new ZipEntry(binaryName));
+            zip.write(new byte[]{'M', 'Z', 1, 2});
+            zip.closeEntry();
+            if (extraEntry != null) {
+                zip.putNextEntry(new ZipEntry(extraEntry));
+                zip.write(1);
+                zip.closeEntry();
+            }
+        }
+        return bos.toByteArray();
+    }
+
+    private RunnerPackageView uploadGo(String version, String os, String arch, byte[] bytes) throws Exception {
+        String filename = "devmind-agent-runner-go-" + version + "-" + os + "-" + arch
+                + ("windows".equals(os) ? ".zip" : ".tar.gz");
+        return service.upload(new MockMultipartFile("file", filename, "application/octet-stream", bytes),
+                "admin", false, "GO");
+    }
+
+    @Test
+    void goPackagesUseIndependentPlatformSlots() throws Exception {
+        RunnerPackageView windows = uploadGo("v0.1.0-go27.20261210", "windows", "amd64",
+                fakeGoZip("devmind-agent-runner-go.exe", "README.md"));
+        assertEquals(RunnerPackageService.goPackageId("windows", "amd64"), windows.id());
+        assertEquals("GO", windows.runnerKind());
+        assertEquals("windows", windows.targetOs());
+        assertEquals("amd64", windows.targetArch());
+        assertTrue(Files.exists(dir.resolve("go/windows-amd64/runner-package.zip")));
+        assertEquals(windows.version(), service.current("GO", "windows", "amd64").version());
+        assertThrows(DevMindException.class, () -> service.current("GO", "linux", "amd64"));
+        assertEquals(404, assertThrows(DevMindException.class,
+                () -> service.current("GO", "linux", "amd64")).getErrorCode().getStatus());
+    }
+
+    @Test
+    void goUploadRejectsWrongArchiveAndTraversal() throws Exception {
+        byte[] zip = fakeGoZip("devmind-agent-runner-go.exe", null);
+        assertThrows(DevMindException.class,
+                () -> uploadGo("v1.20261210", "linux", "amd64", zip));
+        assertThrows(DevMindException.class,
+                () -> uploadGo("v1.20261210", "windows", "amd64",
+                        fakeGoZip("devmind-agent-runner-go", null)));
+        assertThrows(DevMindException.class,
+                () -> uploadGo("v1.20261210", "windows", "amd64",
+                        fakeGoZip("devmind-agent-runner-go.exe", "../escape")));
+    }
+
+    @Test
+    void goUpgradeSelectionRequiresMatchingNode() throws Exception {
+        uploadGo("v0.1.0-go27.20261210", "windows", "amd64",
+                fakeGoZip("devmind-agent-runner-go.exe", null));
+        com.devmind.agent.model.AgentNodeEntity node = new com.devmind.agent.model.AgentNodeEntity();
+        node.setRunnerKind("go");
+        node.setRunnerArch("amd64");
+        node.setOs("windows / amd64");
+        assertTrue(service.currentForNode(node).isPresent());
+        node.setRunnerArch("arm64");
+        assertTrue(service.currentForNode(node).isEmpty());
+        node.setRunnerArch("amd64");
+        node.setRunnerKind(null);
+        assertTrue(service.currentForNode(node).isEmpty());
     }
 }
