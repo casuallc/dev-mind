@@ -14,6 +14,7 @@ import {
   Space,
   Spin,
   Table,
+  Tabs,
   Tag,
   Typography,
   message,
@@ -52,7 +53,7 @@ import {
 } from '../types'
 import { fmtTime } from '../../../shared/utils/format'
 import { showError } from '../../../shared/utils/showError'
-import { DRAWER_NESTED, DRAWER_SCREEN } from '../../../shared/utils/overlay'
+import { DRAWER_SCREEN } from '../../../shared/utils/overlay'
 import { usePermissions } from '../../auth/usePermissions'
 
 /** 打开抽屉后自动执行的意图（详情页流水线主按钮直达）：开选链弹窗 / 查看某次运行结果。 */
@@ -113,8 +114,8 @@ export default function MaterialAnalysisDrawer({ materialId, open, onClose, inte
   const [reselectValue, setReselectValue] = useState<string | undefined>()
   const [reselection, setReselection] = useState(false)
   const [retryingRunId, setRetryingRunId] = useState<string | null>(null)
-  // FR-14：分析结果查看与多资料分析
-  const [resultOpen, setResultOpen] = useState(false)
+  // FR-14：结果与分析链共用一个抽屉，通过页签切换，避免双层 Drawer 与遮罩。
+  const [activeTab, setActiveTab] = useState<'analysis' | 'result'>('analysis')
   const [resultLoading, setResultLoading] = useState(false)
   const [result, setResult] = useState<AnalysisResultView | null>(null)
   const [resultRun, setResultRun] = useState<AnalysisRunView | null>(null)
@@ -145,7 +146,7 @@ export default function MaterialAnalysisDrawer({ materialId, open, onClose, inte
   }
 
   const openResult = async (run: AnalysisRunView) => {
-    setResultOpen(true)
+    setActiveTab('result')
     setResultRun(run)
     setResult(null)
     setFlowBackIndexes([])
@@ -167,7 +168,7 @@ export default function MaterialAnalysisDrawer({ materialId, open, onClose, inte
       setActiveRevision(null)
       setAnalysisRuns([])
       setReselectOpen(false)
-      setResultOpen(false)
+      setActiveTab('analysis')
       setResult(null)
       setResultRun(null)
       setMultiOpen(false)
@@ -255,7 +256,7 @@ export default function MaterialAnalysisDrawer({ materialId, open, onClose, inte
         [...flowBackIndexes].sort((a, b) => a - b),
       )
       message.success(`已回流 ${drafts.length} 份草稿，进入审核发布流程`)
-      setResultOpen(false)
+      setActiveTab('analysis')
     } catch (e) {
       showError(e, '回流分析成果失败')
     } finally {
@@ -468,12 +469,27 @@ export default function MaterialAnalysisDrawer({ materialId, open, onClose, inte
   return (
     <>
       <Drawer
-        title={detail ? `分析链：${detail.material.title}` : '分析链'}
+        title={
+          activeTab === 'result'
+            ? `分析结果${resultRun ? `：${resultRun.templateKey ?? resultRun.mode} v${resultRun.templateVersion ?? '-'}` : ''}`
+            : detail
+              ? `分析链：${detail.material.title}`
+              : '分析链'
+        }
         width={DRAWER_SCREEN}
         open={open}
         onClose={onClose}
         destroyOnHidden
       >
+        <Tabs
+          activeKey={activeTab}
+          onChange={(key) => setActiveTab(key as 'analysis' | 'result')}
+          items={[
+            { key: 'analysis', label: '分析链' },
+            { key: 'result', label: '分析结果' },
+          ]}
+        />
+        {activeTab === 'analysis' && (
         <Spin spinning={detailLoading && !detail}>
           <Typography.Paragraph type="secondary">
             选链在提交时固化到修订与提交记录：分类、模板版本、插件配置与输入修订清单快照在分析任务上；
@@ -554,7 +570,7 @@ export default function MaterialAnalysisDrawer({ materialId, open, onClose, inte
             </>
           )}
         </Spin>
-      </Drawer>
+        )}
 
       <Modal
         title={analysisRuns.length === 0 ? '发起 AI 分析' : '重新选链'}
@@ -625,16 +641,10 @@ export default function MaterialAnalysisDrawer({ materialId, open, onClose, inte
         </Form>
       </Modal>
 
-      <Drawer
-        title={`分析结果${resultRun ? `：${resultRun.templateKey ?? resultRun.mode} v${resultRun.templateVersion ?? '-'}` : ''}`}
-        open={resultOpen}
-        onClose={() => setResultOpen(false)}
-        width={DRAWER_NESTED}
-        destroyOnHidden
-      >
+      {activeTab === 'result' && (
         <Spin spinning={resultLoading}>
           {!result ? (
-            <Empty description="暂无结果" />
+            <Empty description={resultRun ? '结果加载中…' : '请先在「分析链」页签选择一次运行查看结果'} />
           ) : (
             <>
               <Descriptions size="small" column={2} bordered style={{ marginBottom: 12 }}>
@@ -806,6 +816,7 @@ export default function MaterialAnalysisDrawer({ materialId, open, onClose, inte
             </>
           )}
         </Spin>
+      )}
       </Drawer>
     </>
   )
