@@ -27,8 +27,8 @@ import java.util.Set;
  *   <li>{@link AnalysisContracts#AI_ROUTE_MODEL} 模型直连（M2）：通过
  *       {@link ModelEndpointProvider} 定位 CHAT 端点（步骤指定端点优先，否则平台默认），缺失/
  *       停用/非对话/假端点一律步骤失败，不静默降级。正文与结构化结果经
- *       {@link OpenAiCompatToolChat} 一次调用取得（function calling），模型不支持工具时回落
- *       正文 JSON；不使用会截断正文的 {@code OpenAiCompatChat}。</li>
+ *       {@link OpenAiCompatToolChat} function calling 取得，模型不支持工具时回落
+ *       正文 JSON；目标工具参数为空且正文不可用时，移除 tools 后仅重试一次纯 JSON 输出；不使用会截断正文的 {@code OpenAiCompatChat}。</li>
  *   <li>{@link AnalysisContracts#AI_ROUTE_RUNNER} Agent Runner（FR-17）：服务端把授权材料
  *       内联进 prompt（同样的章节选择与输入预算，超预算报错不截断），经
  *       {@link OneShotAgentRunner} 在只读（plan）一次性会话中执行；Runner 未装配/启动失败/
@@ -193,12 +193,12 @@ public class AiSummaryPlugin implements KnowledgeAnalysisPlugin, KnowledgeAnalys
                 : modelExecute(input, settings, selection);
     }
 
-    /** 模型直连（FR-13）：function calling 一次取结构化结果，端点不可用即失败。 */
+    /** 模型直连（FR-13）：优先 function calling，空工具参数可进行一次纯 JSON 兼容重试。 */
     private AnalysisStepResult modelExecute(AnalysisStepInput input, Settings settings,
                                             Selection selection) {
         ModelEndpointView endpoint = resolveEndpoint(input.modelEndpointId());
 
-        String system = systemPrompt(input, settings);
+        String system = systemPrompt(input, settings, true);
         String user = userPrompt(input, selection, settings);
         int estimatedInput = estimateTokens(system) + estimateTokens(user);
         if (estimatedInput > settings.maxInputTokens) {
@@ -218,9 +218,35 @@ public class AiSummaryPlugin implements KnowledgeAnalysisPlugin, KnowledgeAnalys
         OpenAiCompatToolChat.Options options = new OpenAiCompatToolChat.Options(
                 endpoint.baseUrl(), endpoint.apiKey(), endpoint.model(),
                 endpoint.timeoutSeconds(), settings.temperature);
-        OpenAiCompatToolChat.Completion completion =
+        OpenAiCompatToolChat.Completion initial =
                 OpenAiCompatToolChat.complete(options, messages, tools);
-        StructuredResult structured = structured(completion);
+        OpenAiCompatToolChat.Completion completion = initial;
+        StructuredResult structured = structured(initial);
+        int modelCalls = 1;
+        int promptTokens = initial.promptTokens();
+        int completionTokens = initial.completionTokens();
+        if (structured == null) {
+            // 部分 OpenAI 兼容端点会返回 emit_analysis 空调用。先用同一份资料改为纯 JSON 输出，
+            // 明确移除 tools，避免模型继续生成空工具参数；只在首次结果不可用时增加一次调用。
+            List<OpenAiCompatToolChat.Message> contentMessages = List.of(
+                    OpenAiCompatToolChat.Message.system(systemPrompt(input, settings, false)),
+                    OpenAiCompatToolChat.Message.user(user));
+            completion = OpenAiCompatToolChat.complete(options, contentMessages, List.of());
+            modelCalls++;
+            promptTokens += completion.promptTokens();
+            completionTokens += completion.completionTokens();
+            try {
+                structured = structured(completion);
+            } catch (IllegalStateException e) {
+                throw new IllegalStateException("模型调用 " + TOOL_NAME
+                        + " 但参数为空；无工具重试也未获得结构化结果: " + e.getMessage(), e);
+            }
+            if (structured == null) {
+                throw new IllegalStateException("模型调用 " + TOOL_NAME
+                        + " 但参数为空；无工具重试仍未获得结构化结果");
+            }
+            structured = new StructuredResult(structured.body(), "content-retry");
+        }
         Map<String, Object> body = validate(structured.body(), selection);
 
         Map<String, Object> params = new LinkedHashMap<>();
@@ -235,9 +261,14 @@ public class AiSummaryPlugin implements KnowledgeAnalysisPlugin, KnowledgeAnalys
         params.put("inputRevisionIds", selection.revisionIds());
         params.put("inputChars", selection.totalChars());
         params.put("estimatedInputTokens", estimatedInput);
-        params.put("promptTokens", completion.promptTokens());
-        params.put("completionTokens", completion.completionTokens());
+        params.put("modelCalls", modelCalls);
+        params.put("promptTokens", promptTokens);
+        params.put("completionTokens", completionTokens);
         params.put("finishReason", completion.finishReason());
+        if (modelCalls > 1) {
+            params.put("fallbackReason", "empty-tool-arguments");
+            params.put("initialFinishReason", initial.finishReason());
+        }
         params.put("structuredVia", structured.via());
 
         return new AnalysisStepResult(mapper.writeValueAsString(body), outputs(body),
@@ -429,11 +460,17 @@ public class AiSummaryPlugin implements KnowledgeAnalysisPlugin, KnowledgeAnalys
 
     // ---------------- 提示词 ----------------
 
-    private String systemPrompt(AnalysisStepInput input, Settings settings) {
+    private String systemPrompt(AnalysisStepInput input, Settings settings, boolean toolCalling) {
         StringBuilder prompt = new StringBuilder();
-        prompt.append("你是知识分析助手。基于给定的一份或多份资料生成结构化分析结果，只输出可核验的事实与结论。\n")
-                .append("必须调用工具 ").append(TOOL_NAME).append(" 提交结果，不要输出额外解释。\n")
-                .append("要求：\n")
+        prompt.append("你是知识分析助手。基于给定的一份或多份资料生成结构化分析结果，只输出可核验的事实与结论。\n");
+        if (toolCalling) {
+            prompt.append("必须调用工具 ").append(TOOL_NAME).append(" 提交结果，不要输出额外解释。\n");
+        } else {
+            prompt.append("不要调用工具，只输出一个 JSON 对象（不要使用代码围栏，不要输出 JSON 之外的任何说明）。\n")
+                    .append("输出必须严格符合以下 JSON Schema：\n")
+                    .append(outputSchema()).append('\n');
+        }
+        prompt.append("要求：\n")
                 .append("1. summary 为资料摘要；多资料时说明各自主题与关系。\n")
                 .append("2. classification 给出 businessDomains 与 contentTypes 建议（字符串数组）。\n")
                 .append("3. candidates 为候选知识条目，每项含 title、conclusion、evidence（至少一条）；"
@@ -565,13 +602,16 @@ public class AiSummaryPlugin implements KnowledgeAnalysisPlugin, KnowledgeAnalys
         return start >= 0 && end > start ? content.substring(start, end + 1) : content;
     }
 
-    /** 优先取工具调用参数；模型不支持工具时回落正文 JSON（剥离代码围栏）。 */
+    /**
+     * 优先取工具调用参数；模型不支持工具时回落正文 JSON。目标工具参数为空且正文不可用时返回
+     * {@code null}，由模型直连流程改用无 tools 提示重试一次；其他异常仍立即失败。
+     */
     private StructuredResult structured(OpenAiCompatToolChat.Completion completion) {
         if (completion.hasToolCalls()) {
             for (ToolCall call : completion.toolCalls()) {
                 if (TOOL_NAME.equals(call.name())) {
                     if (call.args() == null || call.args().isEmpty()) {
-                        throw new IllegalStateException("模型调用 " + TOOL_NAME + " 但参数为空");
+                        return structuredFromContent(completion.content(), true);
                     }
                     return new StructuredResult(call.args(), "tool");
                 }
@@ -579,18 +619,29 @@ public class AiSummaryPlugin implements KnowledgeAnalysisPlugin, KnowledgeAnalys
             throw new IllegalStateException("模型返回了工具调用，但不是 " + TOOL_NAME
                     + "（实际: " + completion.toolCalls().stream().map(ToolCall::name).toList() + "）");
         }
-        String content = stripFences(completion.content());
+        return structuredFromContent(completion.content(), false);
+    }
+
+    /** 正文 JSON 兼容入口；optional 用于空工具参数场景，正文不可用则交由上层无工具重试。 */
+    private StructuredResult structuredFromContent(String rawContent, boolean optional) {
+        String content = stripFences(rawContent);
         if (content.isBlank()) {
+            if (optional) {
+                return null;
+            }
             throw new IllegalStateException("模型未返回结构化结果（既未调用 " + TOOL_NAME + "，正文也为空）");
         }
         try {
-            Map<String, Object> parsed = mapper.readValue(content, new TypeReference<>() {
+            Map<String, Object> parsed = mapper.readValue(jsonObject(content), new TypeReference<>() {
             });
             if (parsed == null) {
                 throw new IllegalStateException("模型返回的结构化结果不是 JSON 对象");
             }
             return new StructuredResult(parsed, "content");
         } catch (RuntimeException e) {
+            if (optional) {
+                return null;
+            }
             if (e instanceof IllegalStateException) {
                 throw e;
             }

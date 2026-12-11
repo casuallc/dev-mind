@@ -18,7 +18,7 @@ import {
   Typography,
   message,
 } from 'antd'
-import { ArrowLeftOutlined, DeploymentUnitOutlined } from '@ant-design/icons'
+import { ArrowLeftOutlined, DeploymentUnitOutlined, ReloadOutlined } from '@ant-design/icons'
 import { useNavigate, useParams } from 'react-router-dom'
 import type { ColumnsType } from 'antd/es/table'
 import {
@@ -36,7 +36,7 @@ import type {
   RevisionView,
   SectionRef,
 } from '../types'
-import { SENSITIVITY_LABEL, ACCESS_MODE_OPTIONS } from '../types'
+import { ACCESS_MODE_OPTIONS } from '../types'
 import { ClassificationTags, ParseStatusTag, SensitivityTag } from '../components/labels'
 import MaterialAnalysisDrawer, {
   type AnalysisDrawerIntent,
@@ -44,7 +44,7 @@ import MaterialAnalysisDrawer, {
 import { confirmDownloadOriginal } from '../components/confirmDownload'
 import { fmtTime } from '../../../shared/utils/format'
 import { showError } from '../../../shared/utils/showError'
-import { pageCardBodyScrollStyle, pageCardStyle } from '../../../shared/utils/pageLayout'
+import { pageRootScrollStyle } from '../../../shared/utils/pageLayout'
 import { usePermissions } from '../../auth/usePermissions'
 
 const ACCESS_MODE_LABEL: Record<string, string> = Object.fromEntries(
@@ -299,7 +299,6 @@ export default function MaterialDetailPage() {
           alignItems: 'center',
           gap: 16,
           flexWrap: 'wrap',
-          marginBottom: 16,
           padding: '12px 16px',
           background: '#fafafa',
           borderRadius: 8,
@@ -326,157 +325,164 @@ export default function MaterialDetailPage() {
   }, [material, activeRevision, analysisRuns, canContribute])
 
   return (
-    <Card
-      style={pageCardStyle}
-      styles={{ body: pageCardBodyScrollStyle }}
-      title={
-        <Space size={8}>
-          <Button
-            type="text"
-            size="small"
-            icon={<ArrowLeftOutlined />}
-            onClick={() => navigate('/admin/knowledge')}
-          />
-          <span>{material ? material.title : '资料详情'}</span>
-        </Space>
-      }
-      extra={
-        material ? (
-          <Space>
-            <Tag color="blue">{material.sourceInstanceId}</Tag>
-            <Tag>{material.status === 'ARCHIVED' ? '已归档' : '有效'}</Tag>
-            <Typography.Text type="secondary">
-              敏感级：{SENSITIVITY_LABEL[material.sensitivity] ?? material.sensitivity}
-            </Typography.Text>
-            <Button icon={<DeploymentUnitOutlined />} onClick={() => openAnalysis()}>
-              分析链
-            </Button>
-          </Space>
-        ) : null
-      }
-    >
-      <Spin spinning={loading && !detail}>
-        {!material ? (
-          <Empty description="加载中" />
-        ) : (
-          <>
-            {pipeline}
-            <Descriptions size="small" column={2} bordered style={{ marginBottom: 16 }}>
-              <Descriptions.Item label="标题" span={2}>
-                {material.title}
-              </Descriptions.Item>
-              <Descriptions.Item label="维护人">{material.maintainer}</Descriptions.Item>
-              <Descriptions.Item label="敏感级">
-                <SensitivityTag value={material.sensitivity} />
-              </Descriptions.Item>
-              <Descriptions.Item label="访问范围">
-                {ACCESS_MODE_LABEL[material.accessMode] ?? material.accessMode}
-                {material.projectId ? `（${material.projectId}）` : ''}
-              </Descriptions.Item>
-              <Descriptions.Item label="来源">
-                {material.sourceInstanceId} / {material.sourceRecordId}
-              </Descriptions.Item>
-              <Descriptions.Item label="最新版本">第 {material.latestRevisionNo} 版</Descriptions.Item>
-              <Descriptions.Item label="解析状态">
-                <ParseStatusTag value={material.parseStatus} />
-              </Descriptions.Item>
-              <Descriptions.Item label="创建时间">{fmtTime(material.createdAt)}</Descriptions.Item>
-              <Descriptions.Item label="更新时间">{fmtTime(material.updatedAt)}</Descriptions.Item>
-              <Descriptions.Item label="业务领域" span={2}>
-                <ClassificationTags values={material.businessDomains} />
-              </Descriptions.Item>
-              <Descriptions.Item label="内容类型" span={2}>
-                <ClassificationTags values={material.contentTypes} />
-              </Descriptions.Item>
-            </Descriptions>
+    <>
+      <Space direction="vertical" size={12} style={{ width: '100%', ...pageRootScrollStyle }}>
+        <Card
+          title={
+            <Space size={8}>
+              <Typography.Text strong>{material ? material.title : '资料详情'}</Typography.Text>
+              {material && (
+                <>
+                  <Typography.Text code>{material.id}</Typography.Text>
+                  <Tag color={material.status === 'ACTIVE' ? 'green' : 'default'}>
+                    {material.status === 'ARCHIVED' ? '已归档' : '有效'}
+                  </Tag>
+                </>
+              )}
+            </Space>
+          }
+          extra={
+            <Space size={8} wrap>
+              <Button icon={<ArrowLeftOutlined />} onClick={() => navigate('/admin/knowledge')}>
+                返回
+              </Button>
+              <Button icon={<ReloadOutlined />} loading={loading} onClick={load}>
+                刷新
+              </Button>
+              {material && (
+                <Button icon={<DeploymentUnitOutlined />} onClick={() => openAnalysis()}>
+                  分析链
+                </Button>
+              )}
+            </Space>
+          }
+        >
+          <Spin spinning={loading && !detail}>
+            {!material ? (
+              <Empty description="加载中" />
+            ) : (
+              <Descriptions size="small" column={{ xs: 1, sm: 2 }}>
+                <Descriptions.Item label="维护人">{material.maintainer}</Descriptions.Item>
+                <Descriptions.Item label="敏感级">
+                  <SensitivityTag value={material.sensitivity} />
+                </Descriptions.Item>
+                <Descriptions.Item label="访问范围">
+                  {ACCESS_MODE_LABEL[material.accessMode] ?? material.accessMode}
+                  {material.projectId ? `（${material.projectId}）` : ''}
+                </Descriptions.Item>
+                <Descriptions.Item label="来源">
+                  {material.sourceInstanceId} / {material.sourceRecordId}
+                </Descriptions.Item>
+                <Descriptions.Item label="最新版本">第 {material.latestRevisionNo} 版</Descriptions.Item>
+                <Descriptions.Item label="解析状态">
+                  <ParseStatusTag value={material.parseStatus} />
+                </Descriptions.Item>
+                <Descriptions.Item label="创建时间">{fmtTime(material.createdAt)}</Descriptions.Item>
+                <Descriptions.Item label="更新时间">{fmtTime(material.updatedAt)}</Descriptions.Item>
+                <Descriptions.Item label="业务领域" span={2}>
+                  <ClassificationTags values={material.businessDomains} />
+                </Descriptions.Item>
+                <Descriptions.Item label="内容类型" span={2}>
+                  <ClassificationTags values={material.contentTypes} />
+                </Descriptions.Item>
+              </Descriptions>
+            )}
+          </Spin>
+        </Card>
 
-            <Typography.Title level={5}>修订与正文</Typography.Title>
-            <Table<RevisionView>
-              rowKey="id"
-              size="small"
-              pagination={false}
-              loading={loading}
-              columns={revisionColumns}
-              dataSource={detail?.revisions ?? []}
-              rowClassName={(r) => (r.id === activeRevision?.id ? 'ant-table-row-selected' : '')}
-            />
-            <div style={{ display: 'flex', gap: 16, marginTop: 16, minHeight: 320 }}>
-              <div style={{ width: 280, flexShrink: 0, borderRight: '1px solid #f0f0f0', paddingRight: 8 }}>
-                <Typography.Text strong>目录</Typography.Text>
-                <Spin spinning={outlineLoading}>
-                  {sections.length === 0 ? (
-                    <Empty
-                      image={Empty.PRESENTED_IMAGE_SIMPLE}
-                      description={outline ? `解析状态：${outline.status}` : '暂无目录'}
-                    />
-                  ) : (
-                    <List
-                      size="small"
-                      dataSource={sections}
-                      renderItem={(s) => (
-                        <List.Item
-                          style={{
-                            cursor: 'pointer',
-                            paddingLeft: s.kind === 'HEADING' ? 8 : 20,
-                            background: activeSection?.ref === s.ref ? '#e6f4ff' : undefined,
-                          }}
-                          onClick={() => openSection(s)}
-                        >
-                          <Typography.Text ellipsis style={{ maxWidth: 240 }}>
-                            {s.label || s.ref}
-                          </Typography.Text>
-                        </List.Item>
-                      )}
-                    />
-                  )}
-                </Spin>
-              </div>
-              <div style={{ flex: 1, minWidth: 0 }}>
-                {!activeSection ? (
-                  <Empty description="从左侧目录选择章节读取正文" />
-                ) : (
-                  <Spin spinning={sectionLoading}>
-                    <Typography.Title level={5} style={{ marginTop: 0 }}>
-                      {activeSection.label || activeSection.ref}
-                    </Typography.Title>
-                    {sectionInfo && (
-                      <Typography.Paragraph type="secondary" style={{ marginBottom: 8 }}>
-                        已读 {sectionBody.length} / {sectionInfo.total} 字符
-                      </Typography.Paragraph>
-                    )}
-                    <pre
-                      style={{
-                        whiteSpace: 'pre-wrap',
-                        wordBreak: 'break-word',
-                        background: '#fafafa',
-                        padding: 12,
-                        borderRadius: 6,
-                        margin: 0,
-                        fontFamily: 'inherit',
-                      }}
-                    >
-                      {sectionBody}
-                    </pre>
-                    {sectionInfo?.nextOffset != null && (
-                      <Button style={{ marginTop: 12 }} onClick={loadMoreSection}>
-                        加载后续内容
-                      </Button>
+        {material && (
+          <>
+            <Card size="small" title="处理进展">
+              {pipeline}
+            </Card>
+
+            <Card size="small" title={`修订与正文（${detail?.revisions.length ?? 0}）`}>
+              <Table<RevisionView>
+                rowKey="id"
+                pagination={false}
+                loading={loading}
+                columns={revisionColumns}
+                dataSource={detail?.revisions ?? []}
+                rowClassName={(r) => (r.id === activeRevision?.id ? 'ant-table-row-selected' : '')}
+              />
+              <div style={{ display: 'flex', gap: 16, marginTop: 16, minHeight: 320 }}>
+                <div style={{ width: 280, flexShrink: 0, borderRight: '1px solid #f0f0f0', paddingRight: 8 }}>
+                  <Typography.Text strong>目录</Typography.Text>
+                  <Spin spinning={outlineLoading}>
+                    {sections.length === 0 ? (
+                      <Empty
+                        image={Empty.PRESENTED_IMAGE_SIMPLE}
+                        description={outline ? `解析状态：${outline.status}` : '暂无目录'}
+                      />
+                    ) : (
+                      <List
+                        size="small"
+                        dataSource={sections}
+                        renderItem={(s) => (
+                          <List.Item
+                            style={{
+                              cursor: 'pointer',
+                              paddingLeft: s.kind === 'HEADING' ? 8 : 20,
+                              background: activeSection?.ref === s.ref ? '#e6f4ff' : undefined,
+                            }}
+                            onClick={() => openSection(s)}
+                          >
+                            <Typography.Text ellipsis style={{ maxWidth: 240 }}>
+                              {s.label || s.ref}
+                            </Typography.Text>
+                          </List.Item>
+                        )}
+                      />
                     )}
                   </Spin>
-                )}
+                </div>
+                <div style={{ flex: 1, minWidth: 0 }}>
+                  {!activeSection ? (
+                    <Empty description="从左侧目录选择章节读取正文" />
+                  ) : (
+                    <Spin spinning={sectionLoading}>
+                      <Typography.Title level={5} style={{ marginTop: 0 }}>
+                        {activeSection.label || activeSection.ref}
+                      </Typography.Title>
+                      {sectionInfo && (
+                        <Typography.Paragraph type="secondary" style={{ marginBottom: 8 }}>
+                          已读 {sectionBody.length} / {sectionInfo.total} 字符
+                        </Typography.Paragraph>
+                      )}
+                      <pre
+                        style={{
+                          whiteSpace: 'pre-wrap',
+                          wordBreak: 'break-word',
+                          background: '#fafafa',
+                          padding: 12,
+                          borderRadius: 6,
+                          margin: 0,
+                          fontFamily: 'inherit',
+                        }}
+                      >
+                        {sectionBody}
+                      </pre>
+                      {sectionInfo?.nextOffset != null && (
+                        <Button style={{ marginTop: 12 }} onClick={loadMoreSection}>
+                          加载后续内容
+                        </Button>
+                      )}
+                    </Spin>
+                  )}
+                </div>
               </div>
-            </div>
-            {detail && detail.revisions.some((r) => r.parseStatus === 'FAILED') && (
-              <Alert
-                style={{ marginTop: 12 }}
-                type="warning"
-                showIcon
-                message="存在解析失败的修订，可尝试重试解析；重试不改变修订内容摘要。"
-              />
-            )}
+              {detail && detail.revisions.some((r) => r.parseStatus === 'FAILED') && (
+                <Alert
+                  style={{ marginTop: 12 }}
+                  type="warning"
+                  showIcon
+                  message="存在解析失败的修订，可尝试重试解析；重试不改变修订内容摘要。"
+                />
+              )}
+            </Card>
           </>
         )}
-      </Spin>
+      </Space>
 
       <MaterialAnalysisDrawer
         materialId={materialId ?? null}
@@ -485,6 +491,6 @@ export default function MaterialDetailPage() {
         intent={analysisIntent}
         onRunsChanged={loadAnalysisRuns}
       />
-    </Card>
+    </>
   )
 }

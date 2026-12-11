@@ -20,12 +20,14 @@ CAP-49 增补流式：请求体 stream=true 时按 SSE 分段下发（text/event
                              ——中断用例要的正是"流还在飞的时候按下停止"
   POST /__status {"code":N}   让 /v1/chat/completions 回该状态码，body 回显 Authorization
                               （默认 200；注入 401 验「失败诊断且不回显密钥」）
-  POST /__tool_reply {"reply":{…}}  设置 function calling 回复：请求带 tools 时回
-                              choices[0].message.tool_calls（function.name=emit_analysis）。
+  POST /__tool_reply {"reply":{…},"arguments":?,"content":?}  设置 function calling 回复：
+                              请求带 tools 时回 choices[0].message.tool_calls（function.name=emit_analysis）。
+                              arguments/content 可覆盖工具参数与随附正文，用于空工具参数降级回归；
                               回复中的 $revisionId / $firstRef 会按请求内容替换
                               （CAP-119 FR-13 证据校验用）；不设置则回普通正文。
   POST /__reset               清空请求记录与故障注入（回复文本/分片/工具回复恢复默认）
   GET  /__state              {"status":200,"reply":"可用","chunks":[…],"holdMs":N,"toolReply":…,
+                              "toolArguments":…,"toolContent":…,
                               "requests":[{model,prompt,role,auth,path,hasMaxTokens,stream,
                                            hasTools,toolNames,messages}]}
                              messages = 本轮完整对话装配（CAP-49 多轮上下文与知识注入断言看这个）
@@ -48,7 +50,7 @@ DEFAULT_CHUNKS = [
 ]
 
 STATE = {"status": 200, "reply": "可用", "chunks": list(DEFAULT_CHUNKS), "holdMs": 0,
-         "toolReply": None, "requests": []}
+         "toolReply": None, "toolArguments": None, "toolContent": None, "requests": []}
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -107,7 +109,10 @@ class Handler(BaseHTTPRequestHandler):
             self._send(200, {"status": STATE["status"]})
             return
         if path == "/__tool_reply":
-            STATE["toolReply"] = self._body().get("reply")
+            body = self._body()
+            STATE["toolReply"] = body.get("reply")
+            STATE["toolArguments"] = body.get("arguments")
+            STATE["toolContent"] = body.get("content")
             self._send(200, {"toolReply": STATE["toolReply"]})
             return
         if path == "/__chunks":
@@ -124,6 +129,8 @@ class Handler(BaseHTTPRequestHandler):
             STATE["chunks"] = list(DEFAULT_CHUNKS)
             STATE["holdMs"] = 0
             STATE["toolReply"] = None
+            STATE["toolArguments"] = None
+            STATE["toolContent"] = None
             self._send(200, {"ok": True})
             return
         if not path.endswith("/chat/completions"):
@@ -164,14 +171,17 @@ class Handler(BaseHTTPRequestHandler):
                 "object": "chat.completion",
                 "model": body.get("model"),
                 "choices": [{"index": 0, "finish_reason": "tool_calls",
-                             "message": {"role": "assistant", "content": None,
+                             "message": {"role": "assistant", "content": STATE["toolContent"],
                                          "tool_calls": [{
                                              "id": "call_mock",
                                              "type": "function",
                                              "function": {
                                                  "name": "emit_analysis",
-                                                 "arguments": json.dumps(
-                                                     self._tool_reply(messages), ensure_ascii=False)}}]}}],
+                                                 "arguments": (STATE["toolArguments"]
+                                                               if STATE["toolArguments"] is not None
+                                                               else json.dumps(
+                                                                   self._tool_reply(messages),
+                                                                   ensure_ascii=False))}}]}}],
                 "usage": {"prompt_tokens": 3, "completion_tokens": 2, "total_tokens": 5},
             })
             return

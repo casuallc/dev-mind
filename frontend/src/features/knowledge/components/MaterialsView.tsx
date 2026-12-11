@@ -56,14 +56,6 @@ const ACCESS_LABEL: Record<string, string> = Object.fromEntries(
   ACCESS_MODE_OPTIONS.map((o) => [o.value, o.label.split('（')[0]]),
 )
 
-/** CAP-120 FR-03 列表「进展」列：按解析态给出下一步指引 */
-const MATERIAL_PROGRESS_HINT: Record<string, string> = {
-  PENDING: '解析中…',
-  PARSED: '已解析，可发起 AI 分析',
-  PARTIAL: '部分解析，可发起分析',
-  FAILED: '解析失败，可重试',
-}
-
 export default function MaterialsView({ ref }: { ref?: Ref<MaterialsViewHandle> }) {
   // 接收异常接口仅 ADMIN 可用（其他角色一律 404），菜单操作权限不足以放行
   const canResolveAnomaly = isAdmin()
@@ -202,17 +194,18 @@ export default function MaterialsView({ ref }: { ref?: Ref<MaterialsViewHandle> 
     {
       title: '标题',
       dataIndex: 'title',
+      width: 260,
       render: (v: string, r) => (
         <Typography.Link onClick={() => openMaterial(r.id)}>
           <ClipText text={v} max={80} />
         </Typography.Link>
       ),
     },
-    { title: '来源记录', dataIndex: 'sourceRecordId', width: 150 },
+    { title: '来源记录', dataIndex: 'sourceRecordId', width: 180 },
     {
       title: '访问范围',
       dataIndex: 'accessMode',
-      width: 110,
+      width: 100,
       render: (v: string, r) => (
         <Space size={4}>
           <span>{ACCESS_LABEL[v] ?? v}</span>
@@ -223,35 +216,19 @@ export default function MaterialsView({ ref }: { ref?: Ref<MaterialsViewHandle> 
     {
       title: '敏感级',
       dataIndex: 'sensitivity',
-      width: 110,
+      width: 90,
       render: (v: string) => <SensitivityTag value={v} />,
     },
     {
       title: '解析',
       dataIndex: 'parseStatus',
-      width: 100,
+      width: 90,
       render: (v: string) => <ParseStatusTag value={v} />,
-    },
-    {
-      // CAP-120 FR-03 列表级下一步提示（分析状态以详情页流水线为准，列表不带分析字段）
-      title: '进展',
-      key: 'progress',
-      width: 170,
-      render: (_, r) => {
-        const hint = MATERIAL_PROGRESS_HINT[r.parseStatus]
-        return hint ? (
-          <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-            {hint}
-          </Typography.Text>
-        ) : (
-          '-'
-        )
-      },
     },
     {
       title: '分类',
       key: 'class',
-      width: 240,
+      width: 200,
       render: (_, r) => (
         <Space size={[4, 4]} wrap>
           <ClassificationTags values={r.businessDomains} />
@@ -259,15 +236,15 @@ export default function MaterialsView({ ref }: { ref?: Ref<MaterialsViewHandle> 
         </Space>
       ),
     },
-    { title: '维护人', dataIndex: 'maintainer', width: 130 },
-    { title: '最新版本', dataIndex: 'latestRevisionNo', width: 90, render: (n: number) => `第 ${n} 版` },
-    { title: '更新时间', dataIndex: 'updatedAt', width: 170, render: (v: string) => fmtTime(v) },
+    { title: '更新时间', dataIndex: 'updatedAt', width: 160, render: (v: string) => fmtTime(v) },
     {
       title: '操作',
       key: 'op',
-      width: 290,
+      width: 260,
+      fixed: 'right',
+      ellipsis: false,
       render: (_, r) => (
-        <Space size={0} wrap>
+        <Space size={8}>
           <Button type="link" style={{ padding: 0 }} onClick={() => openMaterial(r.id)}>
             详情
           </Button>
@@ -343,6 +320,7 @@ export default function MaterialsView({ ref }: { ref?: Ref<MaterialsViewHandle> 
         loading={loading}
         columns={columns}
         dataSource={filtered}
+        scroll={{ x: 1340 }}
         pagination={{ defaultPageSize: 10, showSizeChanger: true, showTotal: (t) => `共 ${t} 条` }}
         locale={{
           emptyText: (
