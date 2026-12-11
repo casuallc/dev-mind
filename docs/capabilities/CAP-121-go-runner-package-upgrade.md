@@ -20,7 +20,9 @@ Java runner 保留现状供历史回滚，不进入新包管理和节点升级�
   同槽上传替换，不同槽互不影响。存量 Java 单行包及无类型参数的既有端点保持原行为。
 - **FR-02 发布包校验**：只接收 `cmd/package-runner` 生成的规范文件名和归档：Windows=.zip、
   Linux/macOS=.tar.gz；从文件名提取版本、OS、架构；检查归档内预期 Go 可执行文件存在，拒绝路径穿越、
-  重复可执行文件和平台/扩展名不匹配。元数据记录完整包 SHA-256、大小和原文件名。
+  重复可执行文件和平台/扩展名不匹配。元数据记录完整包 SHA-256、大小和原文件名。全量构建额外生成
+  `devmind-agent-runner-go-<version>-all.zip`，含六平台归档及 SHA-256 清单；上传时先校验六槽完整、
+  版本一致、清单匹配和全部槽位防倒退，再统一写入，任一校验失败不改变现有槽位。
 - **FR-03 节点身份**：Go hello 上报 `runnerKind=go`、`runnerArch=runtime.GOARCH`；服务端规范化
   落库并在节点视图返回。未上报或 Java 节点不提供升级入口，服务端同样拒绝误升级。
 - **FR-04 下载与升级**：Go runner 以节点 token 下载对应槽位，校验长度和 SHA-256；升级帧携带
@@ -43,8 +45,8 @@ Java runner 保留现状供历史回滚，不进入新包管理和节点升级�
 
 ### M3 前端
 
-- **FR-09 Runner 包页**：仅展示 Go 六槽包；上传时从规范文件名识别目标平台并接收对应 zip/tar.gz，展示版本、SHA-256、
-  大小、上传时间/人并支持下载。上传防倒退确认沿用既有 force 语义。
+- **FR-09 Runner 包页**：仅展示 Go 六槽包；上传时从规范文件名识别目标平台并接收对应 zip/tar.gz，或识别
+  `...-all.zip` 一次更新全部六槽，展示版本、SHA-256、大小、上传时间/人并支持下载。上传防倒退确认沿用既有 force 语义。
 - **FR-10 节点升级交互**：节点版本列显示 Go/Java 类型；Go 节点有对应包且版本不同时显示可升级，
   单节点与批量升级复用现有确认、BUSY 活跃会话清单和强制升级流程。Java/未知类型不显示可升级。
 
@@ -82,7 +84,7 @@ agent_nodes + runner_kind VARCHAR(16) NULL, runner_arch VARCHAR(16) NULL
 ## 6. API 概要
 
 ```
-POST /api/agent-nodes/runner-package?type=GO&force=false  multipart 上传 Go 发布包
+POST /api/agent-nodes/runner-package?type=GO&force=false  multipart 上传 Go 单平台包；all.zip 时返回六槽列表
 GET  /api/agent-nodes/runner-packages?type=GO              Go 六槽当前包列表
 GET  /api/agent-nodes/runner-package?type=GO&os=&arch=     指定槽元数据
 GET  /api/agent-nodes/runner-package/download?type=GO&os=&arch=&token=
@@ -117,7 +119,8 @@ updater 记录 `upgrade completed`，服务端出现节点 4「隧道已建立�
 
 ## 9. 验收标准
 
-- 六个 Go 槽可独立上传/查询/下载，非法文件名、平台不匹配、缺可执行文件均拒收。
+- 六个 Go 槽可独立上传/查询/下载，也可用一个规范 all.zip 统一更新；非法文件名、平台不匹配、缺可执行文件、
+  六槽不完整、版本不一致或 SHA-256 清单错误均拒收，校验失败不改变现有槽位。
 - Java/未知 runner 无升级入口且服务端拒绝；Go 节点只收到自身 OS/架构的包。
 - Windows 服务节点从界面升级后自动重连，hello 版本变为目标版本，隧道恢复；活跃会话默认推迟。
 - 错误 SHA、坏归档、配置检查失败不改变运行中旧版本；换包启动失败可恢复旧版本。

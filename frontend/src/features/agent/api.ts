@@ -93,11 +93,11 @@ export function listRunnerPackages(): Promise<RunnerPackage[]> {
   return api.get<RunnerPackage[]>('/agent-nodes/runner-packages?type=GO')
 }
 
-/** 上传替换文件名所标识的 Go 平台槽；旧构建覆盖新构建后端 409，force=true 确认降级。 */
-export function uploadRunnerPackage(file: File, force = false): Promise<RunnerPackage> {
+/** 上传单平台包返回单个视图；all.zip 汇总包一次更新六槽并返回视图数组。 */
+export function uploadRunnerPackage(file: File, force = false): Promise<RunnerPackage | RunnerPackage[]> {
   const form = new FormData()
   form.append('file', file)
-  return api.upload<RunnerPackage>(`/agent-nodes/runner-package?type=GO${force ? '&force=true' : ''}`, form)
+  return api.upload<RunnerPackage | RunnerPackage[]>(`/agent-nodes/runner-package?type=GO${force ? '&force=true' : ''}`, form)
 }
 
 export function upgradeAgentNode(id: number, force = false): Promise<UpgradeResult> {

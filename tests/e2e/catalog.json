@@ -173,6 +173,13 @@
       "cap": "CAP-34"
     },
     {
+      "id": "regression.go-runner-package-bundle",
+      "test": "Regression.test_go_runner_package_bundle",
+      "suite": "regression",
+      "owner": "agent",
+      "cap": "CAP-121"
+    },
+    {
       "id": "regression.go-runner-install-script",
       "test": "Regression.test_go_runner_install_script",
       "suite": "regression",

@@ -189,11 +189,15 @@ public class AgentNodeController {
 
     // ---------------- FR-09 runner 包托管与手动升级 ----------------
 
-    /** 上传替换当前 runner 包（全局单份）。旧构建覆盖新构建 → 409；?force=true 确认降级。 */
+    /** 上传替换 runner 包；Go all.zip 返回六槽列表，单平台包和 Java 包仍返回单个视图。 */
     @PostMapping(value = "/runner-package", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
-    public RunnerPackageView uploadPackage(@RequestParam("file") MultipartFile file,
-                                           @RequestParam(defaultValue = "false") boolean force,
-                                           @RequestParam(defaultValue = "JAVA") String type) throws IOException {
+    public Object uploadPackage(@RequestParam("file") MultipartFile file,
+                                @RequestParam(defaultValue = "false") boolean force,
+                                @RequestParam(defaultValue = "JAVA") String type) throws IOException {
+        if ("GO".equalsIgnoreCase(type)
+                && RunnerPackageService.isGoBundle(file.getOriginalFilename())) {
+            return packageService.uploadGoBundle(file, identityService.currentActor(), force);
+        }
         return packageService.upload(file, identityService.currentActor(), force, type);
     }
 

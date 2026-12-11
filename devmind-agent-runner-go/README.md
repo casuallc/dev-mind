@@ -33,7 +33,7 @@ go test ./...
 go run ./cmd/package-runner -version v0.1.0
 ```
 
-默认输出到 `../tmp/go-runner/release`。Windows 生成 ZIP，Linux 和 macOS 生成 tar.gz，均覆盖 amd64 和 arm64。归档包含 runner、对应平台的服务脚本、配置模板和许可证。可使用 `-target darwin/arm64` 等参数构建单个平台，或用 `-output` 指定输出目录。
+默认输出到 `../tmp/go-runner/release`。Windows 生成 ZIP，Linux 和 macOS 生成 tar.gz，均覆盖 amd64 和 arm64。归档包含 runner、对应平台的服务脚本、配置模板和许可证。全量构建还会生成 `devmind-agent-runner-go-<版本>-all.zip`，内含六个平台包和 `SHA256SUMS-<版本>.txt`，可在 Runner 包页一次上传更新全部槽位。可使用 `-target darwin/arm64` 等参数构建单个平台（单平台模式不生成汇总包），或用 `-output` 指定输出目录。
 
 开发时可以直接运行 `go build ./cmd/devmind-agent-runner-go`。本仓库验证时使用 `-o ../tmp/go-runner/<文件名>` 将二进制放到 `tmp/`。
 

@@ -225,6 +225,7 @@ upload/download（≤100MB）走 runner 主动 HTTP 中转（`GET/POST /api/agen
 - labels 非空才带（带上即覆盖服务端编辑值）；toolchain 探测完成才带；workspaceBytes 未算完（-1）不带。
 - activeSessions 是**对账真相源**（连接前先做孤儿进程/无主目录对账再上线）。
 - CAP-121 起 Go runner 显式上报 `runnerKind:"go"` 与 `runnerArch=runtime.GOARCH`，供六平台包匹配；
+  `cmd/package-runner` 全量构建生成含六平台包及 SHA-256 清单的 `...-all.zip`，管理页可一次上传更新六槽。
   未上报或 Java 节点不进入 Go 升级链路。
 
 ### 5.2 `heartbeat`（15s 周期）

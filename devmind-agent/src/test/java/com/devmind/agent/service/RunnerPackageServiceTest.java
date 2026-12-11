@@ -16,9 +16,12 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.MessageDigest;
+import java.util.ArrayList;
 import java.util.HexFormat;
+import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.zip.GZIPOutputStream;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
 
@@ -222,6 +225,110 @@ class RunnerPackageServiceTest {
         assertThrows(DevMindException.class,
                 () -> uploadGo("v1.20261210", "windows", "amd64",
                         fakeGoZip("devmind-agent-runner-go.exe", "../escape")));
+    }
+
+    private static byte[] fakeGoArchive(String os) throws Exception {
+        String binaryName = "devmind-agent-runner-go" + ("windows".equals(os) ? ".exe" : "");
+        if ("windows".equals(os)) {
+            return fakeGoZip(binaryName, "README.md");
+        }
+        byte[] binary = new byte[]{'G', 'O', 1, 2};
+        byte[] header = new byte[512];
+        byte[] name = binaryName.getBytes(StandardCharsets.UTF_8);
+        System.arraycopy(name, 0, header, 0, name.length);
+        byte[] size = String.format("%011o", binary.length).getBytes(StandardCharsets.US_ASCII);
+        System.arraycopy(size, 0, header, 124, size.length);
+        header[156] = '0';
+        ByteArrayOutputStream bos = new ByteArrayOutputStream();
+        try (GZIPOutputStream gzip = new GZIPOutputStream(bos)) {
+            gzip.write(header);
+            gzip.write(binary);
+            gzip.write(new byte[512 - binary.length % 512]);
+            gzip.write(new byte[1024]);
+        }
+        return bos.toByteArray();
+    }
+
+    private static byte[] fakeGoBundle(String version, String missingPlatform,
+                                       boolean corruptManifest) throws Exception {
+        List<String> names = new ArrayList<>();
+        List<byte[]> archives = new ArrayList<>();
+        StringBuilder sums = new StringBuilder();
+        for (String os : List.of("windows", "linux", "darwin")) {
+            for (String arch : List.of("amd64", "arm64")) {
+                if ((os + "/" + arch).equals(missingPlatform)) {
+                    continue;
+                }
+                String extension = "windows".equals(os) ? ".zip" : ".tar.gz";
+                String name = "devmind-agent-runner-go-" + version + "-" + os + "-" + arch + extension;
+                byte[] archive = fakeGoArchive(os);
+                names.add(name);
+                archives.add(archive);
+                sums.append(HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(archive)))
+                        .append("  ").append(name).append('\n');
+            }
+        }
+        String manifest = sums.toString();
+        if (corruptManifest) {
+            manifest = (manifest.charAt(0) == '0' ? '1' : '0') + manifest.substring(1);
+        }
+        ByteArrayOutputStream bos = new ByteArrayOutputStream();
+        try (ZipOutputStream zip = new ZipOutputStream(bos)) {
+            for (int i = 0; i < names.size(); i++) {
+                zip.putNextEntry(new ZipEntry(names.get(i)));
+                zip.write(archives.get(i));
+                zip.closeEntry();
+            }
+            zip.putNextEntry(new ZipEntry("SHA256SUMS-" + version + ".txt"));
+            zip.write(manifest.getBytes(StandardCharsets.UTF_8));
+            zip.closeEntry();
+        }
+        return bos.toByteArray();
+    }
+
+    private List<RunnerPackageView> uploadGoBundle(String version, String missingPlatform,
+                                                    boolean corruptManifest, boolean force) throws Exception {
+        String filename = "devmind-agent-runner-go-" + version + "-all.zip";
+        return service.uploadGoBundle(new MockMultipartFile("file", filename, "application/zip",
+                fakeGoBundle(version, missingPlatform, corruptManifest)), "admin", force);
+    }
+
+    @Test
+    void goBundleUpdatesAllSixPlatformSlots() throws Exception {
+        String version = "v1.20261211.1000";
+        List<RunnerPackageView> updated = uploadGoBundle(version, null, false, false);
+        assertEquals(6, updated.size());
+        assertEquals(List.of("windows/amd64", "windows/arm64", "linux/amd64", "linux/arm64",
+                        "darwin/amd64", "darwin/arm64"),
+                updated.stream().map(v -> v.targetOs() + "/" + v.targetArch()).toList());
+        for (RunnerPackageView view : updated) {
+            assertEquals(version, service.current("GO", view.targetOs(), view.targetArch()).version());
+            assertEquals(view.sha256(), service.current("GO", view.targetOs(), view.targetArch()).sha256());
+        }
+    }
+
+    @Test
+    void goBundleRejectsMissingPlatformBeforeChangingAnySlot() throws Exception {
+        String original = "v1.20261211.1000";
+        uploadGo(original, "windows", "amd64", fakeGoArchive("windows"));
+        assertThrows(DevMindException.class,
+                () -> uploadGoBundle("v1.20261211.1001", "linux/arm64", false, false));
+        assertEquals(original, service.current("GO", "windows", "amd64").version());
+        assertTrue(service.currentOpt("GO", "linux", "amd64").isEmpty());
+    }
+
+    @Test
+    void goBundleRejectsBadChecksumAndValidatesDowngradesBeforeWriting() throws Exception {
+        assertThrows(DevMindException.class,
+                () -> uploadGoBundle("v1.20261211.1001", null, true, false));
+        assertTrue(service.list("GO").isEmpty());
+        uploadGo("v1.20261211.1002", "windows", "amd64", fakeGoArchive("windows"));
+        DevMindException conflict = assertThrows(DevMindException.class,
+                () -> uploadGoBundle("v1.20261211.1001", null, false, false));
+        assertEquals(409, conflict.getErrorCode().getStatus());
+        assertEquals("v1.20261211.1002", service.current("GO", "windows", "amd64").version());
+        assertTrue(service.currentOpt("GO", "linux", "amd64").isEmpty());
+        assertEquals(6, uploadGoBundle("v1.20261211.1001", null, false, true).size());
     }
 
     @Test

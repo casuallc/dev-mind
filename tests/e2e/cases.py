@@ -1456,6 +1456,68 @@ echo shell-stderr >&2""")
             self.assertLess(time.monotonic(), deadline, f"项目映射会话未就绪，最后事件 {observed}")
             time.sleep(0.2)
 
+    def test_go_runner_package_bundle(self):
+        """CAP-121：一个 all.zip 更新六槽，逐槽下载一致，坏清单不落任何包。"""
+        version = "v1.20261211.1000"
+        archives = {}
+        sums = []
+        for goos in ("windows", "linux", "darwin"):
+            for goarch in ("amd64", "arm64"):
+                binary_name = "devmind-agent-runner-go" + (".exe" if goos == "windows" else "")
+                payload = f"runner-{goos}-{goarch}".encode()
+                archive = io.BytesIO()
+                if goos == "windows":
+                    with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED) as package:
+                        package.writestr(binary_name, payload)
+                    extension = ".zip"
+                else:
+                    with tarfile.open(fileobj=archive, mode="w:gz") as package:
+                        info = tarfile.TarInfo(binary_name)
+                        info.size = len(payload)
+                        info.mode = 0o755
+                        package.addfile(info, io.BytesIO(payload))
+                    extension = ".tar.gz"
+                filename = f"devmind-agent-runner-go-{version}-{goos}-{goarch}{extension}"
+                content = archive.getvalue()
+                archives[filename] = content
+                sums.append(f"{hashlib.sha256(content).hexdigest()}  {filename}\n")
+        bundle_name = f"devmind-agent-runner-go-{version}-all.zip"
+        bundle = io.BytesIO()
+        with zipfile.ZipFile(bundle, "w", zipfile.ZIP_DEFLATED) as package:
+            for filename, content in archives.items():
+                package.writestr(filename, content)
+            package.writestr(f"SHA256SUMS-{version}.txt", "".join(sums))
+
+        uploaded = self.api.upload("/agent-nodes/runner-package?type=GO", bundle_name, bundle.getvalue())
+        self.assertIsInstance(uploaded, list)
+        self.assertEqual(6, len(uploaded))
+        self.assertEqual({(pkg["targetOs"], pkg["targetArch"]) for pkg in uploaded},
+                         {(goos, goarch) for goos in ("windows", "linux", "darwin")
+                          for goarch in ("amd64", "arm64")})
+        for pkg in uploaded:
+            self.assertEqual(version, pkg["version"])
+            filename = pkg["originalFilename"]
+            query = urllib.parse.urlencode(
+                {"type": "GO", "os": pkg["targetOs"], "arch": pkg["targetArch"]})
+            self.assertEqual(archives[filename],
+                             self.api.download("/agent-nodes/runner-package/download?" + query))
+
+        bad_bundle = io.BytesIO()
+        with zipfile.ZipFile(io.BytesIO(bundle.getvalue()), "r") as source, \
+                zipfile.ZipFile(bad_bundle, "w", zipfile.ZIP_DEFLATED) as target:
+            for info in source.infolist():
+                content = source.read(info.filename)
+                if info.filename.startswith("SHA256SUMS-"):
+                    content = (b"1" if content[:1] == b"0" else b"0") + content[1:]
+                target.writestr(info, content)
+        self.api.upload("/agent-nodes/runner-package?type=GO", bundle_name,
+                        bad_bundle.getvalue(), expected=400)
+        for pkg in uploaded:
+            query = urllib.parse.urlencode(
+                {"type": "GO", "os": pkg["targetOs"], "arch": pkg["targetArch"]})
+            self.assertEqual(archives[pkg["originalFilename"]],
+                             self.api.download("/agent-nodes/runner-package/download?" + query))
+
     def test_go_runner_install_script(self):
         """CAP-121：真实 Go 包经平台一键脚本安装，使用 runner.json/tokenFile 上线。"""
         go = os.environ.get("E2E_GO") or shutil.which("go")

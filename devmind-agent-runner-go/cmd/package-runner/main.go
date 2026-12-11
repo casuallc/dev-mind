@@ -130,6 +130,18 @@ func build(version, output, target string) error {
 	if err := os.WriteFile(filepath.Join(stage, sumFile), []byte(sums.String()), 0644); err != nil {
 		return err
 	}
+	if target == "all" {
+		bundleName := fmt.Sprintf("%s-%s-all.zip", binary, version)
+		entries := make([]entry, 0, len(releases)+1)
+		for _, name := range releases {
+			entries = append(entries, entry{name, filepath.Join(stage, name), 0644})
+		}
+		entries = append(entries, entry{sumFile, filepath.Join(stage, sumFile), 0644})
+		if err := compress(filepath.Join(stage, bundleName), entries); err != nil {
+			return fmt.Errorf("archive all-platform bundle: %w", err)
+		}
+		releases = append(releases, bundleName)
+	}
 	for _, name := range append(releases, sumFile) {
 		if err := os.Rename(filepath.Join(stage, name), filepath.Join(output, name)); err != nil {
 			return err

@@ -25,9 +25,12 @@ import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.security.MessageDigest;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.HexFormat;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Optional;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -53,6 +56,14 @@ public class RunnerPackageService {
     private static final Pattern GO_ARCHIVE = Pattern.compile(
             "^devmind-agent-runner-go-([A-Za-z0-9][A-Za-z0-9._+-]{0,63})-"
                     + "(windows|linux|darwin)-(amd64|arm64)(\\.zip|\\.tar\\.gz)$");
+    private static final Pattern GO_BUNDLE = Pattern.compile(
+            "^devmind-agent-runner-go-([A-Za-z0-9][A-Za-z0-9._+-]{0,63})-all\\.zip$");
+    private static final Pattern GO_SUM_LINE = Pattern.compile("^([0-9a-fA-F]{64})  (.+)$");
+    private static final List<String> GO_PLATFORMS = List.of(
+            "windows/amd64", "windows/arm64", "linux/amd64", "linux/arm64", "darwin/amd64", "darwin/arm64");
+    private static final int MAX_GO_BUNDLE_BYTES = 512 * 1024 * 1024;
+    private static final int MAX_GO_ARCHIVE_BYTES = 128 * 1024 * 1024;
+    private static final int MAX_GO_SUMS_BYTES = 64 * 1024;
 
     private final RunnerPackageRepository repo;
     private final AgentProperties props;
@@ -112,6 +123,131 @@ public class RunnerPackageService {
         return saveAndAudit(e, filename, bytes.length, uploadedBy, force);
     }
 
+    /** CAP-121：上传 package-runner 生成的 all.zip，一次更新六个 Go 平台槽。 */
+    public synchronized List<RunnerPackageView> uploadGoBundle(MultipartFile file, String uploadedBy,
+                                                               boolean force) throws IOException {
+        if (file == null || file.isEmpty()) {
+            throw new DevMindException(ErrorCode.BAD_REQUEST, "上传文件为空");
+        }
+        String filename = file.getOriginalFilename() == null ? "" : file.getOriginalFilename();
+        if (!isGoBundle(filename)) {
+            throw new DevMindException(ErrorCode.BAD_REQUEST,
+                    "Go 汇总包文件名须为 devmind-agent-runner-go-<version>-all.zip");
+        }
+        List<GoBundleEntry> entries = inspectGoBundle(filename, file.getBytes());
+        // 所有槽位先完成归档、清单和防倒退检查，避免可预见的校验失败造成部分更新。
+        for (GoBundleEntry item : entries) {
+            rejectIfOlderBuild(item.spec().version(), force,
+                    currentOpt(GO, item.spec().os(), item.spec().arch()));
+        }
+        List<RunnerPackageView> updated = new ArrayList<>(entries.size());
+        for (GoBundleEntry item : entries) {
+            GoPackageSpec spec = item.spec();
+            long id = goPackageId(spec.os(), spec.arch());
+            RunnerPackageEntity e = repo.findById(id).orElseGet(RunnerPackageEntity::new);
+            e.setId(id);
+            e.setRunnerKind(GO);
+            e.setTargetOs(spec.os());
+            e.setTargetArch(spec.arch());
+            fillMetadata(e, spec.version(), item.filename(), item.bytes(), uploadedBy);
+            atomicWrite(packagePath(e), item.bytes());
+            updated.add(saveAndAudit(e, filename + " → " + item.filename(), item.bytes().length, uploadedBy, force));
+        }
+        return List.copyOf(updated);
+    }
+
+    private static List<GoBundleEntry> inspectGoBundle(String filename, byte[] bytes) {
+        if (bytes.length > MAX_GO_BUNDLE_BYTES) {
+            throw new DevMindException(ErrorCode.BAD_REQUEST, "Go 汇总包不能超过 512 MiB");
+        }
+        Matcher bundleMatcher = GO_BUNDLE.matcher(filename);
+        if (!bundleMatcher.matches()) {
+            throw new DevMindException(ErrorCode.BAD_REQUEST, "非法 Go 汇总包文件名");
+        }
+        String version = bundleMatcher.group(1);
+        String sumFilename = "SHA256SUMS-" + version + ".txt";
+        Map<String, GoBundleEntry> packages = new LinkedHashMap<>();
+        byte[] manifest = null;
+        try (ZipInputStream zip = new ZipInputStream(new ByteArrayInputStream(bytes))) {
+            ZipEntry entry;
+            while ((entry = zip.getNextEntry()) != null) {
+                String name = entry.getName();
+                validateArchivePath(name);
+                if (entry.isDirectory() || name.contains("/") || name.contains("\\")) {
+                    throw new DevMindException(ErrorCode.BAD_REQUEST, "Go 汇总包只允许根目录文件: " + name);
+                }
+                if (sumFilename.equals(name)) {
+                    if (manifest != null) {
+                        throw new DevMindException(ErrorCode.BAD_REQUEST, "Go 汇总包包含重复 SHA-256 清单");
+                    }
+                    manifest = readBounded(zip, MAX_GO_SUMS_BYTES, "SHA-256 清单");
+                    continue;
+                }
+                if (!GO_ARCHIVE.matcher(name).matches()) {
+                    throw new DevMindException(ErrorCode.BAD_REQUEST, "Go 汇总包包含未知文件: " + name);
+                }
+                byte[] archive = readBounded(zip, MAX_GO_ARCHIVE_BYTES, name);
+                GoPackageSpec spec = inspectGoPackage(name, archive);
+                if (!version.equals(spec.version())) {
+                    throw new DevMindException(ErrorCode.BAD_REQUEST,
+                            "Go 汇总包内版本不一致: " + name + "，应为 " + version);
+                }
+                if (packages.putIfAbsent(spec.platform(), new GoBundleEntry(spec, name, archive)) != null) {
+                    throw new DevMindException(ErrorCode.BAD_REQUEST, "Go 汇总包包含重复平台槽位: " + spec.platform());
+                }
+            }
+        } catch (IOException e) {
+            throw new DevMindException(ErrorCode.BAD_REQUEST, "不是合法的 Go 汇总 zip 包: " + e.getMessage());
+        }
+        if (manifest == null) {
+            throw new DevMindException(ErrorCode.BAD_REQUEST, "Go 汇总包缺少 " + sumFilename);
+        }
+        if (packages.size() != GO_PLATFORMS.size()) {
+            throw new DevMindException(ErrorCode.BAD_REQUEST,
+                    "Go 汇总包必须完整包含六个平台包，当前只有 " + packages.size() + " 个");
+        }
+        verifyGoBundleManifest(manifest, packages);
+        List<GoBundleEntry> ordered = new ArrayList<>(GO_PLATFORMS.size());
+        for (String platform : GO_PLATFORMS) {
+            GoBundleEntry item = packages.get(platform);
+            if (item == null) {
+                throw new DevMindException(ErrorCode.BAD_REQUEST, "Go 汇总包缺少平台槽位: " + platform);
+            }
+            ordered.add(item);
+        }
+        return List.copyOf(ordered);
+    }
+
+    private static byte[] readBounded(InputStream input, int limit, String name) throws IOException {
+        byte[] bytes = input.readNBytes(limit + 1);
+        if (bytes.length > limit) {
+            throw new DevMindException(ErrorCode.BAD_REQUEST, name + " 超过大小限制");
+        }
+        return bytes;
+    }
+
+    private static void verifyGoBundleManifest(byte[] manifest, Map<String, GoBundleEntry> packages) {
+        Map<String, String> sums = new LinkedHashMap<>();
+        for (String line : new String(manifest, StandardCharsets.UTF_8).split("\\R")) {
+            if (line.isBlank()) {
+                continue;
+            }
+            Matcher matcher = GO_SUM_LINE.matcher(line);
+            if (!matcher.matches() || sums.putIfAbsent(matcher.group(2), matcher.group(1)) != null) {
+                throw new DevMindException(ErrorCode.BAD_REQUEST, "Go 汇总包 SHA-256 清单格式错误或包含重复项");
+            }
+        }
+        for (GoBundleEntry item : packages.values()) {
+            String expected = sums.remove(item.filename());
+            if (expected == null || !expected.equalsIgnoreCase(sha256Hex(item.bytes()))) {
+                throw new DevMindException(ErrorCode.BAD_REQUEST,
+                        "Go 汇总包 SHA-256 校验失败: " + item.filename());
+            }
+        }
+        if (!sums.isEmpty()) {
+            throw new DevMindException(ErrorCode.BAD_REQUEST, "Go 汇总包 SHA-256 清单包含未知文件");
+        }
+    }
     private RunnerPackageView saveAndAudit(RunnerPackageEntity e, String filename, int size,
                                            String uploadedBy, boolean force) {
         log.info("runner 包已更新: kind={} target={}/{} version={} size={} by={}",
@@ -232,6 +368,10 @@ public class RunnerPackageService {
         return type != null && GO.equalsIgnoreCase(type.strip());
     }
 
+    public static boolean isGoBundle(String filename) {
+        return filename != null && GO_BUNDLE.matcher(filename).matches();
+    }
+
     public static String nodeOs(AgentNodeEntity node) {
         if (node.getOs() == null) {
             return "";
@@ -334,6 +474,13 @@ public class RunnerPackageService {
         String binaryName() {
             return "devmind-agent-runner-go" + ("windows".equals(os) ? ".exe" : "");
         }
+
+        String platform() {
+            return os + "/" + arch;
+        }
+    }
+
+    private record GoBundleEntry(GoPackageSpec spec, String filename, byte[] bytes) {
     }
 
     private static GoPackageSpec inspectGoPackage(String filename, byte[] bytes) {

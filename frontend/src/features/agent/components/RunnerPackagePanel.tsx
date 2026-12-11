@@ -56,14 +56,17 @@ export default function RunnerPackagePanel() {
     setUploading(true)
     try {
       const res = await uploadRunnerPackage(file, force)
-      message.success(`已上传 Go runner ${res.targetOs}/${res.targetArch} 包 ${res.version}`)
+      const updated = Array.isArray(res) ? res : [res]
+      message.success(updated.length > 1
+        ? `已更新全部 ${updated.length} 个 Go runner 平台槽位，版本 ${updated[0].version}`
+        : `已上传 Go runner ${updated[0].targetOs}/${updated[0].targetArch} 包 ${updated[0].version}`)
       setFile(null)
       reload()
     } catch (e) {
       if (!force && isApiRequestError(e) && e.status === 409) {
         Modal.confirm({
           title: '旧构建会覆盖新构建',
-          content: `${e.message}。确认要降级覆盖该平台槽位吗？`,
+          content: `${e.message}。确认要降级覆盖${file.name.endsWith('-all.zip') ? '全部六个平台槽位' : '该平台槽位'}吗？`,
           okText: '强制覆盖',
           okButtonProps: { danger: true },
           cancelText: '取消',
@@ -89,7 +92,7 @@ export default function RunnerPackagePanel() {
         type="info"
         showIcon
         style={{ marginBottom: 12 }}
-        message="Go runner 按 OS/架构分别托管，上传只替换对应槽位。文件名须为 devmind-agent-runner-go-<版本>-<windows|linux|darwin>-<amd64|arm64>.zip|.tar.gz；旧版 Go runner 首次需手工部署支持自升级的基线，之后即可在节点列表或详情页升级。"
+        message="Go runner 按 OS/架构分别托管。可上传单个平台包，或上传 devmind-agent-runner-go-<版本>-all.zip 一次更新全部六个槽位；汇总包须由 package-runner 生成，包含六平台包及 SHA-256 清单。旧版 Go runner 首次需手工部署支持自升级的基线，之后即可在节点列表或详情页升级。"
       />
       {canUpload && (
         <Space direction="vertical" style={{ width: '100%', maxWidth: 720, marginBottom: 16 }}>
@@ -104,8 +107,8 @@ export default function RunnerPackagePanel() {
             fileList={file ? [{ uid: '-1', name: file.name }] : []}
           >
             <p className="ant-upload-drag-icon"><InboxOutlined /></p>
-            <p className="ant-upload-text">点击或拖拽 Go runner 发布包到此</p>
-            <p className="ant-upload-hint">Windows 使用 .zip；Linux / macOS 使用 .tar.gz</p>
+            <p className="ant-upload-text">点击或拖拽 Go runner 单平台包 / 六平台汇总包到此</p>
+            <p className="ant-upload-hint">all.zip 一次更新全部槽位；单平台 Windows 使用 .zip，Linux / macOS 使用 .tar.gz</p>
           </Upload.Dragger>
           <div>
             <Button
@@ -115,7 +118,7 @@ export default function RunnerPackagePanel() {
               loading={uploading}
               onClick={() => doUpload(false)}
             >
-              上传到对应平台
+              {file?.name.endsWith('-all.zip') ? '上传并更新全部平台' : '上传到对应平台'}
             </Button>
           </div>
         </Space>
