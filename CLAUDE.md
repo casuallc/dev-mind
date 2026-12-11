@@ -27,13 +27,13 @@ Guidance for Claude Code when working in this repository.
 | 编译后端 | `mvn -q -DskipTests compile` |
 | 后端测试 | `mvn -q test` |
 | 起后端 :8080 | 先 `mvn -q install -DskipTests`，再 `mvn -pl devmind-app spring-boot:run`（**禁带 -am**，聚合器报 no main class） |
-| 起 runner | `java -jar devmind-agent-runner/target/devmind-agent-runner.jar tmp/runner/agent.properties`（cwd 任意；CAP-34 起会话/问答全靠它，无 runner 创建 409） |
+| 起 Go runner（现役） | 先按 [Go Runner README](devmind-agent-runner-go/README.md) 准备 `tmp/runner/runner.json`，再 `cd devmind-agent-runner-go && go run ./cmd/devmind-agent-runner-go -config ../tmp/runner/runner.json`（CAP-34 起会话/问答全靠 runner，无 runner 创建 409） |
 | 起前端 :5173 | `cd frontend && npm run dev`（/api、/ws 已代理 8080） |
 | 前端类型检查 | `cd frontend && npx tsc -b` |
 | 前端构建 | `cd frontend && npm run build`（产物输出到 `frontend/dist/`，不进 jar） |
 | 构建分发包 | `scripts/build-dist.sh`（→ `devmind-dist/target/devmind-<version>.tar.gz`；打包前自动生成更新日志条目、成功后自动提交 CHANGELOG.md（不 push），`--skip-changelog` 跳过，见 CAP-87 M4） |
 | 一键更新 224 环境 | `scripts/deploy-224.sh`（构建→上传→换包（保留 application-local.yml/data)→可选 --config/--sql→重启+失败回滚）；194 用 `scripts/deploy-194.sh`（SSH 30022、systemd 托管停起）；两者均为 `scripts/deploy-common.sh` 包装，新环境照抄包装脚本 |
-| 一键起停 | `scripts\dev.ps1`（PowerShell）/ `scripts/dev.sh`（Git Bash）（后端+前端+runner 三进程；runner 配置 tmp/runner/agent.properties 缺失自动生成模板） |
+| 一键起停（历史脚本） | `scripts\dev.ps1`（PowerShell）/ `scripts/dev.sh`（Git Bash）（后端+前端+**历史 Java runner** 三进程；脚本尚未迁移，新 runner 开发与部署使用上方 Go 命令） |
 
 健康检查 `GET /api/health`；H2 控制台 `/h2-console`（`jdbc:h2:file:./data/devmind`，sa/空）。起停与乱码等环境坑见上方「开发注意事项」。
 
@@ -49,7 +49,8 @@ Guidance for Claude Code when working in this repository.
 | devmind-docs / skill | CAP-03 文档库 / Skill 管理（知识库模块已删除，当前无知识库能力） |
 | devmind-session | CAP-05 项目开发会话（headless claude + worktree；CAP-31 多库聚合目录 + 远程 diff；CAP-34 起零执行、纯调度 runner） |
 | devmind-chat | CAP-30 通用问答（无项目纯问答，个人组 /chats，复用 common 会话内核） |
-| devmind-agent / agent-runner | CAP-21 节点注册/指令下发（WS）/ CAP-34 上下文包端点 ｜ runner 执行体（瘦 jar 无 Spring，拉包物化 + 起 claude） |
+| devmind-agent / agent-runner-go | CAP-21 节点注册/指令下发（WS）/ CAP-34 上下文包端点 ｜ **现役 Go runner 执行体**（跨平台，拉包物化 + 起 claude） |
+| devmind-agent-runner | **历史 Java runner，2026-12-11 起停止维护**；仅供回滚与兼容参考，禁新增功能或协议适配 |
 | devmind-notification | CAP-06 通知中心（WS 站内/bark/企微） |
 | devmind-server-adapter | CAP-07 服务器适配（SSH/HTTP + 命令模板白名单 + 凭证加密） |
 | devmind-execution | CAP-12 统一执行底座（StepRunner/日志 Hub/WS，**无统一 Job 表**） |
@@ -67,7 +68,8 @@ Guidance for Claude Code when working in this repository.
 - 跨模块调用走 `devmind-common` 的 SPI 接口；实现方由调用方以 `ObjectProvider<T>` 探测注入（防启动期循环依赖，禁反向依赖）。
 - 数据约定：归属用外键（project_id/requirement_id/work_item_id 层级），追溯用 relations 表（稀疏边）；schema 靠 `ddl-auto=update` 自动演进，不写迁移脚本。
 - 时间格式全局统一 `yyyy-MM-dd HH:mm:ss`：后端 `JacksonConfig` 一个 ObjectMapper（REST/WS 同生效），前端 `shared/utils/format.ts` 的 `fmtTime`。
-- **claude 执行体 = runner 节点（CAP-34，无本机会话）**：服务端零执行（纯调度），会话/问答/one-shot 一律下发 runner 执行。路由链：`CreateSessionRequest.agentNodeId`（显式指定）→ 项目默认节点 → 平台默认节点（`agent_nodes.is_default`）→ 皆无命中 409 不回落；CAP-28 的 `"local"` 保留值已废除（传了报 400），历史本机会话（agent_node_id 为空）不可 resume。节点离线 launch 抛 409 不静默起失败进程。claude 二进制解析在 runner 侧 `agent.properties`：`claudePath` 优先，空按平台探测（Windows=`where` / Linux·macOS=`which`），探测/启动失败报 error=2 查此项；`executor=fake` 用内置假进程自测。上下文（知识注入块 `CLAUDE.local.md` + settings 白名单）由服务端装配 ContextPackage、launch 帧挂 manifest、runner 经 `GET /api/agent/context/{sessionId}?token=` 拉取物化（失败即 launch 失败，不降级）；平台物化路径一律写进 worktree 的 `info/exclude`（不改写仓库被跟踪文件），否则只读工作区也恒脏、收口被「未提交改动」挡住（CAP-42 FR-10）。
+- **Runner 维护状态**：`devmind-agent-runner-go` 是唯一现役执行体；`devmind-agent-runner`（Java）自 **2026-12-11 起停止维护**，仅供历史回滚与兼容参考，禁新增功能或协议适配。[Agent Runner 协议契约](docs/design/agent-runner-protocol.md)持续维护，改协议必须先更新文档，再同步服务端、Go Runner 与契约测试。
+- **claude 执行体 = runner 节点（CAP-34，无本机会话）**：服务端零执行（纯调度），会话/问答/one-shot 一律下发 runner 执行。路由链：`CreateSessionRequest.agentNodeId`（显式指定）→ 项目默认节点 → 平台默认节点（`agent_nodes.is_default`）→ 皆无命中 409 不回落；CAP-28 的 `"local"` 保留值已废除（传了报 400），历史本机会话（agent_node_id 为空）不可 resume。节点离线 launch 抛 409 不静默起失败进程。claude 二进制解析在 runner 侧配置（Go=`runner.json`，历史 Java=`agent.properties`）：`claudePath` 优先，空按平台探测（Windows=`where` / Linux·macOS=`which`），探测/启动失败报 error=2 查此项；`executor=fake` 仅供历史 Java 自测。上下文（知识注入块 `CLAUDE.local.md` + settings 白名单）由服务端装配 ContextPackage、launch 帧挂 manifest、runner 经 `GET /api/agent/context/{sessionId}?token=` 拉取物化（失败即 launch 失败，不降级）；平台物化路径一律写进 worktree 的 `info/exclude`（不改写仓库被跟踪文件），否则只读工作区也恒脏、收口被「未提交改动」挡住（CAP-42 FR-10）。
 
 ## 红线速览（MUST）
 

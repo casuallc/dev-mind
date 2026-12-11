@@ -1,10 +1,11 @@
 # Agent Runner 协议契约（WS 帧 + REST 端点）
 
-> 本文是 runner ↔ 服务端的**线协议**权威清单，从代码梳理生成（截至协议 v17）。
+> **维护状态：持续维护（权威线协议，当前 v27）。** 改协议必须先更新本文，并同步服务端、Go Runner 与契约测试。
+> **实现状态：Go Runner 为现役执行体；Java Runner 自 2026-12-11 起停止维护，仅供历史回滚与兼容参考。**
 > 服务端组帧在 `devmind-agent` 的 `AgentConnectionRegistry`，上行解析在 `AgentNodeWsHandler`；
-> runner 侧入口 `AgentRunnerMain.handleFrame` + 各 Handler。改协议先改本文。
-> 用途：① 新字段/新帧的登记处（防"帧看着发出去了、runner 没拿到"类事故）；② 异语言
-> runner（如 Go）重写的验收基准。
+> Go 侧入口为 `cmd/devmind-agent-runner-go` + `internal/runner`，Java 侧 `AgentRunnerMain` 仅作历史对照。
+> 用途：① 新字段/新帧的登记处（防"帧看着发出去了、runner 没拿到"类事故）；② 现役及后续异语言
+> runner 实现与验收的基准。
 
 ## 1. 通道总览
 
@@ -13,7 +14,7 @@
 | `WS {serverUrl}?token=<节点token>` | 双向 | 全部指令/事件帧（JSON 文本帧）。serverUrl 形如 `ws://host:8080/ws/agent` |
 | `GET /api/agent/context/{sessionId}?token=` | runner ← server | CAP-34 上下文包拉取（zip，60s 超时） |
 | `POST /api/agent/output/{sessionId}?token=` | runner → server | CAP-37/39 会话产出回传（JSON body `{files:[{name,content}]}`，60s） |
-| `GET /api/agent-nodes/runner-package/download?token=` | runner ← server | CAP-21 FR-09 runner 自升级包（jar，sha256 校验） |
+| `GET /api/agent-nodes/runner-package/download?token=&type=GO&os=&arch=` | runner ← server | CAP-121 现役 Go 自升级包（按 OS/架构下载归档，SHA-256 校验）；`type=JAVA` 仅供历史 Java 回滚 |
 | `GET /api/agent/decision-lab/bundles/{kind}/{id}?token=` | runner ← server | CAP-56 执行包拉取（zip 含 manifest，120s 超时） |
 | `GET /api/agent/classify/packages/{id}?token=` | runner ← server | CAP-57 安装包拉取（zip，GB 级流式） |
 
@@ -290,7 +291,10 @@ snapshot（`GitStatusCollector`）：
 | `diff` | `{untracked, diff}`（未跟踪文件 untracked:true） |
 | `status` | 同 §5.6 snapshot |
 
-## 6. runner 配置（agent.properties）
+## 6. 历史 Java runner 配置（agent.properties，停止维护）
+
+> 现役 Go Runner 使用 `runner.json`，配置项与运行方式见 [Go Runner README](../../devmind-agent-runner-go/README.md)。
+> 本节仅为历史 Java 回滚与兼容对照保留，新增配置不得只落在本节或 Java 实现。
 
 | 键 | 默认 | 说明 |
 |----|------|------|
@@ -334,6 +338,9 @@ snapshot（`GitStatusCollector`）：
 | `devmind-common .../agent/AgentLaunchCommand.java` 等 | 帧对应的 Java 契约 record |
 | `devmind-agent .../registry/AgentConnectionRegistry.java` | 下行组帧 + 上行路由 + 等待者管理 |
 | `devmind-agent .../ws/AgentNodeWsHandler.java` | 上行帧解析入口 |
-| `devmind-agent-runner .../AgentRunnerMain.java` | runner 帧分发 + launch/upgrade 处理 |
-| `devmind-agent-runner .../ServerConnection.java` | 重连退避 + 出口串行化 |
+| `devmind-agent-runner-go/cmd/devmind-agent-runner-go` | **现役**进程入口、配置与服务管理 |
+| `devmind-agent-runner-go/internal/runner` | **现役**Go 帧分发、会话编排与任务生命周期 |
+| `devmind-agent-runner-go/internal/control` | **现役**Go 重连退避 + 出口串行化 |
+| `devmind-agent-runner .../AgentRunnerMain.java` | 历史 Java 帧分发 + launch/upgrade（停止维护） |
+| `devmind-agent-runner .../ServerConnection.java` | 历史 Java 重连退避 + 出口串行化（停止维护） |
 | `devmind-common .../agent/runtime/CliEventParser.java` | CLI stream-json → eventType 映射 |

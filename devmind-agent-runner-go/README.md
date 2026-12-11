@@ -1,5 +1,7 @@
 # DevMind Go Agent Runner
 
+> **维护状态：现役执行体。** 新部署、功能开发与协议适配均在本模块进行。Java Runner 自 2026-12-11 起停止维护，仅供历史回滚与兼容参考。
+
 Go runner 通过现有的 `/ws/agent` 接口接入 DevMind。目标节点需要安装 Claude CLI 并配置可用的 Claude 账号。发布包内的 runner 无需 Go 或 Java 运行时。
 
 ## 架构与开发

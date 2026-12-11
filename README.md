@@ -19,6 +19,9 @@ devmind-project/   CAP-02 项目管理 + CAP-13 研发主线（Requirement/Desig
 devmind-docs/      CAP-03 文档库（DB 版本化，需求/方案/套件/报告）
 devmind-skill/     Skill 管理（附件/导出）
 devmind-session/   CAP-05 Agent 会话（headless claude 子进程 + worktree）
+devmind-agent/     CAP-21 节点注册与指令下发 + CAP-34 上下文包端点
+devmind-agent-runner-go/ 现役 Go Agent Runner（跨平台执行体）
+devmind-agent-runner/ 历史 Java Agent Runner（停止维护，仅供回滚与兼容参考）
 devmind-notification/ CAP-06 通知中心（WS 站内/bark/企微）
 devmind-server-adapter/ CAP-07 服务器适配（SSH/HTTP + 命令模板白名单 + 凭证加密）
 devmind-execution/ CAP-12 统一执行底座（StepRunner/日志 Hub/WS）
@@ -91,6 +94,12 @@ $env:VITE_BACKEND_URL='http://172.20.140.224:8080'; npm run dev
 >   cors:
 >     allowed-origins: http://localhost:5173,http://127.0.0.1:5173,http://localhost:8080,http://127.0.0.1:8080,http://<你的IP>:5173
 > ```
+
+## Agent Runner 维护状态
+
+- **Go Runner 是现役执行体**：新部署、功能开发与协议适配统一使用 `devmind-agent-runner-go/`，构建与配置见 [Go Runner README](devmind-agent-runner-go/README.md)。
+- **Java Runner 自 2026-12-11 起停止维护**：`devmind-agent-runner/` 仅为历史回滚、存量节点排错和兼容对照保留，不再新增功能、协议适配或例行修复。
+- **Runner 线协议持续维护**：服务端与 Go Runner 的 WS 帧、REST 端点、版本门控以 [Agent Runner 协议契约](docs/design/agent-runner-protocol.md) 为权威文档；改协议须先更新该文档。
 
 ## 分发包（生产部署）
 

@@ -1,6 +1,6 @@
 # Go runner 架构与开发约束
 
-Go runner 的目标是在现有 DevMind 服务端上逐步承接 Java runner 的节点职责，保持协议、任务状态和持久工作区兼容。本文件定义目标结构和开发约束。当前实现与运行方式见 [README](README.md)。
+Go runner 是 DevMind 现役节点执行体，承接并延续 Java runner 的节点职责，保持协议、任务状态和持久工作区兼容。Java runner 自 2026-12-11 起停止维护，仅供历史回滚与兼容参考。本文件定义目标结构和开发约束。当前实现与运行方式见 [README](README.md)。
 
 ## 目标包结构
 
@@ -42,7 +42,7 @@ Go runner 的目标是在现有 DevMind 服务端上逐步承接 Java runner 的
 
 ## 协议兼容
 
-修改前交叉核对 [AgentProtocol](../devmind-common/src/main/java/com/devmind/common/agent/AgentProtocol.java)、[服务端组帧和门控](../devmind-agent/src/main/java/com/devmind/agent/registry/AgentConnectionRegistry.java)、[Java 分发](../devmind-agent-runner/src/main/java/com/devmind/agent/runner/AgentRunnerMain.java)及[协议说明](../docs/design/agent-runner-protocol.md)。版本与门控以现行服务端代码为准。
+修改前交叉核对 [AgentProtocol](../devmind-common/src/main/java/com/devmind/common/agent/AgentProtocol.java)、[服务端组帧和门控](../devmind-agent/src/main/java/com/devmind/agent/registry/AgentConnectionRegistry.java)、Go 的 `internal/protocol` 与 `internal/runner`，并先更新[协议说明](../docs/design/agent-runner-protocol.md)。版本与门控以现行服务端代码为准；[Java 分发](../devmind-agent-runner/src/main/java/com/devmind/agent/runner/AgentRunnerMain.java)仅作历史兼容对照。
 
 - 保持消息类型、字段名、缺省值和错误语义。新增或迁移一类帧时，记录下行字段、上行事件、应答时机、失败/取消、最低协议版本和对应测试。为旧服务端可能省略的字段验证兼容路径。
 - 当前 Go 默认上报 v2，管理员配置兼容执行解释器 `execShell` 后上报 v27，Java 常量为 v27。版本门控按累计版本比较。提升上报版本前，逐项验证该版本及此前版本的有效门控契约。独立能力确需提前开放时，先设计并验证服务端能力门控与旧节点兼容行为。
