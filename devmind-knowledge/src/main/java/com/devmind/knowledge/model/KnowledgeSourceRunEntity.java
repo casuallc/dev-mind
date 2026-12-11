@@ -81,6 +81,7 @@ public class KnowledgeSourceRunEntity {
 
     private Instant startedAt;
     private Instant finishedAt;
+    private Instant sourceUpdatedAt;
 
     public static final String STATUS_RUNNING = "RUNNING";
     public static final String STATUS_SUCCESS = "SUCCESS";
@@ -128,4 +129,6 @@ public class KnowledgeSourceRunEntity {
     public void setStartedAt(Instant startedAt) { this.startedAt = startedAt; }
     public Instant getFinishedAt() { return finishedAt; }
     public void setFinishedAt(Instant finishedAt) { this.finishedAt = finishedAt; }
+    public Instant getSourceUpdatedAt() { return sourceUpdatedAt; }
+    public void setSourceUpdatedAt(Instant sourceUpdatedAt) { this.sourceUpdatedAt = sourceUpdatedAt; }
 }

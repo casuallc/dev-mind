@@ -22,9 +22,11 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.support.TransactionOperations;
 import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.ObjectMapper;
 
+import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
@@ -58,6 +60,7 @@ public class KnowledgeSourceSyncService {
     private final KnowledgeProperties props;
     private final ObjectProvider<TaskSubmitter> taskSubmitter;
     private final ObjectMapper mapper;
+    private final TransactionOperations transactions;
 
     private final Object[] locks = new Object[64];
 
@@ -67,7 +70,8 @@ public class KnowledgeSourceSyncService {
                                       KnowledgeIngestService ingest,
                                       KnowledgeProperties props,
                                       ObjectProvider<TaskSubmitter> taskSubmitter,
-                                      ObjectMapper mapper) {
+                                      ObjectMapper mapper,
+                                      TransactionOperations transactions) {
         this.sources = sources;
         this.runs = runs;
         this.sourceService = sourceService;
@@ -75,6 +79,7 @@ public class KnowledgeSourceSyncService {
         this.props = props;
         this.taskSubmitter = taskSubmitter;
         this.mapper = mapper;
+        this.transactions = transactions;
         for (int i = 0; i < locks.length; i++) {
             locks[i] = new Object();
         }
@@ -89,7 +94,7 @@ public class KnowledgeSourceSyncService {
         return getRun(sourceId, runId);
     }
 
-    /** 失败重试：从原运行推进到的位置继续（原运行未推进则从头）。 */
+    /** 失败重试：从来源当前的连续确认位置继续，尊重后续手工调整。 */
     public SourceRunView retryRun(String sourceId, String runId, String actor) {
         KnowledgeSourceRunEntity original = requireRun(sourceId, runId);
         if (KnowledgeSourceRunEntity.STATUS_RUNNING.equals(original.getStatus())
@@ -126,12 +131,8 @@ public class KnowledgeSourceSyncService {
             if (runs.existsBySourceInstanceIdAndStatus(sourceId, KnowledgeSourceRunEntity.STATUS_RUNNING)) {
                 throw new DevMindException(ErrorCode.CONFLICT, "来源实例已有进行中的同步运行: " + sourceId);
             }
-            String cursorBefore = instance.getSyncCursor();
-            if (retryOfRunId != null) {
-                KnowledgeSourceRunEntity original = requireRun(sourceId, retryOfRunId);
-                cursorBefore = original.getCursorAfter() != null
-                        ? original.getCursorAfter() : original.getCursorBefore();
-            }
+            String cursorBefore = retryOfRunId == null && plugin.rescanOnNewRun()
+                    ? null : instance.getSyncCursor();
             KnowledgeSourceRunEntity run = new KnowledgeSourceRunEntity();
             run.setId(KnowledgeIds.of("run"));
             run.setSourceInstanceId(sourceId);
@@ -143,6 +144,7 @@ public class KnowledgeSourceSyncService {
             run.setRetryOfRunId(retryOfRunId);
             run.setCreatedBy(actor);
             run.setStartedAt(Instant.now());
+            run.setSourceUpdatedAt(instance.getUpdatedAt());
             run.setItemsJson("[]");
             runs.save(run);
             return run.getId();
@@ -150,26 +152,25 @@ public class KnowledgeSourceSyncService {
     }
 
     private void submitTask(String runId, String sourceId) {
-        TaskSubmitter submitter = taskSubmitter.getIfAvailable();
-        if (submitter == null) {
-            failRun(runId, "devmind-task 未装配，无法异步执行同步运行");
-            throw new DevMindException(ErrorCode.INTERNAL, "devmind-task 未装配，无法执行同步运行");
+        synchronized (lock("run:" + sourceId)) {
+            String taskId;
+            try {
+                TaskSubmitter submitter = taskSubmitter.getIfAvailable();
+                if (submitter == null) {
+                    throw new IllegalStateException("devmind-task 未装配");
+                }
+                String payload = mapper.writeValueAsString(Map.of("runId", runId));
+                taskId = submitter.submit(TASK_TYPE, payload, TaskOptions.builder()
+                        .name("知识来源同步 " + sourceId)
+                        .retryMaxAttempts(1)
+                        .timeoutMs(RUN_TIMEOUT_MS)
+                        .build());
+            } catch (RuntimeException e) {
+                failRun(runId, "无法提交同步任务: " + e.getMessage());
+                throw new DevMindException(ErrorCode.INTERNAL, "无法提交同步任务", e);
+            }
+            runs.setTaskId(runId, taskId);
         }
-        String payload;
-        try {
-            payload = mapper.writeValueAsString(Map.of("runId", runId));
-        } catch (RuntimeException e) {
-            throw new DevMindException(ErrorCode.INTERNAL, "任务载荷序列化失败: " + e.getMessage(), e);
-        }
-        String taskId = submitter.submit(TASK_TYPE, payload, TaskOptions.builder()
-                .name("知识来源同步 " + sourceId)
-                .retryMaxAttempts(1)
-                .timeoutMs(RUN_TIMEOUT_MS)
-                .build());
-        runs.findById(runId).ifPresent(run -> {
-            run.setTaskId(taskId);
-            runs.save(run);
-        });
     }
 
     // ---------------- 执行（devmind-task handler 调用） ----------------
@@ -179,8 +180,12 @@ public class KnowledgeSourceSyncService {
      * 任务框架重试时重放本方法，已登记条目经幂等键命中 REPLAY，不产生重复修订。
      */
     public void executeRun(String runId, TaskContext ctx) {
-        KnowledgeSourceRunEntity run = runs.findById(runId)
+        KnowledgeSourceRunEntity queued = runs.findById(runId)
                 .orElseThrow(() -> new NonRetryableTaskException("同步运行不存在: " + runId));
+        KnowledgeSourceRunEntity run;
+        synchronized (lock("run:" + queued.getSourceInstanceId())) {
+            run = requireRun(queued.getSourceInstanceId(), runId);
+        }
         if (!KnowledgeSourceRunEntity.STATUS_RUNNING.equals(run.getStatus())) {
             return;
         }
@@ -189,6 +194,16 @@ public class KnowledgeSourceSyncService {
         if (instance == null) {
             failAndThrow(run, "来源实例已删除: " + run.getSourceInstanceId());
             return;
+        }
+        Instant expectedUpdatedAt = instance.getUpdatedAt();
+        String expectedCursor = instance.getSyncCursor();
+        int configVersion = instance.getConfigVersion();
+        Instant sourceUpdatedAt = run.getSourceUpdatedAt();
+        boolean sourceChanged = sourceUpdatedAt == null
+                ? expectedUpdatedAt != null && expectedUpdatedAt.isAfter(run.getStartedAt())
+                : !sourceUpdatedAt.equals(expectedUpdatedAt);
+        if (sourceChanged || !KnowledgeSourceInstanceEntity.STATUS_ACTIVE.equals(instance.getStatus())) {
+            failAndThrow(run, "来源已停用或在排队期间发生变更，请重新触发");
         }
         KnowledgeCollectionPlugin plugin;
         Map<String, String> config;
@@ -235,7 +250,7 @@ public class KnowledgeSourceSyncService {
                                 runId, item.sourceRecordId(), item.preFailure());
                     } else {
                         try {
-                            ReceiptView receipt = ingest.submitAs(toCommand(instance, mapping, item), syncActor);
+                            ReceiptView receipt = ingest.submitAs(toCommand(runId, instance, mapping, item), syncActor);
                             items.add(new SourceRunItemView(item.sourceRecordId(), item.title(),
                                     receipt.replay()
                                             ? KnowledgeSourceRunEntity.ITEM_REPLAY
@@ -288,7 +303,7 @@ public class KnowledgeSourceSyncService {
         } else {
             run.setStatus(KnowledgeSourceRunEntity.STATUS_SUCCESS);
         }
-        persistRunAndCursor(run, instance);
+        persistRunAndCursor(run, configVersion, expectedCursor, expectedUpdatedAt);
         log.info("知识同步运行结束: runId={} status={} total={} received={} replay={} failed={} cursor {} -> {}",
                 runId, run.getStatus(), total, received, replay, failed,
                 run.getCursorBefore(), run.getCursorAfter());
@@ -297,16 +312,19 @@ public class KnowledgeSourceSyncService {
         }
     }
 
-    /** 游标推进与运行落库同事务语义（条带锁内）：只前进、不后退。 */
-    private void persistRunAndCursor(KnowledgeSourceRunEntity run, KnowledgeSourceInstanceEntity instance) {
-        synchronized (lock("run:" + instance.getId())) {
-            runs.save(run);
-            KnowledgeSourceInstanceEntity current = sources.findById(instance.getId()).orElse(null);
-            if (current != null && !Objects.equals(current.getSyncCursor(), run.getCursorAfter())) {
-                current.setSyncCursor(run.getCursorAfter());
-                current.setUpdatedAt(Instant.now());
-                sources.save(current);
-            }
+    /** 仅在来源仍与执行起点一致时写回游标。 */
+    private void persistRunAndCursor(KnowledgeSourceRunEntity run, int configVersion,
+                                     String expectedCursor, Instant expectedUpdatedAt) {
+        String sourceId = run.getSourceInstanceId();
+        synchronized (lock("run:" + sourceId)) {
+            transactions.executeWithoutResult(status -> {
+                if (!Objects.equals(expectedCursor, run.getCursorAfter())
+                        && sources.advanceCursor(sourceId, configVersion, expectedCursor, expectedUpdatedAt,
+                                run.getCursorAfter(), Instant.now()) == 0) {
+                    log.info("来源已变更，保留当前游标: runId={} sourceId={}", run.getId(), sourceId);
+                }
+                runs.save(run);
+            });
         }
     }
 
@@ -358,21 +376,17 @@ public class KnowledgeSourceSyncService {
 
     // ---------------- 条目 → 接收命令 ----------------
 
-    private IngestCommand toCommand(KnowledgeSourceInstanceEntity instance, MappingSnapshot mapping,
-                                    CollectionContracts.CollectItem item) {
+    private IngestCommand toCommand(String runId, KnowledgeSourceInstanceEntity instance,
+                                    MappingSnapshot mapping, CollectionContracts.CollectItem item) {
         String recordId = item.sourceRecordId();
         if (recordId == null || recordId.isBlank()) {
             throw new DevMindException(ErrorCode.BAD_REQUEST, "采集条目缺少 sourceRecordId");
         }
-        // 幂等键：同记录同内容（或同源修订号）恒同键——重试/重放命中 REPLAY，内容变化生成新键
-        String suffix = item.sourceRevision() != null && !item.sourceRevision().isBlank()
-                ? "r" + item.sourceRevision().trim()
-                : "d" + contentDigest(item);
-        String submissionKey = "sync:" + recordId.trim() + ":" + suffix;
-        if (submissionKey.length() > 128) {
-            submissionKey = "sync:" + KnowledgeIngestService.sha256(
-                    submissionKey.getBytes(java.nio.charset.StandardCharsets.UTF_8)).substring(0, 48);
-        }
+        // 标识运行中的一次采集，重复执行同一运行时可重放；跨运行由网关判定资料修订。
+        String occurrence = String.join("\u0000", runId, recordId.trim(),
+                Objects.toString(item.cursorAfter(), ""), Objects.toString(item.sourceRevision(), ""),
+                contentDigest(item));
+        String submissionKey = "sync:" + KnowledgeIngestService.sha256(occurrence.getBytes(StandardCharsets.UTF_8));
         List<String> domains = item.businessDomains() == null || item.businessDomains().isEmpty()
                 ? mapping.businessDomains() : item.businessDomains();
         List<String> types = item.contentTypes() == null || item.contentTypes().isEmpty()
@@ -397,9 +411,8 @@ public class KnowledgeSourceSyncService {
         byte[] basis = item.fileBytes() != null
                 ? item.fileBytes()
                 : (item.textContent() == null ? "" : item.textContent())
-                        .getBytes(java.nio.charset.StandardCharsets.UTF_8);
-        String hex = KnowledgeIngestService.sha256(basis);
-        return hex.substring(0, 12);
+                        .getBytes(StandardCharsets.UTF_8);
+        return KnowledgeIngestService.sha256(basis);
     }
 
     // ---------------- 小工具 ----------------

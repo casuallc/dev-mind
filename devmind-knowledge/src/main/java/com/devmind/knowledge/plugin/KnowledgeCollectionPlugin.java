@@ -35,6 +35,11 @@ public interface KnowledgeCollectionPlugin {
         return true;
     }
 
+    /** 可原地修改的快照来源在新运行重扫，失败重试仍使用连续确认游标。 */
+    default boolean rescanOnNewRun() {
+        return false;
+    }
+
     /** 连接测试：验证配置可达性与凭据有效性，不读取业务数据。 */
     CollectionContracts.TestResult testConnection(Map<String, String> config);
 

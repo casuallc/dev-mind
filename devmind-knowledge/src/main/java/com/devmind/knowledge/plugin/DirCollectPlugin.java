@@ -6,7 +6,6 @@ import com.devmind.knowledge.service.KnowledgeFileSupport;
 import org.springframework.stereotype.Component;
 
 import java.io.IOException;
-import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
@@ -30,9 +29,8 @@ import java.util.stream.Stream;
  *   <li>扩展名白名单默认与 FR-02 一致（pdf/docx/pptx/xlsx/md/txt），可按配置收窄；
  *       旧格式 doc/ppt/xls 与未知后缀不入清单（网关同样会拒绝）；</li>
  *   <li>条目以「相对路径的 posix 字符串」为 recordId 与游标：按字典序稳定排序，
- *       游标推进到最后连续确认条目；新增文件若排到游标之前会被略过（目录预期追加为主，
- *       见 CAP-119 风险节），重放经幂等键兜底不产生重复修订；</li>
- *   <li>源修订号 = 相对路径+大小+mtime 的摘要：重命名/移动视为新记录，原地修改生成新修订；</li>
+ *       每轮新运行重新扫描，失败重试从最后连续确认条目续跑；</li>
+ *   <li>以原件内容判断修订；重命名或移动视为新记录；</li>
  *   <li>单文件超过 maxFileSizeMb（默认 20MB）记 preFailure 逐项失败，不拖垮整轮运行。</li>
  * </ul>
  */
@@ -52,6 +50,11 @@ public class DirCollectPlugin implements KnowledgeCollectionPlugin {
     @Override
     public String version() {
         return VERSION;
+    }
+
+    @Override
+    public boolean rescanOnNewRun() {
+        return true;
     }
 
     @Override
@@ -101,7 +104,7 @@ public class DirCollectPlugin implements KnowledgeCollectionPlugin {
         List<CollectionContracts.PreviewItem> items = entries.stream()
                 .limit(Math.max(limit, 1))
                 .map(e -> new CollectionContracts.PreviewItem(e.relativePath(),
-                        revisionOf(e), e.fileName(), e.format(), e.modifiedAt()))
+                        null, e.fileName(), e.format(), e.modifiedAt()))
                 .toList();
         return new CollectionContracts.PreviewResult(items, entries.size() > items.size(),
                 "共 " + entries.size() + " 个匹配文件");
@@ -179,37 +182,27 @@ public class DirCollectPlugin implements KnowledgeCollectionPlugin {
     // ---------------- 条目转换 ----------------
 
     private static CollectionContracts.CollectItem toItem(Entry entry, long limitBytes) {
-        String revision = revisionOf(entry);
         if (entry.bytes() > limitBytes) {
-            return failedItem(entry, revision,
+            return failedItem(entry,
                     "文件超过单文件上限（" + entry.bytes() / 1024 / 1024 + "MB）");
         }
         byte[] bytes;
         try {
             bytes = Files.readAllBytes(entry.path());
         } catch (IOException e) {
-            return failedItem(entry, revision, "文件读取失败: " + clip(e.getMessage(), 400));
+            return failedItem(entry, "文件读取失败: " + clip(e.getMessage(), 400));
         }
-        return new CollectionContracts.CollectItem(entry.relativePath(), revision,
+        return new CollectionContracts.CollectItem(entry.relativePath(), null,
                 clip(entry.fileName(), 480), entry.format(), null, bytes,
                 entry.fileName(), null, null, entry.relativePath(), entry.modifiedAt(),
                 List.of(), List.of(), List.of(), null, entry.relativePath(), null);
     }
 
-    private static CollectionContracts.CollectItem failedItem(Entry entry, String revision,
-                                                              String reason) {
-        return new CollectionContracts.CollectItem(entry.relativePath(), revision,
+    private static CollectionContracts.CollectItem failedItem(Entry entry, String reason) {
+        return new CollectionContracts.CollectItem(entry.relativePath(), null,
                 entry.fileName(), entry.format(), null, null, null, null,
                 null, entry.relativePath(), entry.modifiedAt(),
                 List.of(), List.of(), List.of(), null, entry.relativePath(), reason);
-    }
-
-    /** 源修订号：路径+大小+mtime 摘要前 12 位（原地修改 → 新修订；重命名/移动 → 新记录）。 */
-    private static String revisionOf(Entry entry) {
-        String basis = entry.relativePath() + ":" + entry.bytes() + ":"
-                + entry.modifiedAt().toEpochMilli();
-        String hex = sha256(basis.getBytes(StandardCharsets.UTF_8));
-        return "d" + hex.substring(0, 12);
     }
 
     // ---------------- 配置解析 ----------------
@@ -257,21 +250,6 @@ public class DirCollectPlugin implements KnowledgeCollectionPlugin {
             return Math.max(1, Math.min(value, 100));
         } catch (NumberFormatException e) {
             return 20;
-        }
-    }
-
-    private static String sha256(byte[] bytes) {
-        try {
-            java.security.MessageDigest digest = java.security.MessageDigest.getInstance("SHA-256");
-            byte[] hash = digest.digest(bytes);
-            StringBuilder out = new StringBuilder(hash.length * 2);
-            for (byte b : hash) {
-                out.append(Character.forDigit((b >> 4) & 0xF, 16));
-                out.append(Character.forDigit(b & 0xF, 16));
-            }
-            return out.toString();
-        } catch (java.security.NoSuchAlgorithmException e) {
-            throw new IllegalStateException(e);
         }
     }
 

@@ -17,21 +17,27 @@ import com.devmind.task.api.TaskSubmitter;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.transaction.support.TransactionOperations;
 import tools.jackson.databind.ObjectMapper;
 
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.nullable;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
@@ -52,6 +58,7 @@ class KnowledgeSourceSyncServiceTest {
     private DemoPlugin plugin;
     private KnowledgeSourceSyncService service;
     private KnowledgeSourceInstanceEntity instance;
+    private ObjectProvider<TaskSubmitter> provider;
 
     @BeforeEach
     void setUp() {
@@ -66,9 +73,21 @@ class KnowledgeSourceSyncServiceTest {
         instance.setSourceKey("S1");
         instance.setName("演示来源");
         instance.setStatus(KnowledgeSourceInstanceEntity.STATUS_ACTIVE);
+        instance.setUpdatedAt(Instant.parse("2026-01-01T00:00:00Z"));
 
         sources = mock(KnowledgeSourceInstanceRepository.class);
         when(sources.findById("src_1")).thenReturn(Optional.of(instance));
+        when(sources.advanceCursor(anyString(), anyInt(), nullable(String.class),
+                nullable(Instant.class), nullable(String.class), any(Instant.class))).thenAnswer(inv -> {
+            if (!Objects.equals(instance.getConfigVersion(), inv.getArgument(1))
+                    || !Objects.equals(instance.getSyncCursor(), inv.getArgument(2))
+                    || !Objects.equals(instance.getUpdatedAt(), inv.getArgument(3))) {
+                return 0;
+            }
+            instance.setSyncCursor(inv.getArgument(4));
+            instance.setUpdatedAt(inv.getArgument(5));
+            return 1;
+        });
 
         runs = mock(KnowledgeSourceRunRepository.class);
         doAnswer(inv -> {
@@ -79,6 +98,10 @@ class KnowledgeSourceSyncServiceTest {
         }).when(runs).save(any());
         when(runs.findById(anyString())).thenAnswer(inv -> runStore.stream()
                 .filter(r -> r.getId().equals(inv.getArgument(0))).findFirst());
+        doAnswer(inv -> {
+            runs.findById(inv.getArgument(0)).orElseThrow().setTaskId(inv.getArgument(1));
+            return null;
+        }).when(runs).setTaskId(anyString(), anyString());
         when(runs.existsBySourceInstanceIdAndStatus(anyString(), anyString()))
                 .thenAnswer(inv -> runStore.stream().anyMatch(r ->
                         r.getSourceInstanceId().equals(inv.getArgument(0))
@@ -116,11 +139,11 @@ class KnowledgeSourceSyncServiceTest {
             submittedPayloads.add(payload);
             return "task_1";
         };
-        ObjectProvider<TaskSubmitter> provider = mock(ObjectProvider.class);
+        provider = mock(ObjectProvider.class);
         when(provider.getIfAvailable()).thenReturn(submitter);
 
         service = new KnowledgeSourceSyncService(sources, runs, sourceService, ingest,
-                props, provider, new ObjectMapper());
+                props, provider, new ObjectMapper(), TransactionOperations.withoutTransaction());
     }
 
     @Test
@@ -155,8 +178,71 @@ class KnowledgeSourceSyncServiceTest {
         assertEquals("c3", run.getCursorAfter());
         assertEquals("c3", instance.getSyncCursor());
         assertEquals(3, ingested.size());
-        assertEquals("sync:r1:d" + digestOf("内容-r1").substring(0, 12), ingested.get(0).submissionKey());
+        assertTrue(ingested.get(0).submissionKey().startsWith("sync:"));
         assertEquals("demo", ingested.get(0).sourceType());
+    }
+
+    @Test
+    void submitFailureReleasesSourceForRetry() {
+        TaskSubmitter broken = (type, payload, opts) -> { throw new IllegalStateException("offline"); };
+        TaskSubmitter recovered = (type, payload, opts) -> "task_2";
+        when(provider.getIfAvailable()).thenReturn(broken, recovered);
+
+        assertThrows(DevMindException.class, () -> service.triggerRun("src_1", "tester"));
+        var failed = runStore.getFirst();
+        assertEquals(KnowledgeSourceRunEntity.STATUS_FAILED, failed.getStatus());
+        assertNotNull(failed.getFinishedAt());
+
+        var retry = service.retryRun("src_1", failed.getId(), "tester");
+        assertEquals(KnowledgeSourceRunEntity.STATUS_RUNNING, retry.status());
+        assertEquals("task_2", runStore.getLast().getTaskId());
+        service.executeRun(failed.getId(), ctx());
+        assertTrue(ingested.isEmpty());
+    }
+
+    @Test
+    void runningSyncDoesNotOverwriteResetCursor() {
+        instance.setSyncCursor("old");
+        plugin.items = List.of(item("r1", "c1"));
+        doAnswer(inv -> {
+            instance.setSyncCursor(null);
+            instance.setConfigVersion(2);
+            instance.setUpdatedAt(Instant.parse("2026-02-01T00:00:00Z"));
+            return new ReceiptView("sub_1", "src_1", "r1", "mat_1", "rev_1", 1,
+                    null, "REGISTERED", "OK", false, null, null, null, null);
+        }).when(ingest).submitAs(any(), anyString());
+
+        var run = service.triggerRun("src_1", "tester");
+        service.executeRun(run.id(), ctx());
+        assertEquals("c1", runStore.getFirst().getCursorAfter());
+        assertNull(instance.getSyncCursor());
+    }
+
+    @Test
+    void queuedRunRejectsSourceChangesBeforeCollecting() {
+        plugin.items = List.of(item("r1", "c1"));
+        var run = service.triggerRun("src_1", "tester");
+        instance.setSyncCursor("operator");
+        instance.setUpdatedAt(Instant.parse("2026-02-01T00:00:00Z"));
+
+        assertThrows(RuntimeException.class, () -> service.executeRun(run.id(), ctx()));
+        assertEquals("operator", instance.getSyncCursor());
+        assertTrue(ingested.isEmpty());
+    }
+
+    @Test
+    void rescansSnapshotAndUsesANewSubmissionKeyForTheSameContent() {
+        plugin.rescan = true;
+        plugin.items = List.of(item("r1", "c1"));
+        var first = service.triggerRun("src_1", "tester");
+        service.executeRun(first.id(), ctx());
+        assertEquals("c1", instance.getSyncCursor());
+
+        var second = service.triggerRun("src_1", "tester");
+        assertNull(second.cursorBefore());
+        service.executeRun(second.id(), ctx());
+        assertEquals(2, ingested.size());
+        assertNotEquals(ingested.get(0).submissionKey(), ingested.get(1).submissionKey());
     }
 
     @Test
@@ -247,9 +333,6 @@ class KnowledgeSourceSyncServiceTest {
                 null, null, null, List.of(), List.of(), List.of(), null, cursor);
     }
 
-    private static String digestOf(String text) {
-        return KnowledgeIngestService.sha256(text.getBytes(java.nio.charset.StandardCharsets.UTF_8));
-    }
 
     private static TaskContext ctx() {
         return new TaskContext() {
@@ -292,6 +375,7 @@ class KnowledgeSourceSyncServiceTest {
     private static final class DemoPlugin implements KnowledgeCollectionPlugin {
         private List<CollectionContracts.CollectItem> items = List.of();
         private boolean failCollect;
+        private boolean rescan;
 
         @Override
         public String pluginId() {
@@ -301,6 +385,11 @@ class KnowledgeSourceSyncServiceTest {
         @Override
         public String version() {
             return "1";
+        }
+
+        @Override
+        public boolean rescanOnNewRun() {
+            return rescan;
         }
 
         @Override

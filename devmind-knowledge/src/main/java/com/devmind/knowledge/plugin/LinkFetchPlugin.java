@@ -69,6 +69,11 @@ public class LinkFetchPlugin implements KnowledgeCollectionPlugin {
     }
 
     @Override
+    public boolean rescanOnNewRun() {
+        return true;
+    }
+
+    @Override
     public List<CollectionContracts.ConfigField> configSchema() {
         return List.of(
                 CollectionContracts.ConfigField.text("seedUrls", "链接清单（每行一个 URL）", true),
@@ -144,12 +149,14 @@ public class LinkFetchPlugin implements KnowledgeCollectionPlugin {
 
     private static FetchResult fetch(String url, List<String> hostRules, String token,
                                      Duration timeout) {
-        URI current = validate(url, hostRules);
+        URI seed = validate(url, hostRules);
+        URI current = seed;
+        boolean sendToken = token != null && !token.isBlank();
         for (int hops = 0; hops <= MAX_REDIRECTS; hops++) {
             HttpRequest.Builder request = HttpRequest.newBuilder(current).GET()
                     .timeout(timeout)
                     .header("User-Agent", USER_AGENT);
-            if (token != null && !token.isBlank()) {
+            if (sendToken) {
                 request.header("Authorization", "Bearer " + token);
             }
             HttpResponse<InputStream> response;
@@ -172,6 +179,7 @@ public class LinkFetchPlugin implements KnowledgeCollectionPlugin {
                 }
                 closeQuietly(response.body());
                 current = validate(current.resolve(location.trim()), hostRules);
+                sendToken = sendToken && sameOrigin(seed, current);
                 continue;
             }
             if (status != 200) {
@@ -187,6 +195,19 @@ public class LinkFetchPlugin implements KnowledgeCollectionPlugin {
         }
         throw new DevMindException(ErrorCode.BAD_REQUEST,
                 "重定向超过 " + MAX_REDIRECTS + " 跳: " + url);
+    }
+
+    private static boolean sameOrigin(URI first, URI second) {
+        return first.getScheme().equalsIgnoreCase(second.getScheme())
+                && first.getHost().equalsIgnoreCase(second.getHost())
+                && effectivePort(first) == effectivePort(second);
+    }
+
+    private static int effectivePort(URI uri) {
+        if (uri.getPort() >= 0) {
+            return uri.getPort();
+        }
+        return "https".equalsIgnoreCase(uri.getScheme()) ? 443 : 80;
     }
 
     private static URI validate(String url, List<String> hostRules) {
@@ -271,11 +292,9 @@ public class LinkFetchPlugin implements KnowledgeCollectionPlugin {
         if (title == null || title.isBlank()) {
             title = seedUrl;
         }
-        // 源修订号：ETag 优先、其次 Last-Modified、皆空则 null（服务层以内容摘要兜底）
+        // 只有强 ETag 作为源修订号；Last-Modified 仅作为更新时间。
         String revision = result.etag() != null && !result.etag().isBlank()
-                ? result.etag()
-                : result.lastModified() != null && !result.lastModified().isBlank()
-                        ? result.lastModified() : null;
+                ? result.etag() : null;
         Instant updatedAt = parseHttpDate(result.lastModified());
         return new CollectionContracts.CollectItem(seedUrl, revision, clip(title, 480), "MD",
                 markdown, null, null, null,
@@ -372,7 +391,7 @@ public class LinkFetchPlugin implements KnowledgeCollectionPlugin {
         }
         String v = etag.trim();
         if (v.startsWith("W/")) {
-            v = v.substring(2);
+            return null;
         }
         if (v.length() >= 2 && v.startsWith("\"") && v.endsWith("\"")) {
             v = v.substring(1, v.length() - 1);

@@ -42,9 +42,11 @@ import org.mockito.junit.jupiter.MockitoExtension;
 import org.mockito.junit.jupiter.MockitoSettings;
 import org.mockito.quality.Strictness;
 import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.test.util.ReflectionTestUtils;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.json.JsonMapper;
 
+import java.lang.management.ManagementFactory;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Comparator;
@@ -53,6 +55,8 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.FutureTask;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -61,6 +65,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -206,6 +211,9 @@ class KnowledgeIngestServiceTest {
                         .toList());
 
         when(identityService.currentActor()).thenReturn("alice");
+        when(authorization.canManageMaterial(any())).thenAnswer(inv ->
+                identityService.currentActor().equals(
+                        inv.<KnowledgeMaterialEntity>getArgument(0).getMaintainer()));
         when(attachmentProvider.getIfAvailable()).thenReturn(attachmentStore);
         when(attachmentStore.storeManaged(any(), anyLong(), any(), any(), any(), any(), any(),
                 eq(KnowledgeAttachmentGuard.ID))).thenReturn("att_1");
@@ -223,6 +231,76 @@ class KnowledgeIngestServiceTest {
                 revisionContentTypes, domains, contentTypes, anomalies, grants, artifactRepo,
                 analysisRunRepo, stepRunRepo, authorization, artifactService,
                 analysisRuns, identityService, audit, attachmentProvider, props, mapper);
+    }
+
+    @Test
+    void acquiresLowerLockStripeBeforeHigherStripe() throws Exception {
+        // sub:manual:key31 hashes to stripe 3 and mat:manual:rec8 hashes to stripe 2.
+        Object[] locks = (Object[]) ReflectionTestUtils.getField(service, "locks");
+        FutureTask<ReceiptView> submission = new FutureTask<>(
+                () -> service.submit(text("key31", "# A", "rec8", null)));
+        Thread worker = new Thread(submission, "knowledge-lock-order");
+        synchronized (locks[2]) {
+            worker.start();
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+            while (worker.getState() != Thread.State.BLOCKED && !submission.isDone()
+                    && System.nanoTime() < deadline) {
+                Thread.sleep(5);
+            }
+            var info = ManagementFactory.getThreadMXBean()
+                    .getThreadInfo(new long[]{worker.threadId()}, true, false)[0];
+            assertThat(info).isNotNull();
+            assertThat(info.getLockInfo().getIdentityHashCode())
+                    .isEqualTo(System.identityHashCode(locks[2]));
+            assertThat(info.getLockedMonitors())
+                    .noneMatch(m -> m.getIdentityHashCode() == System.identityHashCode(locks[3]));
+        }
+        assertThat(submission.get(5, TimeUnit.SECONDS).revisionId()).isNotBlank();
+    }
+
+    @Test
+    void contributorCannotAppendToAnotherUsersMaterial() {
+        service.submit(text("k1", "# Original", "R1", "v1"));
+        when(identityService.currentActor()).thenReturn("bob");
+
+        assertThatThrownBy(() -> service.submit(text("k2", "# Other", "R1", "v2")))
+                .isInstanceOfSatisfying(DevMindException.class,
+                        e -> assertThat(e.getErrorCode()).isEqualTo(ErrorCode.NOT_FOUND));
+        assertThat(revisionMap).hasSize(1);
+        assertThat(submissionMap).hasSize(1);
+    }
+
+    @Test
+    void contributorCannotSubmitIntoManagedSourceButSyncCan() {
+        var source = new KnowledgeSourceInstanceEntity();
+        source.setId("managed");
+        source.setPluginId("link");
+        source.setMaintainer("owner");
+        when(sources.findById("managed")).thenReturn(Optional.of(source));
+        IngestCommand command = new IngestCommand("1", "link", "managed", "k1", "R1", "v1",
+                "标题", "MD", "# A", null, null, null, null, null, null, null,
+                List.of(), List.of(), null, null, null, null, null, null, "owner", null);
+
+        assertThatThrownBy(() -> service.submit(command))
+                .isInstanceOfSatisfying(DevMindException.class,
+                        e -> assertThat(e.getErrorCode()).isEqualTo(ErrorCode.NOT_FOUND));
+        assertThat(service.submitAs(command, "owner").revisionId()).isNotBlank();
+    }
+
+    @Test
+    void syncReusesConsecutiveContentButRegistersReturnToEarlierContent() {
+        ReceiptView first = service.submitAs(text("run1", "# A", "R1", null), "alice");
+        ReceiptView unchanged = service.submitAs(text("run2", "# A", "R1", null), "alice");
+        service.submitAs(text("run3", "# B", "R1", null), "alice");
+        IngestCommand returning = text("run4", "# A", "R1", null);
+        ReceiptView third = service.submitAs(returning, "alice");
+
+        assertThat(unchanged.replay()).isTrue();
+        assertThat(unchanged.revisionId()).isEqualTo(first.revisionId());
+        assertThat(third.replay()).isFalse();
+        assertThat(third.revisionId()).isNotEqualTo(first.revisionId());
+        assertThat(service.submitAs(returning, "alice").revisionId()).isEqualTo(third.revisionId());
+        assertThat(revisionMap).hasSize(3);
     }
 
     @Test
@@ -413,7 +491,7 @@ class KnowledgeIngestServiceTest {
     @Test
     void deleteMaterialCascadesAndAudits() {
         ReceiptView receipt = service.submit(text("k1", "# 标题\n正文", "R1", null));
-        when(authorization.canManageMaterial(any())).thenReturn(true);
+        doReturn(true).when(authorization).canManageMaterial(any());
 
         service.deleteMaterial(receipt.materialId());
 
@@ -431,7 +509,7 @@ class KnowledgeIngestServiceTest {
     @Test
     void deleteMaterialBlockedWhenAnalysisRunActive() {
         ReceiptView receipt = service.submit(text("k1", "# 标题\n正文", "R1", null));
-        when(authorization.canManageMaterial(any())).thenReturn(true);
+        doReturn(true).when(authorization).canManageMaterial(any());
         KnowledgeAnalysisRunEntity running = new KnowledgeAnalysisRunEntity();
         running.setId("run_1");
         running.setStatus(KnowledgeAnalysisRunEntity.STATUS_RUNNING);
@@ -448,7 +526,7 @@ class KnowledgeIngestServiceTest {
     @Test
     void deleteMaterialDeniedForUnauthorized() {
         ReceiptView receipt = service.submit(text("k1", "# 标题\n正文", "R1", null));
-        when(authorization.canManageMaterial(any())).thenReturn(false);
+        doReturn(false).when(authorization).canManageMaterial(any());
 
         assertThatThrownBy(() -> service.deleteMaterial(receipt.materialId()))
                 .isInstanceOf(DevMindException.class)

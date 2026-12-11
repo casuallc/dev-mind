@@ -57,6 +57,7 @@ class LinkFetchPluginTest {
             respond(ex, auth != null && auth.equals("Bearer s3cret") ? 200 : 401,
                     "text/plain", "authed", Map.of());
         });
+        server.createContext("/jump-auth", ex -> redirect(ex, "/auth"));
         server.start();
         base = "http://127.0.0.1:" + server.getAddress().getPort();
     }
@@ -180,10 +181,36 @@ class LinkFetchPluginTest {
     @Test
     void collectSendsBearerToken() {
         CollectionContracts.CollectItem item = plugin.collect(
-                Map.of("seedUrls", base + "/auth", "token", "s3cret"), null, 10)
+                Map.of("seedUrls", base + "/jump-auth", "token", "s3cret"), null, 10)
                 .items().get(0);
         assertNull(item.preFailure());
         assertEquals("authed", item.textContent());
+    }
+
+    @Test
+    void collectDropsBearerTokenOnAllowedRedirectToDifferentPort() throws IOException {
+        HttpServer other = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        other.createContext("/landing", ex -> respond(ex,
+                ex.getRequestHeaders().containsKey("Authorization") ? 400 : 200,
+                "text/plain", "landing", Map.of()));
+        other.start();
+        try {
+            String destination = "http://127.0.0.1:" + other.getAddress().getPort() + "/landing";
+            server.createContext("/jump-other-port", ex -> {
+                if ("Bearer s3cret".equals(ex.getRequestHeaders().getFirst("Authorization"))) {
+                    redirect(ex, destination);
+                } else {
+                    respond(ex, 401, "text/plain", "", Map.of());
+                }
+            });
+            var item = plugin.collect(Map.of("seedUrls", base + "/jump-other-port",
+                    "allowedHosts", "127.0.0.1", "token", "s3cret"), null, 10).items().getFirst();
+            assertNull(item.preFailure());
+            assertEquals(destination, item.sourceUrl());
+        } finally {
+            server.removeContext("/jump-other-port");
+            other.stop(0);
+        }
     }
 
     @Test

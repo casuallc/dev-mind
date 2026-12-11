@@ -5283,12 +5283,27 @@ exit 1
         self.assertIn("- 要点一", content)
         self.assertIn("[手册](/runbook)", content)
 
-        # 再次同步：游标已是清单末位 → 空跑 SUCCESS
+        # 重新抓取已确认链接，原地更新的无 ETag 页面应产生新修订。
+        original_runbook = mock.request("GET", "/runbook", response_text=True)
+        original_item = next(i for i in run1["items"] if i["sourceRecordId"] == seed_runbook)
+        mock.request("PUT", "/__runbook", {"text": "手册正文更新"}, response_text=True)
         run2 = self._kn_wait_run(
             source_id,
             self.api.request("POST", f"/knowledge-ingest/sources/{source_id}/runs")["id"])
         self.assertEqual("SUCCESS", run2["status"])
-        self.assertEqual(0, run2["totalCount"])
+        self.assertEqual(1, run2["receivedCount"])
+        self.assertEqual(1, run2["replayCount"])
+        updated_item = next(i for i in run2["items"] if i["sourceRecordId"] == seed_runbook)
+        self.assertNotEqual(original_item["revisionId"], updated_item["revisionId"])
+
+        mock.request("PUT", "/__runbook", {"text": original_runbook}, response_text=True)
+        restored = self._kn_wait_run(
+            source_id,
+            self.api.request("POST", f"/knowledge-ingest/sources/{source_id}/runs")["id"])
+        restored_item = next(i for i in restored["items"] if i["sourceRecordId"] == seed_runbook)
+        self.assertEqual("RECEIVED", restored_item["status"])
+        self.assertNotIn(restored_item["revisionId"], {
+            original_item["revisionId"], updated_item["revisionId"]})
 
         # 追加第三条跳清单外主机的链接 → 逐项预失败：PARTIAL、原因可定位、游标不动
         self.api.request("PUT", f"/knowledge-ingest/sources/{source_id}", {
@@ -5304,8 +5319,9 @@ exit 1
         self.assertEqual(1, run3["failedCount"])
         self.assertEqual(0, run3["receivedCount"])
         self.assertEqual(seed_runbook, run3["cursorAfter"])
-        self.assertEqual("FAILED", run3["items"][0]["status"])
-        self.assertIn("不在允许清单", run3["items"][0]["error"])
+        failed_item = next(i for i in run3["items"] if i["sourceRecordId"] == seed_foreign)
+        self.assertEqual("FAILED", failed_item["status"])
+        self.assertIn("不在允许清单", failed_item["error"])
 
         # 移除越清单链接后重试 → 从连续确认位置继续，空跑 SUCCESS
         self.api.request("PUT", f"/knowledge-ingest/sources/{source_id}", {
@@ -5395,12 +5411,19 @@ exit 1
         instance = self.api.request("GET", f"/knowledge-ingest/sources/{source_id}")
         self.assertEqual("sub/c.md", instance["syncCursor"])
 
-        # 再次同步：游标在末位 → 空跑 SUCCESS
+        # 已确认的文件被原地修改，同时新增文件排序在上一轮游标之前。
+        (dir_src / "a.md").write_text(f"# 目录文档 A 修订 {token}\n", encoding="utf-8")
+        (dir_src / "0.md").write_text(f"# 目录新增文档 {token}\n", encoding="utf-8")
         run3 = self._kn_wait_run(
             source_id,
             self.api.request("POST", f"/knowledge-ingest/sources/{source_id}/runs")["id"])
         self.assertEqual("SUCCESS", run3["status"])
-        self.assertEqual(0, run3["totalCount"])
+        self.assertEqual(2, run3["receivedCount"])
+        self.assertEqual(2, run3["replayCount"])
+        received = {i["sourceRecordId"]: i["revisionId"]
+                    for i in run3["items"] if i["status"] == "RECEIVED"}
+        self.assertEqual({"0.md", "a.md"}, set(received))
+        self.assertNotEqual(revision["id"], received["a.md"])
 
     def test_knowledge_chat_draft(self):
         # CAP-119 FR-20：对话转草稿——从自己的问答会话勾选消息转知识草稿，溯源

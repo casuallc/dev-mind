@@ -11,7 +11,6 @@ import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -19,7 +18,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * DirCollectPlugin：临时目录实测——排序相对路径游标、格式过滤、递归开关、
- * 修订号随内容变化、超限逐项预失败。
+ * 原件内容、超限逐项预失败。
  */
 class DirCollectPluginTest {
 
@@ -78,13 +77,19 @@ class DirCollectPluginTest {
     }
 
     @Test
-    void revisionChangesWhenFileModified() throws IOException {
+    void rescanReadsChangedBytesEvenWhenSizeAndModificationTimeMatch() throws IOException {
         Map<String, String> config = config("");
-        String r1 = plugin.collect(config, null, 1).items().get(0).sourceRevision();
-        write(root.resolve("a.md"), "# 文档 A 修订\n");
-        String r2 = plugin.collect(config, null, 1).items().get(0).sourceRevision();
-        assertNotEquals(r1, r2);
-        assertTrue(r1.startsWith("d"));
+        Path file = root.resolve("a.md");
+        write(file, "# A\n");
+        var modifiedAt = Files.getLastModifiedTime(file);
+        var first = plugin.collect(config, null, 1).items().getFirst();
+        write(file, "# B\n");
+        Files.setLastModifiedTime(file, modifiedAt);
+        var second = plugin.collect(config, null, 1).items().getFirst();
+        assertTrue(plugin.rescanOnNewRun());
+        assertNull(first.sourceRevision());
+        assertNull(second.sourceRevision());
+        assertEquals("# B\n", new String(second.fileBytes(), java.nio.charset.StandardCharsets.UTF_8));
     }
 
     @Test
@@ -124,7 +129,7 @@ class DirCollectPluginTest {
         assertEquals(2, preview.items().size());
         assertTrue(preview.limited());
         assertEquals("a.md", preview.items().get(0).sourceRecordId());
-        assertNotNull(preview.items().get(0).sourceRevision());
+        assertNull(preview.items().get(0).sourceRevision());
     }
 
     private static void write(Path path, String text) throws IOException {

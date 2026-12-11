@@ -148,22 +148,28 @@ public class KnowledgeIngestService {
     }
 
     public ReceiptView submit(IngestCommand command) {
-        return submitAs(command, actor());
+        return submit(command, actor(), false);
     }
 
     /**
      * M1 同步运行入口：显式提交身份（来源实例维护人）。幂等指纹含提交身份，
      * 同一来源实例的同步提交身份稳定，重放判定不受影响。
      */
-    public ReceiptView submitAs(IngestCommand command, String actor) {
-        Normalized n = normalize(command, actor);
+    ReceiptView submitAs(IngestCommand command, String actor) {
+        return submit(command, actor, true);
+    }
+
+    private ReceiptView submit(IngestCommand command, String actor, boolean sync) {
+        Normalized n = normalize(command, actor, sync);
         String fingerprint = fingerprint(n);
         String submissionLock = "sub:" + n.sourceInstanceId + ":" + n.submissionKey;
         String identityLock = "mat:" + n.sourceInstanceId + ":"
                 + (n.sourceRecordId == null ? "submission:" + n.submissionKey : n.sourceRecordId);
-        synchronized (lock(submissionLock)) {
-            synchronized (lock(identityLock)) {
-                return register(n, fingerprint);
+        int submissionIndex = lockIndex(submissionLock);
+        int identityIndex = lockIndex(identityLock);
+        synchronized (locks[Math.min(submissionIndex, identityIndex)]) {
+            synchronized (locks[Math.max(submissionIndex, identityIndex)]) {
+                return register(n, fingerprint, sync);
             }
         }
     }
@@ -230,10 +236,24 @@ public class KnowledgeIngestService {
 
     // ---------------- 登记主流程 ----------------
 
-    private ReceiptView register(Normalized n, String fingerprint) {
+    private ReceiptView register(Normalized n, String fingerprint, boolean sync) {
         KnowledgeSubmissionEntity sub = submissions
                 .findBySourceInstanceIdAndSubmissionKey(n.sourceInstanceId, n.submissionKey)
                 .orElse(null);
+        if (!sync) {
+            if (sub != null && !n.actor.equals(sub.getSubmittedBy())) {
+                throw new DevMindException(ErrorCode.NOT_FOUND, "接收记录不存在或无权访问");
+            }
+            String recordId = n.sourceRecordId != null ? n.sourceRecordId
+                    : sub == null ? null : sub.getSourceRecordId();
+            if (recordId != null) {
+                materials.findBySourceInstanceIdAndSourceRecordId(n.sourceInstanceId, recordId)
+                        .filter(material -> !authorization.canManageMaterial(material))
+                        .ifPresent(material -> {
+                            throw new DevMindException(ErrorCode.NOT_FOUND, "资料不存在或无权修改");
+                        });
+            }
+        }
         if (sub != null) {
             boolean sameRequest = fingerprint.equals(sub.getRequestFingerprint());
             if (KnowledgeSubmissionEntity.STATUS_REGISTERED.equals(sub.getStatus())) {
@@ -333,7 +353,7 @@ public class KnowledgeIngestService {
             sub.setDecidedAt(Instant.now());
             submissions.save(sub);
             audit.record(n.actor, "submission", sub.getId(), "SUBMIT", true, null);
-            return receipt(sub, false);
+            return receipt(sub, sync && reuse);
         } catch (DevMindException e) {
             fail(sub, e.getMessage());
             compensate(attachmentId);
@@ -546,7 +566,7 @@ public class KnowledgeIngestService {
 
     // ---------------- 归一与校验 ----------------
 
-    private Normalized normalize(IngestCommand c, String actor) {
+    private Normalized normalize(IngestCommand c, String actor, boolean sync) {
         if (c == null) {
             throw new DevMindException(ErrorCode.BAD_REQUEST, "提交内容不能为空");
         }
@@ -556,6 +576,10 @@ public class KnowledgeIngestService {
                 ? KnowledgeSourceInstanceEntity.MANUAL_ID : c.sourceInstanceId().trim();
         KnowledgeSourceInstanceEntity source = sources.findById(sourceInstanceId)
                 .orElseThrow(() -> new DevMindException(ErrorCode.NOT_FOUND, "来源实例不存在: " + sourceInstanceId));
+        if (!sync && !KnowledgeSourceInstanceEntity.MANUAL_ID.equals(sourceInstanceId)
+                && !actor.equals(source.getMaintainer()) && !authorization.isAdmin()) {
+            throw new DevMindException(ErrorCode.NOT_FOUND, "来源实例不存在或无权提交");
+        }
         if (!KnowledgeSourceInstanceEntity.STATUS_ACTIVE.equals(source.getStatus())) {
             throw new DevMindException(ErrorCode.CONFLICT, "来源实例已停用: " + sourceInstanceId);
         }
@@ -726,8 +750,8 @@ public class KnowledgeIngestService {
         return identityService.currentActor();
     }
 
-    private Object lock(String key) {
-        return locks[Math.floorMod(key.hashCode(), locks.length)];
+    private int lockIndex(String key) {
+        return Math.floorMod(key.hashCode(), locks.length);
     }
 
     // ---------------- 通用小工具 ----------------

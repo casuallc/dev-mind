@@ -13,6 +13,7 @@
   GET /jump-foreign   302 → http://example.com/blocked（主机不在 127.0.0.1 允许清单内）
   GET /__ready        就绪探针（200）
 """
+import json
 import sys
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -58,7 +59,7 @@ class Handler(BaseHTTPRequestHandler):
             self._respond(200, GUIDE_HTML, "text/html; charset=utf-8",
                           {"ETag": '"e2e-v1"'})
         elif self.path == "/runbook":
-            self._respond(200, RUNBOOK_TEXT, "text/plain; charset=utf-8")
+            self._respond(200, self.server.runbook, "text/plain; charset=utf-8")
         elif self.path == "/jump":
             self._redirect("/guide")
         elif self.path == "/jump-foreign":
@@ -68,6 +69,16 @@ class Handler(BaseHTTPRequestHandler):
         else:
             self._respond(404, "not found", "text/plain")
 
+    def do_PUT(self):
+        if self.path != "/__runbook":
+            self._respond(404, "not found", "text/plain")
+            return
+        payload = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        self.server.runbook = payload["text"]
+        self._respond(200, "ok", "text/plain")
+
 
 if __name__ == "__main__":
-    ThreadingHTTPServer(("127.0.0.1", PORT), Handler).serve_forever()
+    server = ThreadingHTTPServer(("127.0.0.1", PORT), Handler)
+    server.runbook = RUNBOOK_TEXT
+    server.serve_forever()
