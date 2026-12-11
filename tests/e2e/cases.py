@@ -4097,6 +4097,47 @@ exit 1
         self.assertIn("- L1 总览", user)
         self.assertIn(token + " 第一段 ALPHA。", user)
 
+        # 空工具参数但正文是合法 JSON：直接采用正文，不多调一次模型
+        content_result = {"summary": token + " 正文摘要",
+                          "classification": {"businessDomains": ["TECH"],
+                                             "contentTypes": ["GUIDE"]},
+                          "candidates": [], "pendingReview": []}
+        content_json = json.dumps(content_result, ensure_ascii=False)
+        mock.request("POST", "/__tool_reply", {
+            "reply": content_result, "arguments": "", "content": content_json})
+        request_count = len(mock.request("GET", "/__state")["requests"])
+        _, run_content = submit("-empty-content",
+                                create_template("-empty-content", {}, endpoint_id))
+        self.assertEqual("SUCCEEDED", run_content["status"])
+        params_content = json.loads(run_content["steps"][0]["aiParams"])
+        self.assertEqual("content", params_content["structuredVia"])
+        self.assertEqual(1, params_content["modelCalls"])
+        requests = mock.request("GET", "/__state")["requests"]
+        self.assertEqual(request_count + 1, len(requests))
+
+        # 空工具参数且正文为空：同一资料去掉 tools 重试一次，改收纯 JSON 正文
+        mock.request("POST", "/__tool_reply", {
+            "reply": content_result, "arguments": "", "content": ""})
+        mock.request("POST", "/__reply", {"reply": content_json})
+        request_count = len(requests)
+        _, run_retry = submit("-empty-retry",
+                              create_template("-empty-retry", {}, endpoint_id))
+        self.assertEqual("SUCCEEDED", run_retry["status"])
+        params_retry = json.loads(run_retry["steps"][0]["aiParams"])
+        self.assertEqual("content-retry", params_retry["structuredVia"])
+        self.assertEqual(2, params_retry["modelCalls"])
+        self.assertEqual("empty-tool-arguments", params_retry["fallbackReason"])
+        self.assertEqual("tool_calls", params_retry["initialFinishReason"])
+        self.assertEqual("stop", params_retry["finishReason"])
+        self.assertEqual(4, params_retry["promptTokens"])
+        self.assertEqual(3, params_retry["completionTokens"])
+        requests = mock.request("GET", "/__state")["requests"]
+        self.assertEqual(request_count + 2, len(requests))
+        retry_request = requests[-1]
+        self.assertFalse(retry_request["hasTools"])
+        self.assertIn("不要调用工具", retry_request["messages"][0]["content"])
+        self.assertNotIn("必须调用工具", retry_request["messages"][0]["content"])
+
         # 章节选择：只把所选章节正文送模型，参数记录所选 ref
         tool_reply(locator="L5")
         version_sel = create_template("-sel", {"sectionRefs": "L5"}, endpoint_id)
