@@ -213,6 +213,65 @@ class AiSummaryPluginTest {
     }
 
     @Test
+    void emptyToolArgumentsUseValidContentJsonWithoutRetry() {
+        String json = mapper.writeValueAsString(reply("L1"));
+        OpenAiCompatToolChat.Completion completion = new OpenAiCompatToolChat.Completion(
+                "```json\n" + json + "\n```",
+                List.of(new ToolCall("call_empty", AiSummaryPlugin.TOOL_NAME, Map.of())),
+                "tool_calls", 2, 3, 5);
+        try (MockedStatic<OpenAiCompatToolChat> mocked = mockStatic(OpenAiCompatToolChat.class)) {
+            mocked.when(() -> OpenAiCompatToolChat.complete(any(), anyList(), anyList()))
+                    .thenReturn(completion);
+            AnalysisStepResult result = plugin(providerWith(chatEndpoint(1L)))
+                    .execute(input(1L, Map.of()));
+            Map<String, Object> params = mapper.readValue(result.aiParams(), new TypeReference<>() {
+            });
+            assertEquals("content", params.get("structuredVia"));
+            assertEquals(1, ((Number) params.get("modelCalls")).intValue());
+            assertEquals("资料摘要", result.outputs().get(AnalysisContracts.OUTPUT_SUMMARY));
+            mocked.verify(() -> OpenAiCompatToolChat.complete(any(), anyList(), anyList()));
+        }
+    }
+
+    @Test
+    void emptyToolArgumentsAndBlankContentRetryOnceWithoutTools() {
+        OpenAiCompatToolChat.Completion emptyTool = new OpenAiCompatToolChat.Completion(
+                "", List.of(new ToolCall("call_empty", AiSummaryPlugin.TOOL_NAME, Map.of())),
+                "tool_calls", 11, 0, 11);
+        OpenAiCompatToolChat.Completion content = new OpenAiCompatToolChat.Completion(
+                mapper.writeValueAsString(reply("L1")), List.of(), "stop", 13, 7, 20);
+        ArgumentCaptor<List<OpenAiCompatToolChat.Message>> messages = messagesCaptor();
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<List<OpenAiCompatToolChat.ToolDef>> tools =
+                ArgumentCaptor.forClass((Class<List<OpenAiCompatToolChat.ToolDef>>) (Class<?>) List.class);
+        try (MockedStatic<OpenAiCompatToolChat> mocked = mockStatic(OpenAiCompatToolChat.class)) {
+            mocked.when(() -> OpenAiCompatToolChat.complete(any(), anyList(), anyList()))
+                    .thenReturn(emptyTool, content);
+            AnalysisStepResult result = plugin(providerWith(chatEndpoint(1L)))
+                    .execute(input(1L, Map.of()));
+
+            Map<String, Object> params = mapper.readValue(result.aiParams(), new TypeReference<>() {
+            });
+            assertEquals("content-retry", params.get("structuredVia"));
+            assertEquals("empty-tool-arguments", params.get("fallbackReason"));
+            assertEquals("tool_calls", params.get("initialFinishReason"));
+            assertEquals("stop", params.get("finishReason"));
+            assertEquals(2, ((Number) params.get("modelCalls")).intValue());
+            assertEquals(24, ((Number) params.get("promptTokens")).intValue());
+            assertEquals(7, ((Number) params.get("completionTokens")).intValue());
+            assertEquals("资料摘要", result.outputs().get(AnalysisContracts.OUTPUT_SUMMARY));
+
+            mocked.verify(() -> OpenAiCompatToolChat.complete(any(), messages.capture(), tools.capture()),
+                    org.mockito.Mockito.times(2));
+        }
+        assertTrue(tools.getAllValues().get(1).isEmpty());
+        String retrySystem = messages.getAllValues().get(1).get(0).content();
+        assertTrue(retrySystem.contains("不要调用工具，只输出一个 JSON 对象"));
+        assertTrue(retrySystem.contains("JSON Schema"));
+        assertFalse(retrySystem.contains("必须调用工具"));
+    }
+
+    @Test
     void contentJsonFallbackWhenModelDoesNotUseTools() {
         String json = mapper.writeValueAsString(reply("L1"));
         OpenAiCompatToolChat.Completion completion = new OpenAiCompatToolChat.Completion(
