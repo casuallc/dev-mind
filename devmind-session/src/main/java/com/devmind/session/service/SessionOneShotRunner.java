@@ -54,7 +54,10 @@ public class SessionOneShotRunner implements OneShotAgentRunner {
                 null, null, null, null, prompt, null, null,
                 props.getOneshotPermissionMode(), null)).id();
         try {
-            sessions.finish(sessionId);
+            // 关 stdin 后 claude 仍需完成当前回合才退出，大提示词回合远超默认 20s 兜底
+            // （194 实测知识分析 one-shot 20s 零产出被强杀）；宽限给满业务超时+退出余量，
+            // 真正的超时强杀由下方轮询 loop 的 safeKill 执行。
+            sessions.finish(sessionId, timeoutSeconds + 60L);
         } catch (Exception e) {
             log.warn("one-shot 关 stdin 失败，尝试直接终止: session={} err={}", sessionId, e.getMessage());
             safeKill(sessionId);

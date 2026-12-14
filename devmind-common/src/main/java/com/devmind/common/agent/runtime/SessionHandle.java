@@ -47,6 +47,15 @@ public interface SessionHandle extends AutoCloseable {
     /** 优雅结束（关 stdin，agent 自然退出 → DONE/FAILED）。 */
     void finish();
 
+    /**
+     * 优雅结束并自定义兜底强杀宽限（秒）：one-shot 等场景关 stdin 后 agent 仍需完成
+     * 当前回合（大提示词生成可达分钟级），20s 默认宽限会把正常回合强杀成 FAILED；
+     * 由调用方按自身超时预算给足宽限，超时强杀责任仍在调用方。
+     */
+    default void finish(long drainSeconds) {
+        finish();
+    }
+
     /** 强杀。 */
     void kill();
 

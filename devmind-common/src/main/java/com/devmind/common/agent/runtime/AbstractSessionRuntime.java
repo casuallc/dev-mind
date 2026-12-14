@@ -336,13 +336,24 @@ public abstract class AbstractSessionRuntime implements SessionHandle {
     /** 优雅结束：关 stdin（EOF）/发 finish 指令，agent 读完后自然退出 → DONE/FAILED；20s 不退兜底强杀。 */
     @Override
     public void finish() {
+        finish(20);
+    }
+
+    /**
+     * 优雅结束（自定义兜底宽限）：one-shot 关 stdin 后 claude 仍需完成当前回合才退出，
+     * 大提示词回合可达分钟级，调用方须按业务超时预算给足宽限（如 one-shot 超时+余量），
+     * 否则宽限到点强杀会把正常回合打成 FAILED（194 实测知识分析 one-shot 翻车点）。
+     */
+    @Override
+    public void finish(long drainSeconds) {
         if (!alive()) {
             return;
         }
         touchActivity();
         doFinish();
+        long drain = Math.max(1, drainSeconds);
         Thread.ofVirtual().name("finish-drain-" + id).start(() -> {
-            long deadline = System.currentTimeMillis() + TimeUnit.SECONDS.toMillis(20);
+            long deadline = System.currentTimeMillis() + TimeUnit.SECONDS.toMillis(drain);
             while (alive() && System.currentTimeMillis() < deadline) {
                 try {
                     Thread.sleep(200);
@@ -352,7 +363,7 @@ public abstract class AbstractSessionRuntime implements SessionHandle {
                 }
             }
             if (alive() && !exitHandled.get()) {
-                log.warn("finish 后 20s 会话未退出，强杀: session={}", id);
+                log.warn("finish 后 {}s 会话未退出，强杀: session={}", drain, id);
                 destroyTree();
             }
         });

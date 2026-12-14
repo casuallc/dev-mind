@@ -985,6 +985,15 @@ public class SessionManagerService {
     }
 
     /**
+     * 优雅结束（自定义兜底强杀宽限）：one-shot 调用方按自身超时预算传宽限，
+     * 避免默认 20s 把大提示词回合强杀成 FAILED。
+     */
+    public void finish(String id, long drainSeconds) {
+        SessionHandle rt = requireRuntime(id);
+        rt.finish(drainSeconds);
+    }
+
+    /**
      * CAP-42 手动收口（页面触发，<b>禁 @Transactional</b>——内含 WS 阻塞等 ack）：
      * 校验（归属/状态/协议版本）→ 按 session_repos 快照重建 specs → 下发 workspace_finalize
      * 帧阻塞等 ack（runner 逐库合并基线+push）→ 成功落 FINALIZED。
