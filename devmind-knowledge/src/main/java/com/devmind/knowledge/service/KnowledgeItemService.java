@@ -69,9 +69,7 @@ public class KnowledgeItemService {
     private static final Set<String> LOCATOR_TYPES = Set.of(
             KnowledgeEvidenceEntity.LOCATOR_SECTION, KnowledgeEvidenceEntity.LOCATOR_PAGE,
             KnowledgeEvidenceEntity.LOCATOR_CELL, KnowledgeEvidenceEntity.LOCATOR_LINE);
-    private static final Set<String> DIMENSIONS = Set.of("PRODUCT", "VERSION", "OS", "ARCH", "DEPLOY",
-            "PROJECT", "ENV", "SOURCE_VERSION", "TARGET_VERSION", "TEST_CONDITION", "SPEC", "LICENSE",
-            "AUDIENCE", "DEPENDENCY");
+    private static final Set<String> DIMENSIONS = KnowledgeItemApplicabilityEntity.KNOWN_DIMENSIONS;
     private static final Set<String> OPERATORS = Set.of(
             KnowledgeItemApplicabilityEntity.OP_EQ, KnowledgeItemApplicabilityEntity.OP_IN,
             KnowledgeItemApplicabilityEntity.OP_RANGE, KnowledgeItemApplicabilityEntity.OP_ALL,

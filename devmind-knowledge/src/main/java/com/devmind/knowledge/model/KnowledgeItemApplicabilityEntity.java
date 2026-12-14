@@ -23,6 +23,12 @@ public class KnowledgeItemApplicabilityEntity {
     public static final String OP_ALL = "ALL";
     public static final String OP_UNKNOWN = "UNKNOWN";
 
+    /** 平台已建模的适用性维度全集（唯一权威来源，KnowledgeItemService 校验与 AI 插件过滤共用）。 */
+    public static final java.util.Set<String> KNOWN_DIMENSIONS = java.util.Set.of(
+            "PRODUCT", "VERSION", "OS", "ARCH", "DEPLOY", "PROJECT", "ENV",
+            "SOURCE_VERSION", "TARGET_VERSION", "TEST_CONDITION", "SPEC", "LICENSE",
+            "AUDIENCE", "DEPENDENCY");
+
     @Id
     @GeneratedValue(strategy = GenerationType.IDENTITY)
     private Long id;

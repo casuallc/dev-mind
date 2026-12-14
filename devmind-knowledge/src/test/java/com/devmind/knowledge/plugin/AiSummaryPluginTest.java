@@ -230,6 +230,29 @@ class AiSummaryPluginTest {
     }
 
     @Test
+    void unknownApplicabilityDimensionIsDroppedToPendingReview() {
+        // 模型自造维度（194 实测 INSTALLTYPE）：丢弃该行 + needsVerification + pendingReview，不整轮判死
+        Map<String, Object> reply = reply("L1");
+        candidate(reply).put("applicability", List.of(
+                Map.of("dimension", "VERSION", "operator", "EQ", "value", "3.2"),
+                Map.of("dimension", "INSTALLTYPE", "operator", "EQ", "value", "全新安装")));
+        AnalysisStepResult result = executeWithCompletion(input(1L, Map.of()),
+                completionWith(reply));
+        List<Map<String, Object>> candidates = (List<Map<String, Object>>) result.outputs()
+                .get(AnalysisContracts.OUTPUT_CANDIDATES);
+        Map<String, Object> candidate = candidates.get(0);
+        List<Map<String, Object>> applicability = (List<Map<String, Object>>) candidate.get("applicability");
+        assertEquals(1, applicability.size());
+        assertEquals("VERSION", applicability.get(0).get("dimension"));
+        assertEquals(Boolean.TRUE, candidate.get("needsVerification"));
+        Map<String, Object> analysis = (Map<String, Object>) result.outputs()
+                .get(AnalysisContracts.OUTPUT_ANALYSIS);
+        List<String> pending = (List<String>) analysis.get("pendingReview");
+        assertTrue(pending.stream().anyMatch(note -> note.contains("INSTALLTYPE")),
+                "pendingReview 要登记被丢弃的维度: " + pending);
+    }
+
+    @Test
     void candidateWithoutEvidenceIsRejected() {
         Map<String, Object> reply = reply("L1");
         candidate(reply).remove("evidence");

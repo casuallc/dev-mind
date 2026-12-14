@@ -5,6 +5,7 @@ import com.devmind.common.agent.tool.ToolCall;
 import com.devmind.common.model.ModelEndpointProvider;
 import com.devmind.common.model.ModelEndpointView;
 import com.devmind.common.model.OpenAiCompatToolChat;
+import com.devmind.knowledge.model.KnowledgeItemApplicabilityEntity;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.stereotype.Component;
 import tools.jackson.core.type.TypeReference;
@@ -475,7 +476,9 @@ public class AiSummaryPlugin implements KnowledgeAnalysisPlugin, KnowledgeAnalys
                 .append("2. classification 给出 businessDomains 与 contentTypes 建议（字符串数组）。\n")
                 .append("3. candidates 为候选知识条目，每项含 title、conclusion、evidence（至少一条）；"
                         + "能确定适用条件时给出 applicability（dimension/operator/value/startValue/"
-                        + "endValue/unit，operator 取 EQ/IN/RANGE/ALL/UNKNOWN），不确定置 needsVerification=true。\n")
+                        + "endValue/unit，dimension 限 PRODUCT/VERSION/OS/ARCH/DEPLOY/PROJECT/ENV/"
+                        + "SOURCE_VERSION/TARGET_VERSION/TEST_CONDITION/SPEC/LICENSE/AUDIENCE/DEPENDENCY，"
+                        + "operator 取 EQ/IN/RANGE/ALL/UNKNOWN），不确定置 needsVerification=true。\n")
                 .append("4. differences 汇总版本或环境差异（type 取 VERSION/ENVIRONMENT/OTHER）；"
                         + "conflicts 汇总同一条件下的冲突（不要与版本/环境差异混淆）。\n")
                 .append("5. evidenceGaps 列出缺证、解析失败或版本未知的点；这些内容同时放入 pendingReview，"
@@ -552,7 +555,9 @@ public class AiSummaryPlugin implements KnowledgeAnalysisPlugin, KnowledgeAnalys
                 .append("2. classification 给出 businessDomains 与 contentTypes 建议（字符串数组）。\n")
                 .append("3. candidates 为候选知识条目，每项含 title、conclusion、evidence（至少一条）；"
                         + "能确定适用条件时给出 applicability（dimension/operator/value/startValue/"
-                        + "endValue/unit，operator 取 EQ/IN/RANGE/ALL/UNKNOWN），不确定置 needsVerification=true。\n")
+                        + "endValue/unit，dimension 限 PRODUCT/VERSION/OS/ARCH/DEPLOY/PROJECT/ENV/"
+                        + "SOURCE_VERSION/TARGET_VERSION/TEST_CONDITION/SPEC/LICENSE/AUDIENCE/DEPENDENCY，"
+                        + "operator 取 EQ/IN/RANGE/ALL/UNKNOWN），不确定置 needsVerification=true。\n")
                 .append("4. differences 汇总版本或环境差异（type 取 VERSION/ENVIRONMENT/OTHER）；"
                         + "conflicts 汇总同一条件下的冲突（不要与版本/环境差异混淆）。\n")
                 .append("5. evidenceGaps 列出缺证、解析失败或版本未知的点；这些内容同时放入 pendingReview，"
@@ -675,6 +680,7 @@ public class AiSummaryPlugin implements KnowledgeAnalysisPlugin, KnowledgeAnalys
         }
         out.put("classification", classification);
 
+        List<String> pendingReview = new ArrayList<>(stringList(raw.get("pendingReview"), "pendingReview"));
         List<Map<String, Object>> candidates = new ArrayList<>();
         Object rawCandidates = raw.get("candidates");
         if (rawCandidates != null) {
@@ -687,7 +693,7 @@ public class AiSummaryPlugin implements KnowledgeAnalysisPlugin, KnowledgeAnalys
                 if (!(value instanceof Map<?, ?> candidate)) {
                     throw new IllegalStateException("candidates[" + index + "] 必须是对象");
                 }
-                candidates.add(candidate(index, candidate, selection));
+                candidates.add(candidate(index, candidate, selection, pendingReview));
             }
         }
         out.put("candidates", candidates);
@@ -698,7 +704,6 @@ public class AiSummaryPlugin implements KnowledgeAnalysisPlugin, KnowledgeAnalys
         List<String> evidenceGaps = stringList(raw.get("evidenceGaps"), "evidenceGaps");
         out.put("evidenceGaps", evidenceGaps);
 
-        List<String> pendingReview = new ArrayList<>(stringList(raw.get("pendingReview"), "pendingReview"));
         for (String failure : selection.parseFailures()) {
             evidenceGaps.add(failure);
             pendingReview.add(failure);
@@ -708,7 +713,8 @@ public class AiSummaryPlugin implements KnowledgeAnalysisPlugin, KnowledgeAnalys
         return out;
     }
 
-    private Map<String, Object> candidate(int index, Map<?, ?> raw, Selection selection) {
+    private Map<String, Object> candidate(int index, Map<?, ?> raw, Selection selection,
+                                          List<String> pendingReview) {
         String where = "candidates[" + index + "]";
         String title = text(raw.get("title"));
         if (title == null) {
@@ -723,10 +729,17 @@ public class AiSummaryPlugin implements KnowledgeAnalysisPlugin, KnowledgeAnalys
             throw new IllegalStateException(where + ".evidence 至少需要一条（资料修订 + 原文位置）");
         }
         List<Map<String, Object>> evidence = evidenceList(where + ".evidence", evidenceList, selection);
+        List<String> dropped = new ArrayList<>();
         List<Map<String, Object>> applicability = applicability(where + ".applicability",
-                raw.get("applicability"));
+                raw.get("applicability"), dropped);
+        if (!dropped.isEmpty()) {
+            // 模型自造维度（194 实测 INSTALLTYPE）：丢弃该行并转人工，不整轮判死也不入库炸 400
+            pendingReview.add("候选「" + title + "」适用性维度超出平台集合，已丢弃待人工确认: "
+                    + String.join("; ", dropped));
+        }
         boolean needsVerification = Boolean.TRUE.equals(raw.get("needsVerification"))
                 || !selection.parseFailures().isEmpty()
+                || !dropped.isEmpty()
                 || applicability.stream().anyMatch(row ->
                         "VERSION".equals(row.get("dimension")) && "UNKNOWN".equals(row.get("operator")));
         Map<String, Object> out = new LinkedHashMap<>();
@@ -778,7 +791,7 @@ public class AiSummaryPlugin implements KnowledgeAnalysisPlugin, KnowledgeAnalys
         return out;
     }
 
-    private List<Map<String, Object>> applicability(String where, Object rawValue) {
+    private List<Map<String, Object>> applicability(String where, Object rawValue, List<String> dropped) {
         List<Map<String, Object>> out = new ArrayList<>();
         if (rawValue == null) {
             return out;
@@ -796,10 +809,16 @@ public class AiSummaryPlugin implements KnowledgeAnalysisPlugin, KnowledgeAnalys
             if (dimension == null) {
                 throw new IllegalStateException(where + "[" + index + "].dimension 不能为空");
             }
+            dimension = dimension.toUpperCase(Locale.ROOT);
+            if (!KnowledgeItemApplicabilityEntity.KNOWN_DIMENSIONS.contains(dimension)) {
+                dropped.add(dimension + "(" + text(entry.get("operator")) + " "
+                        + text(entry.get("value")) + ")");
+                continue;
+            }
             String operator = text(entry.get("operator"));
             operator = operator == null ? "EQ" : operator.toUpperCase(Locale.ROOT);
             Map<String, Object> row = new LinkedHashMap<>();
-            row.put("dimension", dimension.toUpperCase(Locale.ROOT));
+            row.put("dimension", dimension);
             row.put("operator", operator);
             row.put("value", text(entry.get("value")));
             row.put("startValue", text(entry.get("startValue")));
