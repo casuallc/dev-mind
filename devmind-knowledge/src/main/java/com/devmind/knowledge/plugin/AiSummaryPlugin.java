@@ -484,7 +484,7 @@ public class AiSummaryPlugin implements KnowledgeAnalysisPlugin, KnowledgeAnalys
                 .append(String.join(", ", input.materials().stream()
                         .map(AnalysisStepInput.MaterialInput::revisionId).toList()))
                 .append("）；revisionId 只填修订 ID 本身（不含角色等说明）；"
-                        + "locator 必须取自该资料列出的目录引用；quote 为正文原文片段，不得改写。\n");
+                        + "locator 只填目录 ref 本身（如 L3，不含标题文字），必须取自该资料列出的目录引用；quote 为正文原文片段，不得改写。\n");
         if (settings.maxTokens != null) {
             prompt.append("7. 输出 JSON 控制在约 ").append(settings.maxTokens).append(" tokens 以内。\n");
         }
@@ -560,7 +560,7 @@ public class AiSummaryPlugin implements KnowledgeAnalysisPlugin, KnowledgeAnalys
                 .append(String.join(", ", input.materials().stream()
                         .map(AnalysisStepInput.MaterialInput::revisionId).toList()))
                 .append("）；revisionId 只填修订 ID 本身（不含角色等说明）；"
-                        + "locator 必须取自该资料列出的目录引用；quote 为正文原文片段，不得改写。\n")
+                        + "locator 只填目录 ref 本身（如 L3，不含标题文字），必须取自该资料列出的目录引用；quote 为正文原文片段，不得改写。\n")
                 .append("7. 输出必须可被 JSON.parse 直接解析，字符串使用双引号，不得含注释。\n");
         if (settings.maxTokens != null) {
             prompt.append("8. 输出 JSON 控制在约 ").append(settings.maxTokens).append(" tokens 以内。\n");
@@ -847,8 +847,15 @@ public class AiSummaryPlugin implements KnowledgeAnalysisPlugin, KnowledgeAnalys
             throw new IllegalStateException(where + ".locator 不能为空");
         }
         if (!knownRefs.isEmpty() && !knownRefs.contains(locator)) {
-            throw new IllegalStateException(where + ".locator 引用了不存在的章节: " + locator
-                    + "（可用: " + String.join(", ", knownRefs) + "）");
+            // 提示词按「ref 标题」行列目录，模型易整行抄作 locator（如「L3 适用范围」）：
+            // 首个空白分隔 token 命中已知 ref 时归一化取 ref 本身，其余仍按无效引用失败。
+            String head = locator.split("\\s+", 2)[0];
+            if (knownRefs.contains(head)) {
+                locator = head;
+            } else {
+                throw new IllegalStateException(where + ".locator 引用了不存在的章节: " + locator
+                        + "（可用: " + String.join(", ", knownRefs) + "）");
+            }
         }
         String quote = text(raw.get("quote"));
         if (quote == null) {

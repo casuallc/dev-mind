@@ -204,6 +204,18 @@ class AiSummaryPluginTest {
     }
 
     @Test
+    void evidenceLocatorWithLabelSuffixIsNormalizedToRef() {
+        // 提示词按「ref 标题」列目录，模型常整行抄回（194 实测「L3 适用范围」）：命中已知 ref 归一化
+        AnalysisStepResult result = executeWithCompletion(input(1L, Map.of()),
+                completionWith(reply("L5 配置")));
+        List<Map<String, Object>> candidates = (List<Map<String, Object>>) result.outputs()
+                .get(AnalysisContracts.OUTPUT_CANDIDATES);
+        Map<String, Object> evidence = ((List<Map<String, Object>>) candidates.get(0)
+                .get("evidence")).get(0);
+        assertEquals("L5", evidence.get("locator"));
+    }
+
+    @Test
     void candidateWithoutEvidenceIsRejected() {
         Map<String, Object> reply = reply("L1");
         candidate(reply).remove("evidence");
