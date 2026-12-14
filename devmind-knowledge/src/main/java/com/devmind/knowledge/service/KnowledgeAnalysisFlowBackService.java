@@ -9,6 +9,7 @@ import com.devmind.knowledge.dto.KnowledgeItemCommands.EvidenceInput;
 import com.devmind.knowledge.dto.KnowledgeItemCommands.ItemDraftRequest;
 import com.devmind.knowledge.dto.KnowledgeViews.ItemRevisionView;
 import com.devmind.knowledge.model.KnowledgeAnalysisRunEntity;
+import com.devmind.knowledge.model.KnowledgeItemApplicabilityEntity;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -89,10 +90,16 @@ public class KnowledgeAnalysisFlowBackService {
         }
         Boolean needsVerification = Boolean.TRUE.equals(candidate.get("needsVerification"))
                 ? Boolean.TRUE : null;
+        List<String> dropped = new ArrayList<>();
+        List<ApplicabilityInput> applicability = applicability(candidate.get("applicability"), dropped);
+        if (!dropped.isEmpty()) {
+            // 存量结果可能由旧版插件解析（未知维度未过滤），回流兜底丢弃并强制人工确认
+            needsVerification = Boolean.TRUE;
+        }
         return new ItemDraftRequest(title, conclusion, null,
                 List.of(), null, List.of(), null,
                 evidence(candidate.get("evidence"), index, inputRevisionIds),
-                applicability(candidate.get("applicability")),
+                applicability,
                 result.runId(), suggestedDomains, suggestedTypes, inputRevisionIds, needsVerification);
     }
 
@@ -113,10 +120,17 @@ public class KnowledgeAnalysisFlowBackService {
         return out;
     }
 
-    private List<ApplicabilityInput> applicability(Object raw) {
+    private List<ApplicabilityInput> applicability(Object raw, List<String> dropped) {
         List<ApplicabilityInput> out = new ArrayList<>();
         for (Map<String, Object> row : maps(raw)) {
-            out.add(new ApplicabilityInput(text(row.get("dimension")), text(row.get("operator")),
+            String dimension = text(row.get("dimension"));
+            if (dimension != null
+                    && !KnowledgeItemApplicabilityEntity.KNOWN_DIMENSIONS.contains(dimension)) {
+                dropped.add(dimension + "(" + text(row.get("operator")) + " "
+                        + text(row.get("value")) + ")");
+                continue;
+            }
+            out.add(new ApplicabilityInput(dimension, text(row.get("operator")),
                     text(row.get("value")), text(row.get("startValue")), text(row.get("endValue")),
                     text(row.get("unit")), Boolean.FALSE));
         }

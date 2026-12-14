@@ -149,6 +149,26 @@ class KnowledgeAnalysisFlowBackServiceTest {
                 .isEqualTo(ErrorCode.BAD_REQUEST);
     }
 
+    @Test
+    void flowBackDropsUnknownApplicabilityDimensionFromLegacyResults() {
+        // 存量分析结果由旧版插件解析，未知维度未过滤已落库；回流时兜底丢弃并强制人工确认
+        Map<String, Object> candidate = candidate("候选一");
+        candidate.put("applicability", List.of(
+                applicability("VERSION", "EQ", "3.2"),
+                applicability("INSTALLTYPE", "EQ", "fresh")));
+        when(runService.result("aran_1")).thenReturn(result("SUCCEEDED", Map.of(), List.of(candidate)));
+
+        List<ItemRevisionView> drafts = service.flowBack("aran_1", null);
+
+        assertThat(drafts).hasSize(1);
+        ArgumentCaptor<ItemDraftRequest> captor = ArgumentCaptor.forClass(ItemDraftRequest.class);
+        verify(itemService).create(captor.capture());
+        ItemDraftRequest request = captor.getValue();
+        assertThat(request.applicability()).hasSize(1);
+        assertThat(request.applicability().get(0).dimension()).isEqualTo("VERSION");
+        assertThat(request.needsVerification()).isTrue();
+    }
+
     // ---------------- 帮助 ----------------
 
     private static Map<String, Object> candidate(String title) {
