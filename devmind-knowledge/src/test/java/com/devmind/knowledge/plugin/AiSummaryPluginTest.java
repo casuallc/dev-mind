@@ -216,6 +216,20 @@ class AiSummaryPluginTest {
     }
 
     @Test
+    void evidenceLocatorTypeSynonymIsNormalizedToSection() {
+        // 模型常自造 HEADING/TITLE 等类型词（194 实测 HEADING）：locator 已命中目录 ref 时归一化 SECTION
+        Map<String, Object> reply = reply("L5");
+        evidence(reply).put("locatorType", "HEADING");
+        AnalysisStepResult result = executeWithCompletion(input(1L, Map.of()),
+                completionWith(reply));
+        List<Map<String, Object>> candidates = (List<Map<String, Object>>) result.outputs()
+                .get(AnalysisContracts.OUTPUT_CANDIDATES);
+        Map<String, Object> evidence = ((List<Map<String, Object>>) candidates.get(0)
+                .get("evidence")).get(0);
+        assertEquals("SECTION", evidence.get("locatorType"));
+    }
+
+    @Test
     void candidateWithoutEvidenceIsRejected() {
         Map<String, Object> reply = reply("L1");
         candidate(reply).remove("evidence");

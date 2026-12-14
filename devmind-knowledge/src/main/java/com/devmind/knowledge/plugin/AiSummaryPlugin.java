@@ -484,6 +484,7 @@ public class AiSummaryPlugin implements KnowledgeAnalysisPlugin, KnowledgeAnalys
                 .append(String.join(", ", input.materials().stream()
                         .map(AnalysisStepInput.MaterialInput::revisionId).toList()))
                 .append("）；revisionId 只填修订 ID 本身（不含角色等说明）；"
+                        + "locatorType 只填 SECTION/PAGE/CELL/LINE 之一（目录引用一律 SECTION）；"
                         + "locator 只填目录 ref 本身（如 L3，不含标题文字），必须取自该资料列出的目录引用；quote 为正文原文片段，不得改写。\n");
         if (settings.maxTokens != null) {
             prompt.append("7. 输出 JSON 控制在约 ").append(settings.maxTokens).append(" tokens 以内。\n");
@@ -869,8 +870,14 @@ public class AiSummaryPlugin implements KnowledgeAnalysisPlugin, KnowledgeAnalys
         if (locatorType == null) {
             locatorType = "SECTION";
         } else if (!LOCATOR_TYPES.contains(locatorType)) {
-            throw new IllegalStateException(where + ".locatorType 仅支持 SECTION/PAGE/CELL/LINE: "
-                    + locatorType);
+            // locator 已通过目录 ref 校验时，证据语义上就是指向章节：模型常自造
+            // HEADING/TITLE 等类型词（194 实测），归一化为 SECTION 而非整轮判死。
+            if (!knownRefs.isEmpty() && knownRefs.contains(locator)) {
+                locatorType = "SECTION";
+            } else {
+                throw new IllegalStateException(where + ".locatorType 仅支持 SECTION/PAGE/CELL/LINE: "
+                        + locatorType);
+            }
         }
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("revisionId", revisionId);
