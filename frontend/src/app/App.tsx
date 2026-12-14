@@ -25,6 +25,7 @@ import SecurityPage from '../features/security/pages/SecurityPage'
 import VulnIntelAdminPage from '../features/security/pages/VulnIntelAdminPage'
 import KnowledgePage from '../features/knowledge/pages/KnowledgePage'
 import MaterialDetailPage from '../features/knowledge/pages/MaterialDetailPage'
+import ItemDetailPage from '../features/knowledge/pages/ItemDetailPage'
 import DeploymentsPage from '../features/deploy/pages/DeploymentsPage'
 import ReleasesPage from '../features/deploy/pages/ReleasesPage'
 import TestsPage from '../features/test/pages/TestsPage'
@@ -268,9 +269,10 @@ export default function App() {
           <Route path="/admin/attachments" element={<AttachmentsPage />} />
           {/* CAP-66 漏洞情报（EPSS/KEV 落库全表浏览 + 手工维护 + 手动同步） */}
           <Route path="/admin/security/intel" element={<VulnIntelAdminPage />} />
-          {/* CAP-119 知识收集与分析（资料提交/解析阅读/审核发布/检索/授权）；资料详情为二级页面 */}
+          {/* CAP-119 知识收集与分析（资料提交/解析阅读/审核发布/检索/授权）；资料/条目详情均为二级页面 */}
           <Route path="/admin/knowledge" element={<KnowledgePage />} />
           <Route path="/admin/knowledge/materials/:materialId" element={<MaterialDetailPage />} />
+          <Route path="/admin/knowledge/items/:itemId" element={<ItemDetailPage />} />
         </Route>
       </Routes>
     </BrowserRouter>

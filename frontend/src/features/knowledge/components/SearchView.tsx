@@ -1,6 +1,6 @@
 // CAP-119 M0/M4 检索与阅读视图：关键字 + 组合筛选（FR-21）检索可读资料与知识条目。
-// 命中区分 MATERIAL / ITEM：资料跳资料详情页（目录/正文/原件），知识打开条目详情（证据/适用性）。
-import { useEffect, useRef, useState } from 'react'
+// 命中区分 MATERIAL / ITEM：资料跳资料详情页（目录/正文/原件），知识跳条目详情页（证据/适用性）。
+import { useEffect, useState } from 'react'
 import {
   Alert,
   Button,
@@ -19,15 +19,11 @@ import { showError } from '../../../shared/utils/showError'
 import { getClassifications, listSources, searchKnowledge } from '../api'
 import type {
   Classifications,
-  ItemRevisionView,
-  SearchFilters,
   SearchHit,
   SearchResult,
   SourceInstanceView,
 } from '../types'
 import { ClassificationTags, ParseStatusTag } from './labels'
-import ItemDetailDrawer from './ItemDetailDrawer'
-import ItemEditorDrawer from './ItemEditorDrawer'
 
 // CAP-120 FR-05 状态选项中文 label，不出现裸枚举
 const STATUS_OPTIONS = [
@@ -56,12 +52,7 @@ export default function SearchView() {
   const [loading, setLoading] = useState(false)
   const [classifications, setClassifications] = useState<Classifications | null>(null)
   const [sources, setSources] = useState<SourceInstanceView[]>([])
-  const lastQuery = useRef<{ keyword: string; filters: SearchFilters } | null>(null)
 
-  const [itemId, setItemId] = useState<string | null>(null)
-  const [itemOpen, setItemOpen] = useState(false)
-  const [editorOpen, setEditorOpen] = useState(false)
-  const [editing, setEditing] = useState<ItemRevisionView | null>(null)
   const navigate = useNavigate()
 
   useEffect(() => {
@@ -79,17 +70,9 @@ export default function SearchView() {
     }
     setLoading(true)
     searchKnowledge(kw.trim(), 50, f)
-      .then((res) => {
-        setResult(res)
-        lastQuery.current = { keyword: kw.trim(), filters: { ...f } }
-      })
+      .then(setResult)
       .catch((e) => showError(e, '检索失败'))
       .finally(() => setLoading(false))
-  }
-
-  const refresh = () => {
-    const q = lastQuery.current
-    if (q) search(q.keyword, q.filters)
   }
 
   const patch = (p: Partial<FilterState>) => setFilters((prev) => ({ ...prev, ...p }))
@@ -98,8 +81,7 @@ export default function SearchView() {
     if (hit.kind === 'MATERIAL' && hit.materialId) {
       navigate(`/admin/knowledge/materials/${encodeURIComponent(hit.materialId)}`)
     } else if (hit.kind === 'ITEM' && hit.itemId) {
-      setItemId(hit.itemId)
-      setItemOpen(true)
+      navigate(`/admin/knowledge/items/${encodeURIComponent(hit.itemId)}`)
     }
   }
 
@@ -303,23 +285,6 @@ export default function SearchView() {
             />
           ),
         }}
-      />
-
-      <ItemDetailDrawer
-        itemId={itemId}
-        open={itemOpen}
-        onClose={() => setItemOpen(false)}
-        onEditDraft={(rev) => {
-          setEditing(rev)
-          setEditorOpen(true)
-        }}
-        onChanged={refresh}
-      />
-      <ItemEditorDrawer
-        open={editorOpen}
-        revision={editing}
-        onClose={() => setEditorOpen(false)}
-        onSaved={refresh}
       />
     </div>
   )

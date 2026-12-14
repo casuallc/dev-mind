@@ -1,5 +1,6 @@
-// CAP-119 FR-05 知识审核与发布视图：条目列表（状态/领域/类型过滤）+ 详情（证据/适用性/关系/授权）
-// + 新建/编辑草稿。新建草稿入口由页面 extra 通过 ref 触发，保存成功后自动打开条目详情。
+// CAP-119 FR-05 知识审核与发布视图：条目列表（状态/领域/类型过滤）+ 新建/编辑草稿。
+// 详情为二级页面（点标题或操作列「详情」进入，对齐资料详情交互）；操作列收纳高频动作：
+// 编辑草稿 / 提交审核 / 新建修订；低频动作（发布/退回/归档、关系、结论授权）在详情页。
 import {
   useCallback,
   useEffect,
@@ -14,31 +15,37 @@ import {
   Space,
   Tag,
   Typography,
+  message,
 } from 'antd'
 import type { ColumnsType } from 'antd/es/table'
+import { useNavigate } from 'react-router-dom'
 import FitTable from '../../../shared/components/FitTable'
 import { fmtTime } from '../../../shared/utils/format'
 import { showError } from '../../../shared/utils/showError'
-import { getClassifications, listItems } from '../api'
+import { usePermissions } from '../../auth/usePermissions'
+import { getClassifications, getItem, listItems, newItemDraft, submitItem } from '../api'
 import type {
   Classifications,
+  ItemDetail,
   ItemRevisionView,
   ItemView,
 } from '../types'
 import { ITEM_STATUS_OPTIONS } from '../types'
 import { ItemStatusTag, SensitivityTag } from './labels'
-import ItemDetailDrawer from './ItemDetailDrawer'
 import ItemEditorDrawer from './ItemEditorDrawer'
 
 export interface ItemsViewHandle {
   reload: () => void
   /** 打开新建知识草稿编辑器（页面 extra「新建知识草稿」调用） */
   create: () => void
-  /** 打开指定条目详情（对话转草稿保存成功后自动打开） */
+  /** 跳转指定条目详情页（对话转草稿保存成功后自动打开） */
   openItem: (id: string) => void
 }
 
 export default function ItemsView({ ref }: { ref?: Ref<ItemsViewHandle> }) {
+  const { canAction } = usePermissions()
+  const canReview = canAction('admin.knowledge.action.review')
+
   const [rows, setRows] = useState<ItemView[]>([])
   const [loading, setLoading] = useState(false)
   const [status, setStatus] = useState<string | undefined>()
@@ -49,12 +56,9 @@ export default function ItemsView({ ref }: { ref?: Ref<ItemsViewHandle> }) {
     contentTypes: [],
   })
 
-  const [detailOpen, setDetailOpen] = useState(false)
-  const [detailItemId, setDetailItemId] = useState<string | null>(null)
-  const [detailKey, setDetailKey] = useState(0)
-
   const [editorOpen, setEditorOpen] = useState(false)
   const [editing, setEditing] = useState<ItemRevisionView | null>(null)
+  const [rowBusyId, setRowBusyId] = useState<string | null>(null)
 
   const load = useCallback(() => {
     setLoading(true)
@@ -72,34 +76,83 @@ export default function ItemsView({ ref }: { ref?: Ref<ItemsViewHandle> }) {
       .catch(() => undefined)
   }, [])
 
-  const openDetail = useCallback((id: string) => {
-    setDetailItemId(id)
-    setDetailOpen(true)
-  }, [])
+  const navigate = useNavigate()
+  const openItem = useCallback(
+    (id: string) => navigate(`/admin/knowledge/items/${encodeURIComponent(id)}`),
+    [navigate],
+  )
 
   useImperativeHandle(ref, () => ({
     reload: load,
     create: () => { setEditing(null); setEditorOpen(true) },
-    openItem: (id) => { setDetailItemId(id); setDetailKey((k) => k + 1); setDetailOpen(true) },
-  }), [load])
+    openItem,
+  }), [load, openItem])
+
+  /** 行内动作需条目详情（列表行不含修订），先取详情再执行。 */
+  const withItemDetail = async (row: ItemView, act: (detail: ItemDetail) => Promise<void> | void) => {
+    setRowBusyId(row.id)
+    try {
+      const d = await getItem(row.id)
+      await act(d)
+    } catch (e) {
+      showError(e, '操作失败')
+    } finally {
+      setRowBusyId(null)
+    }
+  }
+
+  const findDraft = (d: ItemDetail) => d.revisions.find((r) => r.status === 'DRAFT') ?? null
+
+  const onEditRow = (row: ItemView) =>
+    void withItemDetail(row, (d) => {
+      const draft = findDraft(d)
+      if (!draft) {
+        message.warning('该条目暂无草稿修订')
+        return
+      }
+      setEditing(draft)
+      setEditorOpen(true)
+    })
+
+  const onSubmitRow = (row: ItemView) =>
+    void withItemDetail(row, async (d) => {
+      const draft = findDraft(d)
+      if (!draft) {
+        message.warning('该条目暂无草稿修订')
+        return
+      }
+      await submitItem(draft.id)
+      message.success('已提交审核')
+      load()
+    })
+
+  const onNewDraftRow = (row: ItemView) =>
+    void withItemDetail(row, async (d) => {
+      const latest = d.revisions[0]
+      if (!latest) {
+        message.warning('该条目暂无修订')
+        return
+      }
+      const r = await newItemDraft(latest.id)
+      message.success(`已创建第 ${r.revisionNo} 版草稿`)
+      load()
+    })
 
   const onSaved = (rev: ItemRevisionView | null) => {
     load()
-    if (rev) {
-      setDetailItemId(rev.itemId)
-      setDetailKey((k) => k + 1)
-      setDetailOpen(true)
-    }
+    if (rev) openItem(rev.itemId)
   }
 
   const columns: ColumnsType<ItemView> = [
     {
       title: '标题',
       dataIndex: 'title',
-      render: (v: string) => (
-        <Typography.Text ellipsis={{ tooltip: v }} style={{ maxWidth: 360 }}>
-          {v}
-        </Typography.Text>
+      render: (v: string, r) => (
+        <Typography.Link onClick={() => openItem(r.id)}>
+          <Typography.Text ellipsis={{ tooltip: v }} style={{ maxWidth: 360 }}>
+            {v}
+          </Typography.Text>
+        </Typography.Link>
       ),
     },
     {
@@ -143,11 +196,43 @@ export default function ItemsView({ ref }: { ref?: Ref<ItemsViewHandle> }) {
     {
       title: '操作',
       key: 'op',
-      width: 90,
+      width: 240,
       render: (_, r) => (
-        <Button type="link" style={{ padding: 0 }} onClick={() => openDetail(r.id)}>
-          详情
-        </Button>
+        <Space size={8}>
+          <Button type="link" style={{ padding: 0 }} onClick={() => openItem(r.id)}>
+            详情
+          </Button>
+          {r.status === 'DRAFT' && (
+            <Button
+              type="link"
+              style={{ padding: 0 }}
+              loading={rowBusyId === r.id}
+              onClick={() => onEditRow(r)}
+            >
+              编辑
+            </Button>
+          )}
+          {r.status === 'DRAFT' && canReview && (
+            <Button
+              type="link"
+              style={{ padding: 0 }}
+              loading={rowBusyId === r.id}
+              onClick={() => onSubmitRow(r)}
+            >
+              提交审核
+            </Button>
+          )}
+          {r.status !== 'DRAFT' && (
+            <Button
+              type="link"
+              style={{ padding: 0 }}
+              loading={rowBusyId === r.id}
+              onClick={() => onNewDraftRow(r)}
+            >
+              新建修订
+            </Button>
+          )}
+        </Space>
       ),
     },
   ]
@@ -202,18 +287,6 @@ export default function ItemsView({ ref }: { ref?: Ref<ItemsViewHandle> }) {
             />
           ),
         }}
-      />
-
-      <ItemDetailDrawer
-        key={detailKey}
-        itemId={detailItemId}
-        open={detailOpen}
-        onClose={() => setDetailOpen(false)}
-        onEditDraft={(rev) => {
-          setEditing(rev)
-          setEditorOpen(true)
-        }}
-        onChanged={load}
       />
 
       <ItemEditorDrawer
