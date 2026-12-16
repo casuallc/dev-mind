@@ -4,7 +4,7 @@
 // 内联用法：<ErrorAlert error={e} title="加载失败" />；弹窗用法见 shared/utils/showError。
 import React, { useState } from 'react'
 import { Alert, Button, Collapse, message, Tooltip } from 'antd'
-import { CopyOutlined, FullscreenExitOutlined, FullscreenOutlined } from '@ant-design/icons'
+import { ColumnWidthOutlined, CopyOutlined, FullscreenExitOutlined, FullscreenOutlined } from '@ant-design/icons'
 import { isApiRequestError } from '../api/error'
 import { fmtTime } from '../utils/format'
 import { copyText } from '../utils/clipboard'
@@ -33,6 +33,8 @@ const ErrorAlert: React.FC<ErrorAlertProps> = ({ error, title, style, onMaximize
 
   const [maximized, setMaximized] = useState(false)
   const [stackOpen, setStackOpen] = useState(false)
+  // 堆栈默认自动换行（弹窗宽度内看全长行），可切换横向滚动保持原始行结构
+  const [stackWrap, setStackWrap] = useState(true)
 
   const metaLines: string[] = []
   if (apiErr) metaLines.push(`HTTP ${apiErr.status}`)
@@ -101,8 +103,19 @@ const ErrorAlert: React.FC<ErrorAlertProps> = ({ error, title, style, onMaximize
       description={
         <>
           {metaLines.length > 0 && (
-            <div style={{ color: '#666', fontSize: 12, marginBottom: stackTrace ? 8 : 0 }}>
-              {metaLines.join('　·　')}
+            <div
+              style={{
+                display: 'flex',
+                flexWrap: 'wrap',
+                gap: '2px 16px',
+                color: '#666',
+                fontSize: 12,
+                marginBottom: stackTrace ? 8 : 0,
+              }}
+            >
+              {metaLines.map((line) => (
+                <span key={line}>{line}</span>
+              ))}
             </div>
           )}
           {stackTrace && (
@@ -115,22 +128,36 @@ const ErrorAlert: React.FC<ErrorAlertProps> = ({ error, title, style, onMaximize
                   key: 'stack',
                   label: '异常堆栈（本地排错信息）',
                   extra: (
-                    <Tooltip title="复制堆栈">
-                      <Button
-                        size="small"
-                        type="text"
-                        icon={<CopyOutlined />}
-                        onClick={(e) => {
-                          e.stopPropagation()
-                          void handleCopy(stackTrace, '堆栈')
-                        }}
-                      />
-                    </Tooltip>
+                    <div style={{ display: 'flex', gap: 0 }}>
+                      <Tooltip title={stackWrap ? '切换为横向滚动（保持原始行结构）' : '切换为自动换行'}>
+                        <Button
+                          size="small"
+                          type="text"
+                          icon={<ColumnWidthOutlined />}
+                          onClick={(e) => {
+                            e.stopPropagation()
+                            setStackWrap((prev) => !prev)
+                          }}
+                        />
+                      </Tooltip>
+                      <Tooltip title="复制堆栈">
+                        <Button
+                          size="small"
+                          type="text"
+                          icon={<CopyOutlined />}
+                          onClick={(e) => {
+                            e.stopPropagation()
+                            void handleCopy(stackTrace, '堆栈')
+                          }}
+                        />
+                      </Tooltip>
+                    </div>
                   ),
                   children: (
                     <StackTraceView
                       stackTrace={stackTrace}
                       maxHeight={maximized ? 'calc(100vh - 280px)' : 320}
+                      wrap={stackWrap}
                     />
                   ),
                 },
