@@ -4,6 +4,7 @@
 import React, { useMemo, useState } from 'react'
 import { Button, Modal, Popover, Spin, message } from 'antd'
 import { CopyOutlined, AlignLeftOutlined, FullscreenOutlined, FullscreenExitOutlined } from '@ant-design/icons'
+import { copyText } from '../utils/clipboard'
 
 export interface CopyableLongTextProps {
   /** 要展示的文本内容 */
@@ -90,22 +91,6 @@ const formatByFileType = (content: string, fileType: string): string | null => {
 const isFormattableType = (fileType: string): boolean => {
   const normalized = normalizeFileType(fileType)
   return normalized === 'JSON' || normalized === 'XML'
-}
-
-const copyText = async (content: string): Promise<void> => {
-  try {
-    await navigator.clipboard.writeText(content)
-  } catch {
-    // 非安全上下文（如 http 局域网访问）clipboard API 不可用，退化为 execCommand
-    const ta = document.createElement('textarea')
-    ta.value = content
-    ta.style.position = 'fixed'
-    ta.style.opacity = '0'
-    document.body.appendChild(ta)
-    ta.select()
-    document.execCommand('copy')
-    document.body.removeChild(ta)
-  }
 }
 
 const CopyableLongText: React.FC<CopyableLongTextProps> = ({
