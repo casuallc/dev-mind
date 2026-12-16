@@ -1,6 +1,6 @@
 // 异常堆栈展示：按行渲染并分级着色——首行异常摘要与 Caused by 链红色高亮、
 // 应用包帧（com.devmind）加粗便于定位业务代码、第三方框架帧弱化；
-// 等宽字体 + 横向滚动保持堆栈对齐，避免折行破坏阅读。
+// 等宽字体，默认自动换行，可切换横向滚动保持原始行结构。
 import React, { useMemo } from 'react'
 
 /** 应用基础包名：该包下的堆栈帧是业务代码，排错时最需要关注 */
@@ -45,15 +45,21 @@ export interface StackTraceViewProps {
   stackTrace: string
   /** 可视区最大高度，超出滚动；弹窗最大化时由外层传更大值 */
   maxHeight?: number | string
+  /**
+   * 是否自动换行。true（默认）长行折行展示无需横向滚动；
+   * false 保持原始行结构横向滚动，便于对照堆栈缩进。
+   */
+  wrap?: boolean
 }
 
-const StackTraceView: React.FC<StackTraceViewProps> = ({ stackTrace, maxHeight = 320 }) => {
+const StackTraceView: React.FC<StackTraceViewProps> = ({ stackTrace, maxHeight = 320, wrap = true }) => {
   const lines = useMemo(() => classifyLines(stackTrace), [stackTrace])
   return (
     <div
       style={{
         maxHeight,
         overflow: 'auto',
+        overflowX: wrap ? 'hidden' : 'auto',
         background: '#fafafa',
         border: '1px solid #f0f0f0',
         borderRadius: 6,
@@ -69,7 +75,8 @@ const StackTraceView: React.FC<StackTraceViewProps> = ({ stackTrace, maxHeight =
           key={i}
           style={{
             ...KIND_STYLE[line.kind],
-            whiteSpace: 'pre',
+            whiteSpace: wrap ? 'pre-wrap' : 'pre',
+            wordBreak: wrap ? 'break-all' : 'normal',
             tabSize: 4,
           }}
         >
