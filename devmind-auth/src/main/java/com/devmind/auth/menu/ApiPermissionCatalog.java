@@ -159,6 +159,8 @@ public final class ApiPermissionCatalog {
             // 服务层再按作者/审核人/ADMIN 收口
             rule("DELETE", "/api/knowledge-ingest/item-revisions/*", "admin.knowledge.action.review"),
             rule("DELETE", "/api/knowledge-ingest/items/*", "admin.knowledge.action.review"),
+            // FR-23 分析运行删除刻意不登记：创建人可能仅有贡献/资料读权限（多资料分析无 API 闸），
+            // 服务层按创建人本人或 manage-analysis 授权收口
 
             // ---------- 智能决策 ----------
             rule("POST", "/api/classify/instances", "admin.laya-instances.action.manage-instance"),

@@ -18,10 +18,13 @@ import com.devmind.knowledge.model.KnowledgeMaterialRevisionEntity;
 import com.devmind.knowledge.model.KnowledgeSubmissionEntity;
 import com.devmind.knowledge.plugin.KnowledgeAnalysisPlugin;
 import com.devmind.knowledge.plugin.KnowledgeAnalysisPluginRegistry;
+import com.devmind.knowledge.repo.KnowledgeAnalysisBatchItemRepository;
 import com.devmind.knowledge.repo.KnowledgeAnalysisRunRepository;
 import com.devmind.knowledge.repo.KnowledgeAnalysisStepRunRepository;
 import com.devmind.knowledge.repo.KnowledgeAnalysisTemplateRepository;
 import com.devmind.knowledge.repo.KnowledgeAnalysisTemplateVersionRepository;
+import com.devmind.knowledge.repo.KnowledgeArtifactRepository;
+import com.devmind.knowledge.repo.KnowledgeItemRevisionRepository;
 import com.devmind.knowledge.repo.KnowledgeMaterialRevisionRepository;
 import com.devmind.knowledge.repo.KnowledgeRevisionContentTypeRepository;
 import com.devmind.knowledge.repo.KnowledgeRevisionDomainRepository;
@@ -74,6 +77,10 @@ public class KnowledgeAnalysisRunService {
     private final KnowledgeAuditService audit;
     private final KnowledgeArtifactService artifacts;
     private final KnowledgeAnalysisExecutionService executionService;
+    private final KnowledgeItemRevisionRepository itemRevisions;
+    private final KnowledgeAnalysisBatchItemRepository batchItems;
+    private final KnowledgeArtifactRepository artifactRepo;
+    private final KnowledgeAuthorizationService authorization;
     private final ObjectMapper mapper;
 
     public KnowledgeAnalysisRunService(KnowledgeAnalysisTemplateRepository templates,
@@ -90,6 +97,10 @@ public class KnowledgeAnalysisRunService {
                                        KnowledgeAuditService audit,
                                        KnowledgeArtifactService artifacts,
                                        KnowledgeAnalysisExecutionService executionService,
+                                       KnowledgeItemRevisionRepository itemRevisions,
+                                       KnowledgeAnalysisBatchItemRepository batchItems,
+                                       KnowledgeArtifactRepository artifactRepo,
+                                       KnowledgeAuthorizationService authorization,
                                        ObjectMapper mapper) {
         this.templates = templates;
         this.versions = versions;
@@ -105,6 +116,10 @@ public class KnowledgeAnalysisRunService {
         this.audit = audit;
         this.artifacts = artifacts;
         this.executionService = executionService;
+        this.itemRevisions = itemRevisions;
+        this.batchItems = batchItems;
+        this.artifactRepo = artifactRepo;
+        this.authorization = authorization;
         this.mapper = mapper;
     }
 
@@ -568,6 +583,63 @@ public class KnowledgeAnalysisRunService {
                 "revision=" + run.getRevisionId() + " template=" + run.getTemplateKey());
         executionService.scheduleAfterCommit(runId);
         return toView(run);
+    }
+
+    // ---------------- 删除（FR-23） ----------------
+
+    /**
+     * FR-23 删除分析运行：终态（SUCCEEDED/FAILED/SKIPPED）运行可由创建人本人或持有
+     * manage-analysis 授权的管理员删除；QUEUED/RUNNING 409。被回流草稿上游
+     * （保住 FR-15 追溯链）、批次台账或资料修订当前选链指针引用的运行 409 并说明引用方；
+     * 其他步骤指向被删步骤的指纹复用引用置空降级。级联删除步骤执行行与 ANALYSIS_STEP
+     * 产物；整体事务包裹，部分失败回滚。无权删除按 404 处理（不泄露存在性）。
+     */
+    @Transactional
+    public void deleteRun(String runId) {
+        KnowledgeAnalysisRunEntity run = runs.findById(runId)
+                .orElseThrow(() -> new DevMindException(ErrorCode.NOT_FOUND, "分析任务不存在: " + runId));
+        String actor = identityService.currentActor();
+        boolean allowed = actor.equals(run.getCreatedBy()) || authorization.canManageAnalysis();
+        if (!allowed) {
+            audit.record(actor, "analysis-run", runId, "DELETE", false, "ACL_DENY");
+            throw new DevMindException(ErrorCode.NOT_FOUND, "分析任务不存在或无权删除");
+        }
+        if (KnowledgeAnalysisRunEntity.STATUS_QUEUED.equals(run.getStatus())
+                || KnowledgeAnalysisRunEntity.STATUS_RUNNING.equals(run.getStatus())) {
+            throw new DevMindException(ErrorCode.CONFLICT,
+                    "分析任务正在排队或执行，不能删除: " + runId);
+        }
+        if (itemRevisions.existsByUpstreamAnalysisRunId(runId)) {
+            throw new DevMindException(ErrorCode.CONFLICT,
+                    "分析任务已被回流知识草稿引用（上游追溯链），不能删除: " + runId);
+        }
+        if (batchItems.existsByRunId(runId)) {
+            throw new DevMindException(ErrorCode.CONFLICT,
+                    "分析任务被批量分析批次台账引用，不能删除: " + runId);
+        }
+        if (revisions.existsByAnalysisRunId(runId)) {
+            throw new DevMindException(ErrorCode.CONFLICT,
+                    "分析任务是资料修订当前选链，请先重新选链再删除: " + runId);
+        }
+        List<String> stepIds = stepRuns.findByRunIdOrderByStepOrderAsc(runId).stream()
+                .map(KnowledgeAnalysisStepRunEntity::getId).toList();
+        if (!stepIds.isEmpty()) {
+            // 其他运行的复用来源指向被删步骤：置空降级为「来源已删除」，不阻塞删除
+            List<KnowledgeAnalysisStepRunEntity> references =
+                    stepRuns.findByReuseSourceStepRunIdIn(stepIds).stream()
+                            .filter(s -> !runId.equals(s.getRunId())).toList();
+            for (KnowledgeAnalysisStepRunEntity reference : references) {
+                reference.setReuseSourceStepRunId(null);
+            }
+            stepRuns.saveAll(references);
+            artifactRepo.deleteByStepRunIdIn(stepIds);
+        }
+        stepRuns.deleteByRunId(runId);
+        runs.delete(run);
+        audit.record(actor, "analysis-run", runId, "DELETE", true,
+                "revision=" + run.getRevisionId() + " template=" + run.getTemplateKey()
+                        + " steps=" + stepIds.size());
+        log.info("分析运行已删除: runId={} steps={} actor={}", runId, stepIds.size(), actor);
     }
 
     // ---------------- 视图 / 工具 ----------------
