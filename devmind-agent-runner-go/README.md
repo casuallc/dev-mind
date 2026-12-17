@@ -33,6 +33,11 @@ go test ./...
 go run ./cmd/package-runner -version v0.1.0
 ```
 
+发布走 `scripts/build-dist.sh` 统一打包：自动生成 `v<基线>-go<协议>.<构建戳>` 单调版本（协议号取
+`internal/protocol/control.go` 的 `CurrentVersion`），六平台包产出到 `tmp/go-runner/release`
+并随分发包装进 `runner/go/`（`--skip-go-runner` 复用已有产物）；管理员再从包内取文件经
+「Agent 节点 → Runner 包」页面上传托管。只需 Go 发布包时仍可直接跑 package-runner。
+
 默认输出到 `../tmp/go-runner/release`。Windows 生成 ZIP，Linux 和 macOS 生成 tar.gz，均覆盖 amd64 和 arm64。归档包含 runner、对应平台的服务脚本、配置模板和许可证。全量构建还会生成 `devmind-agent-runner-go-<版本>-all.zip`，内含六个平台包和 `SHA256SUMS-<版本>.txt`，可在 Runner 包页一次上传更新全部槽位。可使用 `-target darwin/arm64` 等参数构建单个平台（单平台模式不生成汇总包），或用 `-output` 指定输出目录。
 
 开发时可以直接运行 `go build ./cmd/devmind-agent-runner-go`。本仓库验证时使用 `-o ../tmp/go-runner/<文件名>` 将二进制放到 `tmp/`。

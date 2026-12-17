@@ -40,6 +40,21 @@
     </files>
 
     <fileSets>
+        <!-- runner/go/：CAP-121 现役 Go runner 六平台发布包（scripts/build-dist.sh 经
+             cmd/package-runner 生成到 tmp/go-runner/release）；管理员在「Agent 节点 → Runner 包」
+             页从此处取包上传托管。all.zip 与六平台归档内容重复，不进包以控制体积 -->
+        <fileSet>
+            <directory>../tmp/go-runner/release</directory>
+            <outputDirectory>runner/go</outputDirectory>
+            <includes>
+                <include>devmind-agent-runner-go-*.tar.gz</include>
+                <include>devmind-agent-runner-go-*.zip</include>
+                <include>SHA256SUMS-*.txt</include>
+            </includes>
+            <excludes>
+                <exclude>*-all.zip</exclude>
+            </excludes>
+        </fileSet>
         <!-- ui/：前端构建产物（只外置，jar 内不含静态资源；需先 npm run build） -->
         <fileSet>
             <directory>../frontend/dist</directory>

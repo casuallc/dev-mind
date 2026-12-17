@@ -1,19 +1,22 @@
 #!/usr/bin/env bash
 # Build the Dev-Mind distribution package (tar.gz with bin/config/libs/ui/data).
 # Usage:
-#   scripts/build-dist.sh                  # frontend build + maven dist assembly
-#   scripts/build-dist.sh --skip-frontend  # reuse existing frontend/dist
-#   scripts/build-dist.sh --skip-changelog # 不打更新日志新条目（CAP-87 M4，默认自动生成）
+#   scripts/build-dist.sh                   # frontend build + go runner release + maven dist assembly
+#   scripts/build-dist.sh --skip-frontend   # reuse existing frontend/dist
+#   scripts/build-dist.sh --skip-go-runner  # reuse existing tmp/go-runner/release
+#   scripts/build-dist.sh --skip-changelog  # 不打更新日志新条目（CAP-87 M4，默认自动生成）
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
 SKIP_FRONTEND=0
+SKIP_GO_RUNNER=0
 SKIP_CHANGELOG=0
 for arg in "$@"; do
   case "$arg" in
     --skip-frontend) SKIP_FRONTEND=1 ;;
+    --skip-go-runner) SKIP_GO_RUNNER=1 ;;
     --skip-changelog) SKIP_CHANGELOG=1 ;;
-    *) echo "unknown argument: $arg (available: --skip-frontend / --skip-changelog)"; exit 1 ;;
+    *) echo "unknown argument: $arg (available: --skip-frontend / --skip-go-runner / --skip-changelog)"; exit 1 ;;
   esac
 done
 
@@ -44,6 +47,26 @@ if [ ! -d frontend/dist ]; then
   exit 1
 fi
 
+# Go runner 六平台发布包（CAP-121）：随分发包统一产出，assembly 收进 runner/go/
+# （历史 Java runner jar 保留在 runner/ 根供回滚）。版本沿用 v<基线>-go<协议>.<构建戳> 单调约定
+# （协议号取 internal/protocol/control.go 的 CurrentVersion，升协议自动跟随）。
+GO_RELEASE=tmp/go-runner/release
+if [ "$SKIP_GO_RUNNER" = "0" ]; then
+  command -v go >/dev/null 2>&1 || { echo "[dist] ERROR: 找不到 go（可用 --skip-go-runner 复用已有 $GO_RELEASE）" >&2; exit 1; }
+  GO_PROTO=$(grep -oE 'CurrentVersion = [0-9]+' devmind-agent-runner-go/internal/protocol/control.go | grep -oE '[0-9]+')
+  [ -n "$GO_PROTO" ] || { echo "[dist] ERROR: 无法从 control.go 解析 protocol.CurrentVersion" >&2; exit 1; }
+  BASE_VERSION=$(mvn help:evaluate -Dexpression=project.version -q -DforceStdout)
+  BASE_VERSION=${BASE_VERSION%-SNAPSHOT}
+  GO_VERSION="v${BASE_VERSION}-go${GO_PROTO}.$(date +%Y%m%d.%H%M)"
+  echo "[dist] building go runner release ($GO_VERSION, six platforms)..."
+  rm -rf "$GO_RELEASE"
+  (cd devmind-agent-runner-go && go run ./cmd/package-runner -version "$GO_VERSION" -output "../$GO_RELEASE")
+fi
+if ! ls "$GO_RELEASE"/devmind-agent-runner-go-*-linux-amd64.tar.gz >/dev/null 2>&1; then
+  echo "[dist] ERROR: $GO_RELEASE incomplete; run without --skip-go-runner first" >&2
+  exit 1
+fi
+
 echo "[dist] packaging (maven clean package, profile=dist, skip tests)..."
 # 安装包内置固定默认主密钥 data/auth.key（入库的公开初始值，等价默认口令 admin/admin123；
 # 安装后务必 bin/dev-mind rotate-key 轮换为本机专属）。缺失说明仓库不完整，直接失败，禁静默打出无密钥包。
@@ -65,5 +88,5 @@ fi
 
 VERSION=$(mvn help:evaluate -Dexpression=project.version -q -DforceStdout)
 PKG="devmind-dist/target/devmind-${VERSION}.tar.gz"
-echo "[dist] done: $PKG"
+echo "[dist] done: $PKG (Go runner 包在包内 runner/go/，经「Agent 节点 → Runner 包」页面上传托管)"
 echo "[dist] deploy: tar xzf $PKG && cd devmind-${VERSION} && bin/dev-mind start   (or: sudo bin/dev-mind install)"
