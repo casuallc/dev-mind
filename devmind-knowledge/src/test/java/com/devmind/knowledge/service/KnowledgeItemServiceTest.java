@@ -66,7 +66,9 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /**
@@ -245,6 +247,34 @@ class KnowledgeItemServiceTest {
             Long id = inv.getArgument(0);
             return relationRows.stream().filter(r -> id.equals(r.getId())).findFirst();
         });
+        when(relations.findBySourceItemRevisionIdInOrTargetItemRevisionIdInOrderByIdAsc(
+                any(), any())).thenAnswer(inv -> relationRows.stream()
+                .filter(r -> ((java.util.Collection<String>) inv.getArgument(0))
+                        .contains(r.getSourceItemRevisionId())
+                        || ((java.util.Collection<String>) inv.getArgument(1))
+                        .contains(r.getTargetItemRevisionId()))
+                .toList());
+        doAnswer(inv -> {
+            relationRows.removeAll(inv.getArgument(0));
+            return null;
+        }).when(relations).deleteAll(any());
+        doAnswer(inv -> {
+            grantRows.removeIf(g -> g.getItemRevisionId().equals(inv.getArgument(0)));
+            return null;
+        }).when(itemGrants).deleteByItemRevisionId(anyString());
+        doAnswer(inv -> {
+            revisionMap.remove(((KnowledgeItemRevisionEntity) inv.getArgument(0)).getId());
+            return null;
+        }).when(revisions).delete(any());
+        doAnswer(inv -> {
+            ((Iterable<KnowledgeItemRevisionEntity>) inv.getArgument(0))
+                    .forEach(r -> revisionMap.remove(r.getId()));
+            return null;
+        }).when(revisions).deleteAll(any());
+        doAnswer(inv -> {
+            itemMap.remove(((KnowledgeItemEntity) inv.getArgument(0)).getId());
+            return null;
+        }).when(items).delete(any());
 
         when(domains.findById(anyString())).thenAnswer(inv -> {
             String code = inv.getArgument(0);
@@ -589,6 +619,147 @@ class KnowledgeItemServiceTest {
         ItemGrantView revoked = service.revokeGrant(revision.getId(), first.id(), "离岗");
         assertThat(revoked.status()).isEqualTo(KnowledgeItemGrantEntity.STATUS_REVOKED);
         assertThat(grantRows.get(0).getRevokeReason()).isEqualTo("离岗");
+    }
+
+    // ---------------- 删除（FR-22） ----------------
+
+    @Test
+    void deleteDraftRevisionCascadesAndRemovesEmptyItem() {
+        service.create(guideRequest("VERSION"));
+        KnowledgeItemRevisionEntity revision = onlyRevision();
+        String itemId = revision.getItemId();
+
+        service.deleteRevision(revision.getId());
+
+        assertThat(revisionMap).isEmpty();
+        assertThat(itemMap).isEmpty();
+        assertThat(domainRows).isEmpty();
+        assertThat(typeRows).isEmpty();
+        assertThat(evidenceRows).isEmpty();
+        assertThat(applicabilityRows).isEmpty();
+        verify(audit).record(eq("alice"), eq("knowledge-item-revision"), eq(revision.getId()),
+                eq("DELETE"), eq(true), eq(itemId));
+    }
+
+    @Test
+    void deleteDraftRevisionKeepsPublishedSiblingAndRestoresItemStatus() {
+        service.create(guideRequest("VERSION"));
+        KnowledgeItemRevisionEntity first = onlyRevision();
+        service.submit(first.getId());
+        service.review(first.getId(), new ReviewRequest("PUBLISH", null));
+        service.createDraftFrom(first.getId());
+        KnowledgeItemRevisionEntity draft = revisionMap.values().stream()
+                .filter(r -> r.getRevisionNo() == 2).findFirst().orElseThrow();
+
+        service.deleteRevision(draft.getId());
+
+        assertThat(revisionMap).hasSize(1);
+        KnowledgeItemEntity item = itemMap.get(first.getItemId());
+        assertThat(item.getStatus()).isEqualTo(KnowledgeItemStatus.PUBLISHED);
+        // 修订号不复用：latestRevisionNo 保持已分配过的最大值
+        assertThat(item.getLatestRevisionNo()).isEqualTo(2);
+        assertThat(item.getCurrentPublishedRevisionId()).isEqualTo(first.getId());
+        // 仅草稿挂接被清理，已发布修订的证据保留
+        assertThat(evidenceRows).allMatch(e -> e.getItemRevisionId().equals(first.getId()));
+    }
+
+    @Test
+    void deletePublishedOrPendingRevisionIsRejected() {
+        service.create(guideRequest("VERSION"));
+        KnowledgeItemRevisionEntity revision = onlyRevision();
+        service.submit(revision.getId());
+        assertThatThrownBy(() -> service.deleteRevision(revision.getId()))
+                .isInstanceOf(DevMindException.class)
+                .extracting(e -> ((DevMindException) e).getErrorCode())
+                .isEqualTo(ErrorCode.CONFLICT);
+
+        service.review(revision.getId(), new ReviewRequest("PUBLISH", null));
+        assertThatThrownBy(() -> service.deleteRevision(revision.getId()))
+                .isInstanceOf(DevMindException.class)
+                .extracting(e -> ((DevMindException) e).getErrorCode())
+                .isEqualTo(ErrorCode.CONFLICT);
+        assertThat(revisionMap).hasSize(1);
+    }
+
+    @Test
+    void archivedRevisionDeletableByReviewer() {
+        service.create(guideRequest("VERSION"));
+        KnowledgeItemRevisionEntity revision = onlyRevision();
+        service.submit(revision.getId());
+        service.review(revision.getId(), new ReviewRequest("PUBLISH", null));
+        service.review(revision.getId(), new ReviewRequest("ARCHIVE", "下线"));
+        assertThat(revision.getStatus()).isEqualTo(KnowledgeItemStatus.ARCHIVED);
+
+        service.deleteRevision(revision.getId());
+
+        assertThat(revisionMap).isEmpty();
+        assertThat(itemMap).isEmpty();
+    }
+
+    @Test
+    void deleteDraftByNonAuthorNonReviewerIsNotFound() {
+        service.create(guideRequest("VERSION"));
+        KnowledgeItemRevisionEntity revision = onlyRevision();
+        when(itemAuthorization.canEdit(any())).thenReturn(false);
+        when(itemAuthorization.canReview(any())).thenReturn(false);
+
+        assertThatThrownBy(() -> service.deleteRevision(revision.getId()))
+                .isInstanceOf(DevMindException.class)
+                .extracting(e -> ((DevMindException) e).getErrorCode())
+                .isEqualTo(ErrorCode.NOT_FOUND);
+        assertThat(revisionMap).hasSize(1);
+    }
+
+    @Test
+    void deleteRevisionCascadesRelationsOnBothSides() {
+        service.create(guideRequest("VERSION"));
+        KnowledgeItemRevisionEntity first = onlyRevision();
+        service.submit(first.getId());
+        service.review(first.getId(), new ReviewRequest("PUBLISH", null));
+
+        service.create(guideRequest("VERSION"));
+        KnowledgeItemRevisionEntity second = revisionMap.values().stream()
+                .filter(r -> !r.getId().equals(first.getId())).findFirst().orElseThrow();
+        service.proposeRelation(second.getId(),
+                new RelationRequest(first.getId(), "SUPPLEMENT", null, null, "补充"));
+        assertThat(relationRows).hasSize(1);
+
+        // 删除关系源（草稿）：关系行随删，目标（已发布）不受影响
+        service.deleteRevision(second.getId());
+        assertThat(relationRows).isEmpty();
+        assertThat(revisionMap).containsKey(first.getId());
+    }
+
+    @Test
+    void deleteItemCascadesAllDeletableRevisions() {
+        service.create(guideRequest("VERSION"));
+        KnowledgeItemRevisionEntity revision = onlyRevision();
+        String itemId = revision.getItemId();
+
+        service.deleteItem(itemId);
+
+        assertThat(itemMap).isEmpty();
+        assertThat(revisionMap).isEmpty();
+        assertThat(evidenceRows).isEmpty();
+        verify(audit).record(eq("alice"), eq("knowledge-item"), eq(itemId),
+                eq("DELETE"), eq(true), eq("revisions=1"));
+    }
+
+    @Test
+    void deleteItemWithPublishedOrPendingRevisionIsRejected() {
+        service.create(guideRequest("VERSION"));
+        KnowledgeItemRevisionEntity revision = onlyRevision();
+        service.submit(revision.getId());
+        assertThatThrownBy(() -> service.deleteItem(revision.getItemId()))
+                .isInstanceOf(DevMindException.class)
+                .extracting(e -> ((DevMindException) e).getErrorCode())
+                .isEqualTo(ErrorCode.CONFLICT);
+
+        service.review(revision.getId(), new ReviewRequest("PUBLISH", null));
+        assertThatThrownBy(() -> service.deleteItem(revision.getItemId()))
+                .isInstanceOf(DevMindException.class)
+                .hasMessageContaining("PUBLISHED");
+        assertThat(revisionMap).hasSize(1);
     }
 
     // ---------------- 帮助 ----------------

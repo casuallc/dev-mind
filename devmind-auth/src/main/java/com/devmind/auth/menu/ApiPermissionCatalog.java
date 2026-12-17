@@ -155,6 +155,10 @@ public final class ApiPermissionCatalog {
             rule("POST", "/api/knowledge-ingest/item-revisions/*/grants", "admin.knowledge.action.manage-grant"),
             rule("DELETE", "/api/knowledge-ingest/item-revisions/*/grants/*",
                     "admin.knowledge.action.manage-grant"),
+            // FR-22 条目删除：API 层要审核发布权限（条目作者必经 POST /items，同口径），
+            // 服务层再按作者/审核人/ADMIN 收口
+            rule("DELETE", "/api/knowledge-ingest/item-revisions/*", "admin.knowledge.action.review"),
+            rule("DELETE", "/api/knowledge-ingest/items/*", "admin.knowledge.action.review"),
 
             // ---------- 智能决策 ----------
             rule("POST", "/api/classify/instances", "admin.laya-instances.action.manage-instance"),

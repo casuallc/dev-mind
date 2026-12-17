@@ -386,6 +386,129 @@ public class KnowledgeItemService {
         return views.revision(revision, true);
     }
 
+    // ---------------- 删除（FR-22） ----------------
+
+    /**
+     * FR-22 删除修订：DRAFT（含被退回后回到草稿）可由作者、审核人或 ADMIN 删除；
+     * ARCHIVED 仅审核人/ADMIN 可删；PUBLISHED 任何角色不可删（发布即留痕，下线走归档），
+     * PENDING_REVIEW 须先退回为草稿。级联清理分类挂接、适用性、证据、结论授权与关系行；
+     * 最后一个修订删除后条目行随删，不留空壳。整体事务包裹，部分失败回滚。
+     */
+    @Transactional
+    public void deleteRevision(String revisionId) {
+        KnowledgeItemRevisionEntity revision = requireRevision(revisionId);
+        KnowledgeItemEntity item = requireItem(revision.getItemId());
+        synchronized (lockFor(item.getId())) {
+            ensureRevisionDeletable(revision);
+            cascadeDeleteRevision(revision);
+            revisions.delete(revision);
+            List<KnowledgeItemRevisionEntity> remaining =
+                    revisions.findByItemIdOrderByRevisionNoDesc(item.getId());
+            if (remaining.isEmpty()) {
+                items.delete(item);
+                audit.record(authorization.actor(), "knowledge-item", item.getId(), "DELETE", true,
+                        "lastRevision=" + revisionId);
+            } else {
+                if (revision.getId().equals(item.getCurrentPublishedRevisionId())) {
+                    // 指针原本指向被删的归档修订：回指到剩余最新已发布修订，无则清空
+                    item.setCurrentPublishedRevisionId(remaining.stream()
+                            .filter(r -> KnowledgeItemStatus.PUBLISHED.equals(r.getStatus()))
+                            .map(KnowledgeItemRevisionEntity::getId)
+                            .findFirst().orElse(null));
+                }
+                item.setStatus(deriveStatus(remaining));
+                item.setUpdatedAt(Instant.now());
+                items.save(item);
+            }
+            audit.record(authorization.actor(), "knowledge-item-revision", revisionId, "DELETE", true,
+                    item.getId());
+        }
+    }
+
+    /**
+     * FR-22 条目级删除：条目下不存在 PUBLISHED/PENDING_REVIEW 修订时，级联删除全部修订与
+     * 挂接数据后条目行随删；存在已发布/待审核修订 409 并说明（发布留痕，须归档或退回）。
+     * 每个修订的删除权限与单条删除口径一致（草稿需作者/审核人/ADMIN，归档需审核人/ADMIN）。
+     */
+    @Transactional
+    public void deleteItem(String itemId) {
+        KnowledgeItemEntity item = requireItem(itemId);
+        synchronized (lockFor(item.getId())) {
+            List<KnowledgeItemRevisionEntity> all =
+                    revisions.findByItemIdOrderByRevisionNoDesc(itemId);
+            List<String> blocking = all.stream()
+                    .filter(r -> KnowledgeItemStatus.PUBLISHED.equals(r.getStatus())
+                            || KnowledgeItemStatus.PENDING_REVIEW.equals(r.getStatus()))
+                    .map(r -> "第" + r.getRevisionNo() + "版(" + r.getStatus() + ")")
+                    .toList();
+            if (!blocking.isEmpty()) {
+                throw new DevMindException(ErrorCode.CONFLICT,
+                        "条目存在已发布/待审核修订，不可删除: " + String.join("、", blocking));
+            }
+            for (KnowledgeItemRevisionEntity revision : all) {
+                ensureRevisionDeletable(revision);
+            }
+            for (KnowledgeItemRevisionEntity revision : all) {
+                cascadeDeleteRevision(revision);
+            }
+            revisions.deleteAll(all);
+            items.delete(item);
+            audit.record(authorization.actor(), "knowledge-item", itemId, "DELETE", true,
+                    "revisions=" + all.size());
+        }
+    }
+
+    /** 删除权限与状态闸门：状态不满足抛 409，无权限记审计后按 404 处理（不泄露存在性）。 */
+    private void ensureRevisionDeletable(KnowledgeItemRevisionEntity revision) {
+        switch (revision.getStatus()) {
+            case KnowledgeItemStatus.PUBLISHED -> throw new DevMindException(ErrorCode.CONFLICT,
+                    "已发布修订不可删除，请通过归档下线");
+            case KnowledgeItemStatus.PENDING_REVIEW -> throw new DevMindException(ErrorCode.CONFLICT,
+                    "待审核修订须先退回为草稿再删除");
+            case KnowledgeItemStatus.DRAFT -> {
+                if (!itemAuthorization.canEdit(revision) && !itemAuthorization.canReview(revision)) {
+                    deny(revision, "DELETE");
+                    throw notFound();
+                }
+            }
+            case KnowledgeItemStatus.ARCHIVED -> {
+                if (!itemAuthorization.canReview(revision)) {
+                    deny(revision, "DELETE");
+                    throw notFound();
+                }
+            }
+            default -> throw new DevMindException(ErrorCode.CONFLICT,
+                    "未知修订状态: " + revision.getStatus());
+        }
+    }
+
+    /** 修订级联删除：分类挂接（含 AI 建议行）、适用性、证据、结论授权、双向关系行。 */
+    private void cascadeDeleteRevision(KnowledgeItemRevisionEntity revision) {
+        String revisionId = revision.getId();
+        revisionDomains.deleteByItemRevisionId(revisionId);
+        revisionContentTypes.deleteByItemRevisionId(revisionId);
+        applicability.deleteByItemRevisionId(revisionId);
+        evidences.deleteByItemRevisionId(revisionId);
+        itemGrants.deleteByItemRevisionId(revisionId);
+        relations.deleteAll(relations
+                .findBySourceItemRevisionIdInOrTargetItemRevisionIdInOrderByIdAsc(
+                        List.of(revisionId), List.of(revisionId)));
+    }
+
+    /** 删除修订后重推条目状态：已发布 > 待审核 > 草稿 > 已归档。 */
+    private static String deriveStatus(List<KnowledgeItemRevisionEntity> remaining) {
+        if (remaining.stream().anyMatch(r -> KnowledgeItemStatus.PUBLISHED.equals(r.getStatus()))) {
+            return KnowledgeItemStatus.PUBLISHED;
+        }
+        if (remaining.stream().anyMatch(r -> KnowledgeItemStatus.PENDING_REVIEW.equals(r.getStatus()))) {
+            return KnowledgeItemStatus.PENDING_REVIEW;
+        }
+        if (remaining.stream().anyMatch(r -> KnowledgeItemStatus.DRAFT.equals(r.getStatus()))) {
+            return KnowledgeItemStatus.DRAFT;
+        }
+        return KnowledgeItemStatus.ARCHIVED;
+    }
+
     // ---------------- 新草稿 / 关系 ----------------
 
     public ItemRevisionView createDraftFrom(String revisionId) {
