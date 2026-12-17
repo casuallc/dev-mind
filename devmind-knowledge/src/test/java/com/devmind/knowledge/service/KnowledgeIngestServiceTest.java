@@ -489,6 +489,15 @@ class KnowledgeIngestServiceTest {
     }
 
     @Test
+    void deleteMaterialRunsInsideTransaction() throws Exception {
+        // 派生 deleteBy 是「先查再删」，无事务时 Spring Data 抛
+        // "No EntityManager with actual transaction available"（500）；钉死 deleteMaterial 必须事务包裹。
+        assertThat(KnowledgeIngestService.class.getMethod("deleteMaterial", String.class)
+                .getAnnotation(org.springframework.transaction.annotation.Transactional.class))
+                .isNotNull();
+    }
+
+    @Test
     void deleteMaterialCascadesAndAudits() {
         ReceiptView receipt = service.submit(text("k1", "# 标题\n正文", "R1", null));
         doReturn(true).when(authorization).canManageMaterial(any());
