@@ -68,7 +68,7 @@ agent-runner 节点（Go 单二进制，可 Windows 服务/systemd/launchd 托�
 
 ### 3.4 知识
 
-**CAP-119 M0（FR-01～06）/ M1（FR-07/08）/ M2 FR-10～15 / M3 FR-16～19 已交付（2026-12-09）**：旧知识库（CAP-04/44/45/46/84/85/86/92 的多库容器、Tika 摄入、Lucene BM25 检索、飞书导入、分诊与绑定问答）已于 de3b8ea6 随旧 `devmind-knowledge` 删除，`kb_*` 表与源文件只读留档。重建的 `devmind-knowledge` 落地 FR-01～06（见 [CAP-119](../capabilities/CAP-119-knowledge-collection-analysis.md)）：
+**CAP-119 M0（FR-01～06）/ M1（FR-07/08）/ M2 FR-10～15 / M3 FR-16～19 / M4 FR-20/21 已交付（2026-12-09）/ M5 FR-22/23 已交付（2026-12-17）**：旧知识库（CAP-04/44/45/46/84/85/86/92 的多库容器、Tika 摄入、Lucene BM25 检索、飞书导入、分诊与绑定问答）已于 de3b8ea6 随旧 `devmind-knowledge` 删除，`kb_*` 表与源文件只读留档。重建的 `devmind-knowledge` 落地 FR-01～06（见 [CAP-119](../capabilities/CAP-119-knowledge-collection-analysis.md)）：
 
 - **统一接收**：`/api/knowledge-ingest`（JSON/文件），协议版本、幂等键与内容摘要判重；稳定原记录 ID 下的源修订重放/追加/异内容异常，无源修订号时 A→B→A 保留新修订；接收回执在资料、修订、解析产物落库后返回。
 - **托管原件**：文件原件复用 CAP-32 `AttachmentStore`，经 `AttachmentReferenceGuard` 收敛列表/元数据/`/raw`/删除/清理路径；知识网关鉴权后读取原件，未授权一律 404。
@@ -102,6 +102,8 @@ agent-runner 节点（Go 单二进制，可 Windows 服务/systemd/launchd 托�
 **M4 FR-20 已交付（2026-12-09）**：扩展采集渠道——`link/1` 链接采集插件（HTML 转 Markdown 登记、ETag 作源修订号、`allowedHosts` 清单校验重定向与实际目标、跳清单外主机逐项预失败、凭据走 FR-07 SECRET 受控配置）与 `dir/1` 目录采集插件（相对路径游标、格式白名单、递归、单文件大小上限逐项预失败、删除后重试续跑、重放幂等不产重复修订），统一复用 FR-08 原件/修订/游标/失败语义，配置界面提供连接测试、范围预览与运行状态。对话转草稿：common 新增 `ChatTranscriptProvider` SPI（chat 模块实现，仅暴露 user/assistant 非空正文），知识模块新增 `GET /chat-transcripts`（仅本人清单）/`GET /chat-transcripts/{chatId}`（本人或管理员，他人 404）/`POST /chat-drafts`；勾选消息+已确认结论转草稿，草稿恒待核实，溯源列 `upstream_chat_id` + `upstream_chat_seqs_json`（可空加列）写入修订并随复制继承，seq 必须是会话流水子集（清单外/空选 400、上限 200 条）；前端审核发布页「对话转草稿」抽屉 + 详情页来源会话展示。来源撤回/撤权信号接入 FR-09 收敛复核随 FR-09 顺延；Wiki/订阅渠道待交付。E2E `knowledge-link-collect`、`knowledge-dir-collect`、`knowledge-chat-draft`。
 
 **M4 FR-21 已交付（2026-12-09）**：组合检索与权限化知识输出——`GET /knowledge-ingest/search` 关键字改为可选（全空条件 400），新增 `kind`/`domain`/`contentType`/`product`/`version`/`env`/`sourceId`/`status` 组合筛选（AND 关系）；`product`/`version`/`env` 只作用于条目适用性明细（EQ/IN/RANGE/ALL，维度无明细=未声明不命中，未知不等于通用，版本区间数字分段比较含端点），`sourceId` SQL 预过滤资料候选，`status` 按资料/条目两侧口径生效（空各自默认 ACTIVE/PUBLISHED）。条目候选默认走已发布指针，其余状态按修订取每条目最新并去重，权限逐命中实时校验；条目命中返回适用性摘要，前端检索页新增筛选栏。权限化知识输出：common 新增 `PublishedKnowledgeProvider` SPI（下游经 `ObjectProvider` 探测，缺席按无命中降级），按指定操作者检索经授权的已发布知识，命中含分类编码与适用性摘要，证据位置（资料修订+定位）仅在证据可见时随命中返回，条件全空返回空清单、limit 钳制 1～100（缺省 20）。实测规模沿用 DB 过滤未引入 Lucene/FTS。E2E `knowledge-combined-search`。
+
+**M5 FR-22/23 已交付（2026-12-17）**：生命周期删除——`DELETE /item-revisions/{id}`（DRAFT 修订作者/审核人/ADMIN 可删，ARCHIVED 审核人/ADMIN，PENDING_REVIEW 须先退回、PUBLISHED 任何角色 409 守住发布即留痕）与 `DELETE /items/{id}`（条目下无 PUBLISHED/PENDING_REVIEW 修订时级联删除全部修订、分类挂接、适用性明细、证据、结论授权与双向关系行，最后修订删除后条目行随删不留空壳；条目状态按剩余修订重推导并重指 `current_published_revision_id`，`latest_revision_no` 保持高水位不复用），整体事务包裹并写审计 DELETE。`DELETE /analysis-runs/{id}`：终态（SUCCEEDED/FAILED/SKIPPED）可删、QUEUED/RUNNING 409；被回流草稿上游、批次台账、资料修订当前选链指针引用的运行 409 并指明引用方；其他运行步骤的 `reuse_source_step_run_id` 指向被删步骤时置空降级不阻塞；级联步骤执行行与 `artifact_type=ANALYSIS_STEP` 产物。运行删除由创建人本人或持 `admin.knowledge.action.manage-analysis` 管理员执行，非创建人无管理授权按 404（审计 ACL_DENY），该端点刻意不登记 API 权限目录、授权在服务层收口。前端知识库列表（草稿条目行删除）、条目详情（删除修订/删除条目）与资料详情分析链页签（终态运行删除）补删除入口。E2E `knowledge-item-delete`、`knowledge-analysis-run-delete`。
 
 M1.1 首个业务增量来源按 CAP-119 规划推进；问答与场景的知识注入尚未恢复。
 
