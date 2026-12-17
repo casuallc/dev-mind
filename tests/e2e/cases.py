@@ -4571,6 +4571,142 @@ exit 1
         self.assertEqual("PUBLISHED", item["item"]["status"])
         self.assertEqual(draft["id"], item["item"]["currentPublishedRevisionId"])
 
+    def test_knowledge_item_delete(self):
+        """CAP-119 FR-22：知识条目删除——草稿修订可删且删除最后一版连条目一并移除；
+        待审核须先退回、已发布永不删（走归档）；新草稿删除后条目回到已发布且修订号
+        不复用；已归档修订可删；条目级删除要求无已发布/待审核修订并级联关系行。"""
+        token = "E2E-KN-DEL-" + uuid.uuid4().hex[:8].upper()
+        receipt = self._kn_submit(token + "-m1", token + " 证据资料",
+                                  f"# 证据\n\n{token} 证据原文。\n")
+        rev_id = receipt["revisionId"]
+
+        # 草稿修订可删；删除最后一版修订连条目一并移除
+        created = self._kn_item(token + " 草稿条目", token + " 草稿结论",
+                                evidence=[self._kn_evidence(rev_id, quote=token + " 证据原文。")])
+        item_id = created["item"]["id"]
+        draft_id = created["revisions"][0]["id"]
+        self.api.request("DELETE", f"/knowledge-ingest/item-revisions/{draft_id}")
+        self.api.request("GET", "/knowledge-ingest/items/" + item_id, expected=404)
+
+        # 待审核修订删除 409，退回为草稿后可删；条目级删除同样被待审核阻断
+        created = self._kn_item(token + " 流程条目", token + " 流程结论",
+                                evidence=[self._kn_evidence(rev_id, quote=token + " 证据原文。")])
+        item_id = created["item"]["id"]
+        irev_id = created["revisions"][0]["id"]
+        self.api.request("POST", f"/knowledge-ingest/item-revisions/{irev_id}/submit")
+        self.api.request("DELETE", f"/knowledge-ingest/item-revisions/{irev_id}", expected=409)
+        self.api.request("DELETE", "/knowledge-ingest/items/" + item_id, expected=409)
+        self.api.request("POST", f"/knowledge-ingest/item-revisions/{irev_id}/review",
+                         {"action": "RETURN", "comment": token + " 退回后再删"})
+        self.api.request("DELETE", f"/knowledge-ingest/item-revisions/{irev_id}")
+        self.api.request("GET", "/knowledge-ingest/items/" + item_id, expected=404)
+
+        # 已发布修订永不删；新草稿删除后条目回到已发布，修订号不复用
+        created = self._kn_item(
+            token + " 发布条目", token + " 发布结论",
+            evidence=[self._kn_evidence(rev_id, quote=token + " 证据原文。")],
+            applicability=[{"dimension": "VERSION", "operator": "EQ", "value": "E2E",
+                            "startValue": None, "endValue": None, "unit": None,
+                            "confirmed": True}])
+        item_id = created["item"]["id"]
+        irev_id = created["revisions"][0]["id"]
+        self._kn_publish(irev_id)
+        self.api.request("DELETE", f"/knowledge-ingest/item-revisions/{irev_id}", expected=409)
+        self.api.request("DELETE", "/knowledge-ingest/items/" + item_id, expected=409)
+        draft2 = self.api.request("POST", f"/knowledge-ingest/item-revisions/{irev_id}/drafts")
+        self.api.request("DELETE", f"/knowledge-ingest/item-revisions/{draft2['id']}")
+        detail = self.api.request("GET", "/knowledge-ingest/items/" + item_id)
+        self.assertEqual("PUBLISHED", detail["item"]["status"])
+        self.assertEqual(irev_id, detail["item"]["currentPublishedRevisionId"])
+        self.assertEqual(2, detail["item"]["latestRevisionNo"])
+        self.assertEqual([irev_id], [r["id"] for r in detail["revisions"]])
+
+        # 关系行随修订删除级联（源侧删除后目标侧不再残留）
+        created = self._kn_item(token + " 关系条目", token + " 关系结论",
+                                evidence=[self._kn_evidence(rev_id, quote=token + " 证据原文。")])
+        rel_draft = created["revisions"][0]["id"]
+        self.api.request("POST", f"/knowledge-ingest/item-revisions/{rel_draft}/relations",
+                         {"targetItemRevisionId": irev_id, "type": "SUPPLEMENT",
+                          "comment": token + " 补充"})
+        self.assertEqual(1, len(self.api.request(
+            "GET", f"/knowledge-ingest/items/{item_id}/relations")))
+        self.api.request("DELETE", f"/knowledge-ingest/item-revisions/{rel_draft}")
+        self.assertEqual([], self.api.request(
+            "GET", f"/knowledge-ingest/items/{item_id}/relations"))
+
+        # 归档后审核人可删修订；删后条目无已发布/待审核修订，条目级删除放行
+        archived = self.api.request(
+            "POST", f"/knowledge-ingest/item-revisions/{irev_id}/review",
+            {"action": "ARCHIVE", "comment": token + " 下线"})
+        self.assertEqual("ARCHIVED", archived["status"])
+        self.api.request("DELETE", f"/knowledge-ingest/item-revisions/{irev_id}")
+        # 归档修订是唯一修订，删除后条目已一并移除
+        self.api.request("GET", "/knowledge-ingest/items/" + item_id, expected=404)
+
+        # 条目级删除：多草稿条目整体删除后 404
+        created = self._kn_item(token + " 条目级删除", token + " 结论",
+                                evidence=[self._kn_evidence(rev_id, quote=token + " 证据原文。")])
+        item_id = created["item"]["id"]
+        self.api.request("DELETE", "/knowledge-ingest/items/" + item_id)
+        self.api.request("GET", "/knowledge-ingest/items/" + item_id, expected=404)
+
+    def test_knowledge_analysis_run_delete(self):
+        """CAP-119 FR-23：分析运行删除——终态运行由创建人删除并级联步骤/产物；当前选链
+        指针引用的运行 409；非创建人且无 manage-analysis 授权 404；删除后从历史消失。"""
+        token = "E2E-KN-RDEL-" + uuid.uuid4().hex[:8].upper()
+        key = token.lower()
+        step = {"stepKey": "structure", "name": "结构解析", "pluginId": "structure-basic",
+                "pluginVersion": "1", "config": {}, "timeoutSeconds": 30, "maxAttempts": 1}
+        tpl = self.api.request("POST", "/knowledge-ingest/analysis-templates", {
+            "templateKey": key + "-del", "name": token + " 删除模板",
+            "businessDomains": ["TECH"], "contentTypes": ["GUIDE"], "steps": [step]})
+        version_id = tpl["versions"][0]["id"]
+        self.api.request(
+            "POST", f"/knowledge-ingest/analysis-template-versions/{version_id}/publish")
+
+        text1 = f"# 主资料\n\n{token} 主资料 ALPHA。\n"
+        text2 = f"# 协同资料\n\n{token} 协同资料 BETA。\n"
+        r1 = self._kn_submit(token + "-r1", token + " 主资料", text1,
+                             analysis_template_version_id=version_id)
+        rev1 = r1["revisionId"]
+        pointer_run = self._kn_wait_analysis_run(r1["analysisRunId"])
+        self.assertEqual("SUCCEEDED", pointer_run["status"])
+        r2 = self._kn_submit(token + "-r2", token + " 协同资料", text2,
+                             analysis_template_version_id=version_id)
+        rev2 = r2["revisionId"]
+        self._kn_wait_analysis_run(r2["analysisRunId"])
+
+        # 多资料分析运行不是任何修订的当前选链：非创建人无管理授权 404，创建人可删
+        multi = self.api.request("POST", "/knowledge-ingest/analysis-runs", {
+            "templateVersionId": version_id, "revisionIds": [rev1, rev2]})
+        multi = self._kn_wait_analysis_run(multi["id"])
+        self.assertEqual("SUCCEEDED", multi["status"])
+        other, _ = self._kn_custom_user(["admin.knowledge.action.contribute"])
+        other.request("DELETE", f"/knowledge-ingest/analysis-runs/{multi['id']}", expected=404)
+        self.api.request("DELETE", f"/knowledge-ingest/analysis-runs/{multi['id']}")
+        self.api.request("GET", f"/knowledge-ingest/analysis-runs/{multi['id']}", expected=404)
+        remaining = self.api.request(
+            "GET", f"/knowledge-ingest/material-revisions/{rev1}/analysis-runs")
+        self.assertNotIn(multi["id"], {r["id"] for r in remaining})
+
+        # 当前选链指针引用的运行：删除 409，运行与步骤保留
+        self.api.request("DELETE",
+                         f"/knowledge-ingest/analysis-runs/{pointer_run['id']}", expected=409)
+        kept = self.api.request(
+            "GET", f"/knowledge-ingest/analysis-runs/{pointer_run['id']}")
+        self.assertEqual("SUCCEEDED", kept["status"])
+        self.assertTrue(kept["steps"])
+
+        # 重新选链移动指针后，原运行解除引用可删
+        moved = self.api.request(
+            "POST", f"/knowledge-ingest/material-revisions/{rev1}/analysis-runs",
+            {"templateVersionId": version_id})
+        moved = self._kn_wait_analysis_run(moved["id"])
+        self.assertEqual("SUCCEEDED", moved["status"])
+        self.api.request("DELETE", f"/knowledge-ingest/analysis-runs/{pointer_run['id']}")
+        self.api.request("GET", f"/knowledge-ingest/analysis-runs/{pointer_run['id']}",
+                         expected=404)
+
     def test_knowledge_template_governance(self):
         """CAP-119 FR-16：模板版本治理——任意状态版本可试跑（样本输入/产物/相对现版本
         差异）且不进入资料修订的分析历史；停用后推荐回落到更低发布版本；回退复制历史
