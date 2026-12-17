@@ -192,6 +192,14 @@ export const revokeItemGrant = (revisionId: string, grantId: number) =>
     `${BASE}/item-revisions/${encodeURIComponent(revisionId)}/grants/${grantId}`,
   )
 
+/** FR-22 修订删除：草稿（作者/审核人）与已归档（审核人）可删；待审核先退回、已发布走归档，否则后端 409。 */
+export const deleteItemRevision = (revisionId: string) =>
+  api.del<void>(`${BASE}/item-revisions/${encodeURIComponent(revisionId)}`)
+
+/** FR-22 条目删除：全部修订删除（无已发布/待审核修订），级联分类/适用性/证据/授权/关系。 */
+export const deleteItem = (itemId: string) =>
+  api.del<void>(`${BASE}/items/${encodeURIComponent(itemId)}`)
+
 // 证据选择器用：按关键字检索可读资料修订（复用 /search 的 MATERIAL 命中）
 export async function searchMaterialRevisions(keyword: string): Promise<
   { revisionId: string; title: string; materialTitle: string | null; sourceLocation: string | null }[]
@@ -316,6 +324,10 @@ export const getAnalysisRun = (runId: string) =>
 /** FR-12 失败重试：成功步骤复用，未完成步骤重新执行。 */
 export const retryAnalysisRun = (runId: string) =>
   api.post<AnalysisRunView>(`${BASE}/analysis-runs/${encodeURIComponent(runId)}/retry`)
+
+/** FR-23 运行删除：终态（成功/失败/跳过）可删，创建人本人或 manage-analysis 授权；排队/执行中与被引用时后端 409。 */
+export const deleteAnalysisRun = (runId: string) =>
+  api.del<void>(`${BASE}/analysis-runs/${encodeURIComponent(runId)}`)
 
 export const reselectAnalysisChain = (revisionId: string, templateVersionId: string) =>
   api.post<AnalysisRunView>(

@@ -25,6 +25,8 @@ import { ArrowLeftOutlined, ReloadOutlined } from '@ant-design/icons'
 import { useNavigate, useParams } from 'react-router-dom'
 import {
   addItemGrant,
+  deleteItem,
+  deleteItemRevision,
   getItem,
   listItemGrants,
   listItemRelations,
@@ -249,6 +251,63 @@ export default function ItemDetailPage() {
     })
   }
 
+  const backToList = () => navigate('/admin/knowledge?view=review')
+
+  /** FR-22 修订删除：草稿（作者/审核人）与已归档（审核人）可删；删最后一版时条目一并删除，回列表。 */
+  const doDeleteRevision = () => {
+    if (!revision) return
+    Modal.confirm({
+      centered: true,
+      title: `删除第 ${revision.revisionNo} 版修订？`,
+      content:
+        detail && detail.revisions.length <= 1
+          ? '将删除该修订及其分类、适用性、证据、结论授权与关系；这是该条目最后一版，删除后条目一并移除，不可恢复。'
+          : '将删除该修订及其分类、适用性、证据、结论授权与关系，不可恢复；其余修订不受影响。',
+      okText: '删除',
+      okButtonProps: { danger: true },
+      cancelText: '取消',
+      onOk: async () => {
+        try {
+          await deleteItemRevision(revision.id)
+          message.success('已删除修订')
+          // 最后一版删除后条目随之移除：详情 404 时回列表
+          if (itemId) {
+            try {
+              await getItem(itemId)
+              refreshAll()
+            } catch {
+              backToList()
+            }
+          }
+        } catch (e) {
+          showError(e, '删除修订失败')
+        }
+      },
+    })
+  }
+
+  /** FR-22 条目删除：全部修订删除（存在已发布/待审核修订时后端 409 原样透出）。 */
+  const doDeleteItem = () => {
+    if (!item) return
+    Modal.confirm({
+      centered: true,
+      title: '删除知识条目？',
+      content: `将删除条目「${item.title}」及其全部修订的分类、适用性、证据、结论授权与关系，不可恢复。`,
+      okText: '删除',
+      okButtonProps: { danger: true },
+      cancelText: '取消',
+      onOk: async () => {
+        try {
+          await deleteItem(item.id)
+          message.success('已删除条目')
+          backToList()
+        } catch (e) {
+          showError(e, '删除条目失败')
+        }
+      },
+    })
+  }
+
   const evidenceColumns: ColumnsType<EvidenceView> = [
     { title: '资料修订', dataIndex: 'materialRevisionId', width: 200 },
     { title: '定位类型', dataIndex: 'locatorType', width: 90 },
@@ -349,6 +408,10 @@ export default function ItemDetailPage() {
 
   const item = detail?.item
   const draftEditable = revision?.status === 'DRAFT'
+  /** FR-22：无已发布/待审核修订时条目级删除可用（已发布先归档、待审核先退回）。 */
+  const itemDeletable = (detail?.revisions ?? []).every(
+    (r) => r.status !== 'PUBLISHED' && r.status !== 'PENDING_REVIEW',
+  )
 
   return (
     <>
@@ -467,6 +530,16 @@ export default function ItemDetailPage() {
                   {revision.status !== 'DRAFT' && (
                     <Button loading={acting} onClick={doNewDraft}>
                       新建修订草稿
+                    </Button>
+                  )}
+                  {(revision.status === 'DRAFT' || revision.status === 'ARCHIVED') && canReview && (
+                    <Button danger onClick={doDeleteRevision}>
+                      删除修订
+                    </Button>
+                  )}
+                  {canReview && itemDeletable && (
+                    <Button danger onClick={doDeleteItem}>
+                      删除条目
                     </Button>
                   )}
                 </Space>
