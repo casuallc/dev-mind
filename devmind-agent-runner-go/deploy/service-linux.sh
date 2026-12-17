@@ -19,11 +19,26 @@ quote_unit() {
     printf '"%s"' "$value"
 }
 
+# systemd 230 起 ExecStart 才支持 ":" 前缀（禁用环境变量替换）。
+# 更老的版本（如 CentOS 7 的 219）会把整个 ExecStart 判为非法而拒绝加载。
+supports_exec_colon_prefix() {
+    local version
+    version="$(systemctl --version 2>/dev/null | awk 'NR == 1 {print $2}')" || version=""
+    [[ "$version" =~ ^[0-9]+$ && "$version" -ge 230 ]]
+}
+
 render() {
     local user="${1:-}"
     [[ "$user" =~ ^[a-zA-Z_][a-zA-Z0-9_.-]*$ ]] || fail 'Specify a service account'
-    local executable configuration
-    executable="$(quote_unit ":$runner")"
+    local executable configuration prefix=""
+    if supports_exec_colon_prefix; then
+        prefix=":"
+    fi
+    executable="$(quote_unit "$prefix$runner")"
+    if [[ -z "$prefix" ]]; then
+        # 无 ":" 前缀时 systemd 仍做环境变量替换，转义字面 $
+        executable="${executable//\$/\$\$}"
+    fi
     configuration="$(quote_unit "$config")"
     cat <<EOF
 $marker
