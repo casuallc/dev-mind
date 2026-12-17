@@ -11,6 +11,7 @@ import {
 import {
   Button,
   Empty,
+  Modal,
   Select,
   Space,
   Tag,
@@ -23,7 +24,7 @@ import FitTable from '../../../shared/components/FitTable'
 import { fmtTime } from '../../../shared/utils/format'
 import { showError } from '../../../shared/utils/showError'
 import { usePermissions } from '../../auth/usePermissions'
-import { getClassifications, getItem, listItems, newItemDraft, submitItem } from '../api'
+import { getClassifications, deleteItem, getItem, listItems, newItemDraft, submitItem } from '../api'
 import type {
   Classifications,
   ItemDetail,
@@ -143,6 +144,27 @@ export default function ItemsView({ ref }: { ref?: Ref<ItemsViewHandle> }) {
     if (rev) openItem(rev.itemId)
   }
 
+  /** FR-22 条目删除：仅草稿条目可删（无已发布/待审核修订），级联修订挂接与关系，后端 409 原样透出。 */
+  const onDeleteRow = (row: ItemView) => {
+    Modal.confirm({
+      centered: true,
+      title: '删除知识条目？',
+      content: `将删除条目「${row.title}」及其全部草稿修订的分类、适用性、证据、结论授权与关系，不可恢复。`,
+      okText: '删除',
+      okButtonProps: { danger: true },
+      cancelText: '取消',
+      onOk: async () => {
+        try {
+          await deleteItem(row.id)
+          message.success('已删除')
+          load()
+        } catch (e) {
+          showError(e, '删除失败')
+        }
+      },
+    })
+  }
+
   const columns: ColumnsType<ItemView> = [
     {
       title: '标题',
@@ -230,6 +252,16 @@ export default function ItemsView({ ref }: { ref?: Ref<ItemsViewHandle> }) {
               onClick={() => onNewDraftRow(r)}
             >
               新建修订
+            </Button>
+          )}
+          {r.status === 'DRAFT' && canReview && (
+            <Button
+              type="link"
+              danger
+              style={{ padding: 0 }}
+              onClick={() => onDeleteRow(r)}
+            >
+              删除
             </Button>
           )}
         </Space>

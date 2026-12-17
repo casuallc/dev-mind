@@ -17,10 +17,13 @@ import com.devmind.knowledge.model.KnowledgeRevisionContentTypeEntity;
 import com.devmind.knowledge.model.KnowledgeRevisionDomainEntity;
 import com.devmind.knowledge.model.KnowledgeSubmissionEntity;
 import com.devmind.knowledge.plugin.KnowledgeAnalysisPluginRegistry;
+import com.devmind.knowledge.repo.KnowledgeAnalysisBatchItemRepository;
 import com.devmind.knowledge.repo.KnowledgeAnalysisRunRepository;
 import com.devmind.knowledge.repo.KnowledgeAnalysisStepRunRepository;
 import com.devmind.knowledge.repo.KnowledgeAnalysisTemplateRepository;
 import com.devmind.knowledge.repo.KnowledgeAnalysisTemplateVersionRepository;
+import com.devmind.knowledge.repo.KnowledgeArtifactRepository;
+import com.devmind.knowledge.repo.KnowledgeItemRevisionRepository;
 import com.devmind.knowledge.repo.KnowledgeMaterialRevisionRepository;
 import com.devmind.knowledge.repo.KnowledgeRevisionContentTypeRepository;
 import com.devmind.knowledge.repo.KnowledgeRevisionDomainRepository;
@@ -50,6 +53,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -76,6 +80,10 @@ class KnowledgeAnalysisRunServiceTest {
     @Mock KnowledgeAuditService audit;
     @Mock KnowledgeArtifactService artifacts;
     @Mock KnowledgeAnalysisExecutionService executionService;
+    @Mock KnowledgeItemRevisionRepository itemRevisions;
+    @Mock KnowledgeAnalysisBatchItemRepository batchItems;
+    @Mock KnowledgeArtifactRepository artifactRepo;
+    @Mock KnowledgeAuthorizationService authorization;
 
     private final ObjectMapper mapper = JsonMapper.builder().build();
     private final Map<String, KnowledgeAnalysisTemplateEntity> templateMap = new LinkedHashMap<>();
@@ -119,6 +127,19 @@ class KnowledgeAnalysisRunServiceTest {
                 .filter(s -> s.getRunId().equals(inv.getArgument(0)))
                 .sorted(Comparator.comparingInt(KnowledgeAnalysisStepRunEntity::getStepOrder))
                 .toList());
+        when(stepRuns.findByReuseSourceStepRunIdIn(any())).thenAnswer(inv -> stepRunRows.stream()
+                .filter(s -> ((java.util.Collection<String>) inv.getArgument(0))
+                        .contains(s.getReuseSourceStepRunId()))
+                .toList());
+        when(stepRuns.saveAll(any())).thenAnswer(inv -> inv.getArgument(0));
+        doAnswer(inv -> {
+            stepRunRows.removeIf(s -> s.getRunId().equals(inv.getArgument(0)));
+            return null;
+        }).when(stepRuns).deleteByRunId(anyString());
+        doAnswer(inv -> {
+            runMap.remove(((KnowledgeAnalysisRunEntity) inv.getArgument(0)).getId());
+            return null;
+        }).when(runs).delete(any());
         when(revisions.findById(anyString()))
                 .thenAnswer(inv -> Optional.ofNullable(revisionMap.get(inv.getArgument(0))));
         when(revisions.save(any())).thenAnswer(inv -> inv.getArgument(0));
@@ -131,7 +152,8 @@ class KnowledgeAnalysisRunServiceTest {
 
         service = new KnowledgeAnalysisRunService(templates, versions, runs, stepRuns, revisions,
                 revisionDomains, revisionContentTypes, templateService, registry, gateway,
-                identityService, audit, artifacts, executionService, mapper);
+                identityService, audit, artifacts, executionService, itemRevisions, batchItems,
+                artifactRepo, authorization, mapper);
     }
 
     @Test
@@ -470,7 +492,125 @@ class KnowledgeAnalysisRunServiceTest {
         assertThat(submission.getAnalysisRunId()).isNull();
     }
 
+    // ---------------- 删除（FR-23） ----------------
+
+    @Test
+    void creatorDeletesTerminalRunCascadingStepsAndArtifacts() {
+        newRun("aran_1", KnowledgeAnalysisRunEntity.STATUS_SUCCEEDED, "alice");
+        stepRow("asr_1", 1, KnowledgeAnalysisStepRunEntity.STATUS_SUCCEEDED);
+
+        service.deleteRun("aran_1");
+
+        assertThat(runMap).isEmpty();
+        assertThat(stepRunRows).isEmpty();
+        verify(artifactRepo).deleteByStepRunIdIn(List.of("asr_1"));
+        verify(audit).record(eq("alice"), eq("analysis-run"), eq("aran_1"),
+                eq("DELETE"), eq(true), anyString());
+    }
+
+    @Test
+    void deleteRunRejectsNonTerminalRun() {
+        KnowledgeAnalysisRunEntity run = newRun("aran_1",
+                KnowledgeAnalysisRunEntity.STATUS_QUEUED, "alice");
+        assertThatThrownBy(() -> service.deleteRun("aran_1"))
+                .isInstanceOf(DevMindException.class)
+                .satisfies(e -> assertThat(((DevMindException) e).getErrorCode())
+                        .isEqualTo(ErrorCode.CONFLICT));
+
+        run.setStatus(KnowledgeAnalysisRunEntity.STATUS_RUNNING);
+        assertThatThrownBy(() -> service.deleteRun("aran_1"))
+                .isInstanceOf(DevMindException.class)
+                .hasMessageContaining("排队或执行");
+        assertThat(runMap).hasSize(1);
+    }
+
+    @Test
+    void deleteRunBlockedByFlowbackBatchAndCurrentPointerReferences() {
+        newRun("aran_1", KnowledgeAnalysisRunEntity.STATUS_SUCCEEDED, "alice");
+
+        when(itemRevisions.existsByUpstreamAnalysisRunId("aran_1")).thenReturn(true);
+        assertThatThrownBy(() -> service.deleteRun("aran_1"))
+                .isInstanceOf(DevMindException.class)
+                .hasMessageContaining("回流知识草稿");
+        when(itemRevisions.existsByUpstreamAnalysisRunId("aran_1")).thenReturn(false);
+
+        when(batchItems.existsByRunId("aran_1")).thenReturn(true);
+        assertThatThrownBy(() -> service.deleteRun("aran_1"))
+                .isInstanceOf(DevMindException.class)
+                .hasMessageContaining("批次台账");
+        when(batchItems.existsByRunId("aran_1")).thenReturn(false);
+
+        when(revisions.existsByAnalysisRunId("aran_1")).thenReturn(true);
+        assertThatThrownBy(() -> service.deleteRun("aran_1"))
+                .isInstanceOf(DevMindException.class)
+                .satisfies(e -> assertThat(((DevMindException) e).getErrorCode())
+                        .isEqualTo(ErrorCode.CONFLICT))
+                .hasMessageContaining("选链");
+        assertThat(runMap).hasSize(1);
+    }
+
+    @Test
+    void deleteRunByNonCreatorWithoutManageGrantIsNotFound() {
+        newRun("aran_1", KnowledgeAnalysisRunEntity.STATUS_SUCCEEDED, "bob");
+        when(authorization.canManageAnalysis()).thenReturn(false);
+
+        assertThatThrownBy(() -> service.deleteRun("aran_1"))
+                .isInstanceOf(DevMindException.class)
+                .satisfies(e -> assertThat(((DevMindException) e).getErrorCode())
+                        .isEqualTo(ErrorCode.NOT_FOUND));
+        verify(audit).record(eq("alice"), eq("analysis-run"), eq("aran_1"),
+                eq("DELETE"), eq(false), eq("ACL_DENY"));
+        assertThat(runMap).hasSize(1);
+    }
+
+    @Test
+    void manageAnalysisHolderDeletesOthersTerminalRun() {
+        newRun("aran_1", KnowledgeAnalysisRunEntity.STATUS_FAILED, "bob");
+        when(authorization.canManageAnalysis()).thenReturn(true);
+
+        service.deleteRun("aran_1");
+
+        assertThat(runMap).isEmpty();
+    }
+
+    @Test
+    void deleteRunNullsReuseSourceReferencesFromOtherRuns() {
+        newRun("aran_1", KnowledgeAnalysisRunEntity.STATUS_SUCCEEDED, "alice");
+        stepRow("asr_1", 1, KnowledgeAnalysisStepRunEntity.STATUS_SUCCEEDED);
+        // 其他运行的步骤复用了被删步骤的产物：置空降级
+        KnowledgeAnalysisStepRunEntity other = stepRow("asr_2", 2,
+                KnowledgeAnalysisStepRunEntity.STATUS_SUCCEEDED);
+        other.setRunId("aran_other");
+        other.setReuseSourceStepRunId("asr_1");
+        // 同一运行内的复用引用随步骤删除，无需置空
+        KnowledgeAnalysisStepRunEntity same = stepRow("asr_3", 3,
+                KnowledgeAnalysisStepRunEntity.STATUS_SUCCEEDED);
+        same.setReuseSourceStepRunId("asr_1");
+
+        service.deleteRun("aran_1");
+
+        assertThat(other.getReuseSourceStepRunId()).isNull();
+        verify(stepRuns).saveAll(List.of(other));
+        assertThat(runMap).isEmpty();
+        assertThat(stepRunRows).containsExactly(other);
+    }
+
     // ---------------- 工具 ----------------
+
+    private KnowledgeAnalysisRunEntity newRun(String id, String status, String createdBy) {
+        KnowledgeAnalysisRunEntity run = new KnowledgeAnalysisRunEntity();
+        run.setId(id);
+        run.setRevisionId("rev_1");
+        run.setMaterialId("mat_1");
+        run.setMode(KnowledgeAnalysisRunEntity.MODE_TEMPLATE);
+        run.setTemplateKey("guide");
+        run.setTemplateVersion(1);
+        run.setStatus(status);
+        run.setCreatedBy(createdBy);
+        run.setCreatedAt(Instant.now());
+        runMap.put(id, run);
+        return run;
+    }
 
     private KnowledgeAnalysisStepRunEntity stepRow(String id, int order, String status) {
         KnowledgeAnalysisStepRunEntity step = new KnowledgeAnalysisStepRunEntity();

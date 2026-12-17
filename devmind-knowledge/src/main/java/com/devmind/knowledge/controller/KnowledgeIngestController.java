@@ -259,6 +259,12 @@ public class KnowledgeIngestController {
         return analysisRuns.retry(id);
     }
 
+    /** FR-23 删除分析运行：终态且未被回流草稿/批次台账/当前选链引用，创建人或 manage-analysis 管理员可删。 */
+    @DeleteMapping("/analysis-runs/{id}")
+    public void deleteAnalysisRun(@PathVariable String id) {
+        analysisRuns.deleteRun(id);
+    }
+
     // ---------------- FR-19 批量分析 ----------------
 
     /** 发起批量分析：逐项记录读取/成功/失败/跳过，部分失败以 PARTIAL 返回。 */

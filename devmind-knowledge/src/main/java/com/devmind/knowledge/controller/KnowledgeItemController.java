@@ -68,6 +68,20 @@ public class KnowledgeItemController {
         return items.createDraftFrom(id);
     }
 
+    // ---------------- 删除（FR-22） ----------------
+
+    /** 删除修订：仅 DRAFT（作者/审核人/ADMIN）或 ARCHIVED（审核人/ADMIN）；最后一条修订删除后条目随删。 */
+    @DeleteMapping("/item-revisions/{id}")
+    public void deleteRevision(@PathVariable String id) {
+        items.deleteRevision(id);
+    }
+
+    /** 条目级删除：条目下无 PUBLISHED/PENDING_REVIEW 修订时级联全删。 */
+    @DeleteMapping("/items/{id}")
+    public void deleteItem(@PathVariable String id) {
+        items.deleteItem(id);
+    }
+
     // ---------------- 查询 ----------------
 
     @GetMapping("/items")

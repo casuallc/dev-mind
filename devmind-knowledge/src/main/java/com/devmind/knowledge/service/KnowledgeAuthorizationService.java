@@ -1,6 +1,7 @@
 package com.devmind.knowledge.service;
 
 import com.devmind.auth.IdentityService;
+import com.devmind.auth.menu.MenuPermissionService;
 import com.devmind.auth.model.UserEntity;
 import com.devmind.common.project.ProjectAccessChecker;
 import com.devmind.knowledge.model.KnowledgeMaterialEntity;
@@ -32,17 +33,20 @@ public class KnowledgeAuthorizationService {
     private final KnowledgeMaterialRevisionRepository revisions;
     private final KnowledgeMaterialGrantRepository grants;
     private final ObjectProvider<ProjectAccessChecker> projectChecker;
+    private final MenuPermissionService menus;
 
     public KnowledgeAuthorizationService(IdentityService identityService,
                                          KnowledgeMaterialRepository materials,
                                          KnowledgeMaterialRevisionRepository revisions,
                                          KnowledgeMaterialGrantRepository grants,
-                                         ObjectProvider<ProjectAccessChecker> projectChecker) {
+                                         ObjectProvider<ProjectAccessChecker> projectChecker,
+                                         MenuPermissionService menus) {
         this.identityService = identityService;
         this.materials = materials;
         this.revisions = revisions;
         this.grants = grants;
         this.projectChecker = projectChecker;
+        this.menus = menus;
     }
 
     public String actor() {
@@ -62,6 +66,19 @@ public class KnowledgeAuthorizationService {
     /** 按指定操作者判定 ADMIN（SPI/异步路径无请求上下文，FR-21）。 */
     public boolean isAdminAs(String username) {
         return permissions(username).admin();
+    }
+
+    /**
+     * FR-23：是否持有分析管理授权（admin.knowledge.action.manage-analysis 权限节点），
+     * 与 API 权限过滤器同口径（ADMIN 角色在 {@link MenuPermissionService#hasAnyGrant} 内短路）。
+     */
+    public boolean canManageAnalysis() {
+        try {
+            String roleCode = identityService.currentUser().map(UserEntity::getRoleCode).orElse(null);
+            return menus.hasAnyGrant(roleCode, List.of("admin.knowledge.action.manage-analysis"));
+        } catch (RuntimeException e) {
+            return false;
+        }
     }
 
     /** 按指定操作者取角色编码（SPI/异步路径，FR-21）。 */

@@ -6,12 +6,17 @@ import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
+import java.util.Collection;
 import java.util.List;
 
 public interface KnowledgeAnalysisStepRunRepository
         extends JpaRepository<KnowledgeAnalysisStepRunEntity, String> {
     List<KnowledgeAnalysisStepRunEntity> findByRunIdOrderByStepOrderAsc(String runId);
     void deleteByRunId(String runId);
+
+    /** FR-23：指纹复用来源指向待删步骤的执行记录，删除时置空降级为「来源已删除」。 */
+    List<KnowledgeAnalysisStepRunEntity> findByReuseSourceStepRunIdIn(
+            Collection<String> reuseSourceStepRunIds);
 
     /** FR-18 跨任务复用：按输入指纹查找最近的成功步骤执行。 */
     List<KnowledgeAnalysisStepRunEntity> findTop5ByInputFingerprintAndStatusOrderByFinishedAtDesc(

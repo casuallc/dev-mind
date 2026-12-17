@@ -13,4 +13,7 @@ public interface KnowledgeMaterialRevisionRepository extends JpaRepository<Knowl
     Optional<KnowledgeMaterialRevisionEntity> findByMaterialIdAndSourceRevision(String materialId, String sourceRevision);
     List<KnowledgeMaterialRevisionEntity> findByAttachmentId(String attachmentId);
     boolean existsByAttachmentId(String attachmentId);
+
+    /** FR-23：修订当前选链指针是否指向该分析运行，用于运行删除保护（须先重新选链切走）。 */
+    boolean existsByAnalysisRunId(String analysisRunId);
 }

@@ -355,6 +355,20 @@
       "cap": "CAP-119"
     },
     {
+      "id": "regression.knowledge-item-delete",
+      "test": "Regression.test_knowledge_item_delete",
+      "suite": "regression",
+      "owner": "knowledge",
+      "cap": "CAP-119"
+    },
+    {
+      "id": "regression.knowledge-analysis-run-delete",
+      "test": "Regression.test_knowledge_analysis_run_delete",
+      "suite": "regression",
+      "owner": "knowledge",
+      "cap": "CAP-119"
+    },
+    {
       "id": "regression.knowledge-template-governance",
       "test": "Regression.test_knowledge_template_governance",
       "suite": "regression",

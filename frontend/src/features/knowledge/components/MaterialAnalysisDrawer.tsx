@@ -22,6 +22,7 @@ import {
 import type { ColumnsType } from 'antd/es/table'
 import {
   createMultiMaterialAnalysis,
+  deleteAnalysisRun,
   flowBackAnalysisDrafts,
   getAnalysisResult,
   getMaterial,
@@ -55,6 +56,7 @@ import { fmtTime } from '../../../shared/utils/format'
 import { showError } from '../../../shared/utils/showError'
 import { DRAWER_SCREEN } from '../../../shared/utils/overlay'
 import { usePermissions } from '../../auth/usePermissions'
+import { getUserSnapshot } from '../../auth/authStore'
 
 /** 打开抽屉后自动执行的意图（详情页流水线主按钮直达）：开选链弹窗 / 查看某次运行结果。 */
 export type AnalysisDrawerIntent =
@@ -102,6 +104,12 @@ function applicabilityText(value: unknown): string {
 export default function MaterialAnalysisDrawer({ materialId, open, onClose, intent = null, onRunsChanged }: Props) {
   const { canAction } = usePermissions()
   const canContribute = canAction('admin.knowledge.action.contribute')
+  // FR-23 运行删除：创建人本人或 manage-analysis 授权（最终边界在后端）
+  const canManageAnalysis = canAction('admin.knowledge.action.manage-analysis')
+  const currentUsername = getUserSnapshot()?.username ?? null
+  const canDeleteRun = (r: AnalysisRunView) =>
+    ['SUCCEEDED', 'FAILED', 'SKIPPED'].includes(r.status) &&
+    (canManageAnalysis || (currentUsername != null && r.createdBy === currentUsername))
 
   const [detail, setDetail] = useState<MaterialDetail | null>(null)
   const [detailLoading, setDetailLoading] = useState(false)
@@ -228,6 +236,28 @@ export default function MaterialAnalysisDrawer({ materialId, open, onClose, inte
     } finally {
       setRetryingRunId(null)
     }
+  }
+
+  /** FR-23 运行删除：终态可删；排队/执行中与被回流草稿/批次/当前选链引用时后端 409 原样透出。 */
+  const onDeleteRun = (run: AnalysisRunView) => {
+    Modal.confirm({
+      centered: true,
+      title: '删除分析运行？',
+      content: `将删除运行 ${run.id} 及其全部步骤与产物，不可恢复；被其他运行复用的步骤来源会降级为「来源已删除」。`,
+      okText: '删除',
+      okButtonProps: { danger: true },
+      cancelText: '取消',
+      onOk: async () => {
+        try {
+          await deleteAnalysisRun(run.id)
+          message.success('已删除分析运行')
+          loadAnalysisRuns()
+          onRunsChanged?.()
+        } catch (e) {
+          showError(e, '删除分析运行失败')
+        }
+      },
+    })
   }
 
   const doReselect = async () => {
@@ -443,7 +473,7 @@ export default function MaterialAnalysisDrawer({ materialId, open, onClose, inte
     {
       title: '操作',
       key: 'actions',
-      width: 150,
+      width: 180,
       render: (_, r) => (
         <Space size={4}>
           <Button type="link" style={{ padding: 0 }} onClick={() => openResult(r)}>
@@ -456,6 +486,11 @@ export default function MaterialAnalysisDrawer({ materialId, open, onClose, inte
               onClick={() => onRetryRun(r)}
             >
               重试
+            </Button>
+          )}
+          {canDeleteRun(r) && (
+            <Button size="small" danger onClick={() => onDeleteRun(r)}>
+              删除
             </Button>
           )}
         </Space>
