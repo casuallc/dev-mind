@@ -35,6 +35,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 import tools.jackson.databind.ObjectMapper;
 
 import java.io.ByteArrayInputStream;
@@ -180,9 +181,11 @@ public class KnowledgeIngestService {
      * 资料硬删除：ADMIN/维护人/MANAGE 授权可删（与网关一致，无权按 404 处理）；
      * 存在排队/执行中的分析任务时拒绝，避免执行线程读到已删数据。
      * 级联清理授权、接收记录、分析任务与步骤、解析产物、分类挂接、修订，最后按孤儿守卫
-     * 清理原件落盘；批次历史与已回流知识的证据链保留（仅作历史引用）。逐仓即时提交，
+     * 清理原件落盘；批次历史与已回流知识的证据链保留（仅作历史引用）。派生删除须整体
+     * 事务包裹（否则 Spring Data 报 "No EntityManager with actual transaction available"），
      * 原件清理失败只留孤儿文件，不阻塞删除。
      */
+    @Transactional
     public void deleteMaterial(String materialId) {
         String actor = actor();
         KnowledgeMaterialEntity material = materials.findById(materialId).orElse(null);
