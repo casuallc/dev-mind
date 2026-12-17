@@ -3563,10 +3563,13 @@ exit 1
         self.api.request("POST", "/knowledge-ingest/analysis-templates", {
             "templateKey": key + "-cls", "name": token + " 坏分类",
             "businessDomains": ["NOPE"], "steps": [structure_step]}, expected=400)
-        self.api.request("POST", "/knowledge-ingest/analysis-templates", {
+        # RUNNER 路由草稿可建（FR-17 起执行端能力只在发布时校验，发布门禁由
+        # knowledge-analysis-runner 覆盖）；M2 时 RUNNER 未支持、建草稿即 400
+        runner_tpl = self.api.request("POST", "/knowledge-ingest/analysis-templates", {
             "templateKey": key + "-runner", "name": token + " RUNNER",
             "steps": [{"stepKey": "ai", "pluginId": "ai-summary", "pluginVersion": "1",
-                       "aiRoute": "RUNNER"}]}, expected=400)
+                       "aiRoute": "RUNNER"}]})
+        self.assertEqual("RUNNER", runner_tpl["versions"][0]["steps"][0]["aiRoute"])
 
         # AI 步骤结构校验通过即可起草；执行端能力只在发布时校验
         ai_step = {"stepKey": "ai", "name": "AI 摘要", "pluginId": "ai-summary",
@@ -4252,6 +4255,7 @@ exit 1
         key = token.lower()
         text1 = f"# 主资料总览\n\n{token} 主资料 ALPHA。\n\n# 主资料配置\n\n{token} 主配置 BETA。\n"
         text2 = f"# 协同资料总览\n\n{token} 协同资料 GAMMA。\n\n# 协同资料配置\n\n{token} 协配置 DELTA。\n"
+        text3 = f"# 第三资料总览\n\n{token} 第三资料 EPSILON。\n"
         mock = self._start_chat_mock()
 
         def tool_reply(revision="$revisionId", locator="$firstRef"):
@@ -4319,10 +4323,12 @@ exit 1
         self.assertEqual(1, len(result["conflicts"]))
         self.assertEqual("SUCCEEDED", result["status"])
 
-        # 证据可指向本次授权的协同资料修订
+        # 证据可指向本次授权的协同资料修订。换一份新主资料再跑：相同修订集合的重跑会
+        # 命中 FR-18 指纹复用、直接复制上一运行的成功步骤产物而不真正执行，新回复不会生效
+        rev3 = submit("-第三资料", text3)
         tool_reply(revision=rev2, locator="L1")
         run2 = self.api.request("POST", "/knowledge-ingest/analysis-runs", {
-            "templateVersionId": version_id, "revisionIds": [rev1, rev2]})
+            "templateVersionId": version_id, "revisionIds": [rev3, rev2]})
         run2 = self._kn_wait_analysis_run(run2["id"])
         self.assertEqual("SUCCEEDED", run2["status"])
         result2 = self.api.request("GET", f"/knowledge-ingest/analysis-runs/{run2['id']}/result")
