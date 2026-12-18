@@ -164,6 +164,9 @@ public final class ApiPermissionCatalog {
             rule("DELETE", "/api/knowledge-ingest/items/*", "admin.knowledge.action.review"),
             // FR-23 分析运行删除刻意不登记：创建人可能仅有贡献/资料读权限（多资料分析无 API 闸），
             // 服务层按创建人本人或 manage-analysis 授权收口
+            // CAP-122 知识问答：回流收集需贡献授权；会话/消息按 owner 隔离（服务层 404），不设 API 闸
+            rule("POST", "/api/knowledge-ingest/qa-sessions/*/collect",
+                    "admin.knowledge.action.contribute"),
 
             // ---------- 智能决策 ----------
             rule("POST", "/api/classify/instances", "admin.laya-instances.action.manage-instance"),

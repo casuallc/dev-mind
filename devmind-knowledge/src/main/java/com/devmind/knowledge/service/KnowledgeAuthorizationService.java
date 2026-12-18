@@ -81,6 +81,19 @@ public class KnowledgeAuthorizationService {
         }
     }
 
+    /**
+     * CAP-122 FR-05：是否持有贡献授权（admin.knowledge.action.contribute 权限节点），
+     * 总结回流收集走统一网关前的服务层收口，与 API 权限过滤器同口径。
+     */
+    public boolean canContribute() {
+        try {
+            String roleCode = identityService.currentUser().map(UserEntity::getRoleCode).orElse(null);
+            return menus.hasAnyGrant(roleCode, List.of("admin.knowledge.action.contribute"));
+        } catch (RuntimeException e) {
+            return false;
+        }
+    }
+
     /** 按指定操作者取角色编码（SPI/异步路径，FR-21）。 */
     public String roleOf(String username) {
         return permissions(username).role();

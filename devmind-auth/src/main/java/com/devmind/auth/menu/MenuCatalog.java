@@ -230,6 +230,8 @@ public final class MenuCatalog {
             tab("admin.knowledge", "analysis", "分析任务", 30),
             tab("admin.knowledge", "review", "审核发布", 40),
             tab("admin.knowledge", "search", "检索与阅读", 50),
+            // CAP-122：知识问答（多轮会话 + 总结回流）
+            tab("admin.knowledge", "qa", "知识问答", 55),
             tab("admin.knowledge", "grants", "授权管理", 60),
             action("admin.knowledge", "manage-source", "管理来源实例/接收异常", 10, true),
             action("admin.knowledge", "contribute", "提交资料/重试解析", 20, true),
