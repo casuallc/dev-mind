@@ -246,7 +246,7 @@ eventType 与 payload（`CliEventParser` 产出，服务端对 CLI schema 无感
 | `text_delta` | 增量文本 | -（CAP-50 流式；聚合器按阈值合并，其余事件先 flush 保序） |
 | `permission_request` | `<tool> <input>` | `{requestId, action, toolName, input, options}` |
 | `permission_result` | 结果描述 | `{permission}` |
-| `result` | 最终文本 | `{isError, subtype, cost?, durationMs?, usage?}` |
+| `result` | 最终文本（**全量不截断**：一次性执行/知识分析的结构化产出依赖完整正文，服务端 WS 缓冲 512KB 可容；仅 `assistant` 截断预览） | `{isError, subtype, cost?, durationMs?, usage?}` |
 | `error` | 错误消息 | - |
 | `log` | 未识别行/verbose 噪音 | - |
 | `system` | runner 注入（工作区收尾/产出上传结果等） | - |
