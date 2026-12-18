@@ -105,7 +105,9 @@ agent-runner 节点（Go 单二进制，可 Windows 服务/systemd/launchd 托�
 
 **M5 FR-22/23 已交付（2026-12-17）**：生命周期删除——`DELETE /item-revisions/{id}`（DRAFT 修订作者/审核人/ADMIN 可删，ARCHIVED 审核人/ADMIN，PENDING_REVIEW 须先退回、PUBLISHED 任何角色 409 守住发布即留痕）与 `DELETE /items/{id}`（条目下无 PUBLISHED/PENDING_REVIEW 修订时级联删除全部修订、分类挂接、适用性明细、证据、结论授权与双向关系行，最后修订删除后条目行随删不留空壳；条目状态按剩余修订重推导并重指 `current_published_revision_id`，`latest_revision_no` 保持高水位不复用），整体事务包裹并写审计 DELETE。`DELETE /analysis-runs/{id}`：终态（SUCCEEDED/FAILED/SKIPPED）可删、QUEUED/RUNNING 409；被回流草稿上游、批次台账、资料修订当前选链指针引用的运行 409 并指明引用方；其他运行步骤的 `reuse_source_step_run_id` 指向被删步骤时置空降级不阻塞；级联步骤执行行与 `artifact_type=ANALYSIS_STEP` 产物。运行删除由创建人本人或持 `admin.knowledge.action.manage-analysis` 管理员执行，非创建人无管理授权按 404（审计 ACL_DENY），该端点刻意不登记 API 权限目录、授权在服务层收口。前端知识库列表（草稿条目行删除）、条目详情（删除修订/删除条目）与资料详情分析链页签（终态运行删除）补删除入口。E2E `knowledge-item-delete`、`knowledge-analysis-run-delete`。
 
-M1.1 首个业务增量来源按 CAP-119 规划推进；问答与场景的知识注入尚未恢复。
+**CAP-122 知识问答与会话回流已交付（2026-12-18，M1 FR-01～05）**：`devmind-knowledge` 自包含问答（不反向依赖 chat）——多轮会话归属本人（owner 404 收口），提问即异步回答（RUNNING 占位 + 虚拟线程，前端 3s 轮询，FAILED 可重试）；每轮以提问人身份经 `PublishedKnowledgeProvider` 分词多路召回（拉丁词 + 中文二元，去停用二元，按命中词条数合并取 topN）注入上下文，历史内联进一次性 AI 调用（不复用 runner 会话，撤权即时生效）；AI 路由 RUNNER（默认）/MODEL 双通道、不可达不静默降级。回答中 `[n]` 引用解析落库（citations_json），前端引用标签跳知识库条目。会话总结：异步产出标题/正文/双维分类草稿，可编辑后经统一收集网关回流为资料（`qa-collect:` 幂等键，`contribute` 授权 403 收口）。前端在知识库页新增「问答」页签（菜单 `admin.knowledge.tab.qa`）。E2E `knowledge-qa`。
+
+M1.1 首个业务增量来源按 CAP-119 规划推进；场景的知识注入尚未恢复。
 
 ### 3.5 工作日志
 
@@ -154,7 +156,7 @@ CAP-63 多租户 ｜ CAP-66 安全扫描 ｜ CAP-79 记忆闭环 ｜ CAP-81 远�
 - CAP-24 用户 Git 身份 → **CAP-35** 统一账号
 - CAP-25/31 工作区布局 → **CAP-42** → 粒度 **CAP-51** → cwd **CAP-53**
 - CAP-28 报告链路 → **CAP-41** → 存储服务端 git 仓 **CAP-74** → 回 DB **CAP-89**（已实现）
-- CAP-04 知识库 → **CAP-44**（容器化/RAG）→ **CAP-84**（v2 混合检索/摄入）→ **CAP-92**（下线全量注入，场景绑库检索）→ **CAP-116**（M1 去向量化，检索收敛单路 BM25）→ **2026-12-07 模块整体删除**（重建档案 CAP-117/118 同批删除）→ **CAP-119 重建**（M0 已交付：统一接收、托管原件、静态解析、双维分类、证据审核发布与授权检索）
+- CAP-04 知识库 → **CAP-44**（容器化/RAG）→ **CAP-84**（v2 混合检索/摄入）→ **CAP-92**（下线全量注入，场景绑库检索）→ **CAP-116**（M1 去向量化，检索收敛单路 BM25）→ **2026-12-07 模块整体删除**（重建档案 CAP-117/118 同批删除）→ **CAP-119 重建**（M0 已交付：统一接收、托管原件、静态解析、双维分类、证据审核发布与授权检索）→ **CAP-122 问答与会话回流**（M1 已交付：多轮问答、引用解析、总结草稿回流收集）
 - CAP-34 的 `"local"` 保留值已废除：无本机会话，一切走 runner
 - CAP-55 首发分诊模型口径经 **CAP-56** 更正（multilingual 不可用，用 typed-decisions）
 
