@@ -18,6 +18,7 @@ import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * CAP-119 FR-15 分析成果回流审核。
@@ -124,18 +125,34 @@ public class KnowledgeAnalysisFlowBackService {
         List<ApplicabilityInput> out = new ArrayList<>();
         for (Map<String, Object> row : maps(raw)) {
             String dimension = text(row.get("dimension"));
-            if (dimension != null
-                    && !KnowledgeItemApplicabilityEntity.KNOWN_DIMENSIONS.contains(dimension)) {
-                dropped.add(dimension + "(" + text(row.get("operator")) + " "
-                        + text(row.get("value")) + ")");
+            String operator = text(row.get("operator"));
+            String value = text(row.get("value"));
+            String start = text(row.get("startValue"));
+            String end = text(row.get("endValue"));
+            // AI 产物的残缺/未知形状不 400 整批：丢弃该行并强制人工确认（与未知维度同口径，
+            // 维度无明细=未声明不命中，fail-closed 不放大适用范围）
+            boolean malformed = dimension == null
+                    || !KnowledgeItemApplicabilityEntity.KNOWN_DIMENSIONS.contains(dimension)
+                    || !OPERATORS.contains(operator)
+                    || (KnowledgeItemApplicabilityEntity.OP_RANGE.equals(operator)
+                            && (start == null || end == null))
+                    || ((KnowledgeItemApplicabilityEntity.OP_EQ.equals(operator)
+                            || KnowledgeItemApplicabilityEntity.OP_IN.equals(operator))
+                            && value == null);
+            if (malformed) {
+                dropped.add(dimension + "(" + operator + " " + value + ")");
                 continue;
             }
-            out.add(new ApplicabilityInput(dimension, text(row.get("operator")),
-                    text(row.get("value")), text(row.get("startValue")), text(row.get("endValue")),
+            out.add(new ApplicabilityInput(dimension, operator, value, start, end,
                     text(row.get("unit")), Boolean.FALSE));
         }
         return out;
     }
+
+    private static final Set<String> OPERATORS = Set.of(
+            KnowledgeItemApplicabilityEntity.OP_EQ, KnowledgeItemApplicabilityEntity.OP_IN,
+            KnowledgeItemApplicabilityEntity.OP_RANGE, KnowledgeItemApplicabilityEntity.OP_ALL,
+            KnowledgeItemApplicabilityEntity.OP_UNKNOWN);
 
     private static List<Integer> selectIndexes(List<Integer> requested, int size) {
         if (requested == null || requested.isEmpty()) {

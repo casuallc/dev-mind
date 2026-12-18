@@ -169,6 +169,37 @@ class KnowledgeAnalysisFlowBackServiceTest {
         assertThat(request.needsVerification()).isTrue();
     }
 
+    @Test
+    void flowBackDropsMalformedApplicabilityInsteadOfFailingWholeBatch() {
+        // AI 产物常见残缺：RANGE 缺起止值、EQ 缺取值、未知操作符——不能 400 整批，
+        // 丢弃残缺行并强制人工确认（维度无明细=未声明不命中，fail-closed）
+        Map<String, Object> candidate = candidate("候选一");
+        Map<String, Object> rangeNoBounds = new LinkedHashMap<>();
+        rangeNoBounds.put("dimension", "DEPENDENCY");
+        rangeNoBounds.put("operator", "RANGE");
+        Map<String, Object> eqNoValue = new LinkedHashMap<>();
+        eqNoValue.put("dimension", "ENV");
+        eqNoValue.put("operator", "EQ");
+        Map<String, Object> badOperator = new LinkedHashMap<>();
+        badOperator.put("dimension", "VERSION");
+        badOperator.put("operator", "BETWEEN");
+        badOperator.put("value", "3.x");
+        candidate.put("applicability", List.of(
+                applicability("VERSION", "EQ", "3.13"),
+                rangeNoBounds, eqNoValue, badOperator));
+        when(runService.result("aran_1")).thenReturn(result("SUCCEEDED", Map.of(), List.of(candidate)));
+
+        List<ItemRevisionView> drafts = service.flowBack("aran_1", null);
+
+        assertThat(drafts).hasSize(1);
+        ArgumentCaptor<ItemDraftRequest> captor = ArgumentCaptor.forClass(ItemDraftRequest.class);
+        verify(itemService).create(captor.capture());
+        ItemDraftRequest request = captor.getValue();
+        assertThat(request.applicability()).hasSize(1);
+        assertThat(request.applicability().get(0).dimension()).isEqualTo("VERSION");
+        assertThat(request.needsVerification()).isTrue();
+    }
+
     // ---------------- 帮助 ----------------
 
     private static Map<String, Object> candidate(String title) {
