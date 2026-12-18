@@ -5,7 +5,11 @@ import com.devmind.common.agent.tool.ToolCall;
 import com.devmind.common.model.ModelEndpointProvider;
 import com.devmind.common.model.ModelEndpointView;
 import com.devmind.common.model.OpenAiCompatToolChat;
+import com.devmind.knowledge.model.KnowledgeBusinessDomainEntity;
+import com.devmind.knowledge.model.KnowledgeContentTypeEntity;
 import com.devmind.knowledge.model.KnowledgeItemApplicabilityEntity;
+import com.devmind.knowledge.repo.KnowledgeBusinessDomainRepository;
+import com.devmind.knowledge.repo.KnowledgeContentTypeRepository;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.stereotype.Component;
 import tools.jackson.core.type.TypeReference;
@@ -50,7 +54,7 @@ public class AiSummaryPlugin implements KnowledgeAnalysisPlugin, KnowledgeAnalys
     static final int DEFAULT_MAX_INPUT_TOKENS = 12_000;
     static final double DEFAULT_TEMPERATURE = 0.2;
     /** FR-18 提示词/输出契约版本：提示词或校验规则变化时递增，令历史分析产物失效重算。 */
-    static final String PROMPT_VERSION = "2026-12-09";
+    static final String PROMPT_VERSION = "2026-12-18";
 
     private static final Set<String> LOCATOR_TYPES = Set.of("SECTION", "PAGE", "CELL", "LINE");
     private static final Set<String> DIFFERENCE_TYPES = Set.of("VERSION", "ENVIRONMENT", "OTHER");
@@ -58,13 +62,19 @@ public class AiSummaryPlugin implements KnowledgeAnalysisPlugin, KnowledgeAnalys
 
     private final ObjectProvider<ModelEndpointProvider> endpointProvider;
     private final ObjectProvider<OneShotAgentRunner> runnerProvider;
+    private final KnowledgeBusinessDomainRepository businessDomains;
+    private final KnowledgeContentTypeRepository contentTypes;
     private final ObjectMapper mapper;
 
     public AiSummaryPlugin(ObjectProvider<ModelEndpointProvider> endpointProvider,
                            ObjectProvider<OneShotAgentRunner> runnerProvider,
+                           KnowledgeBusinessDomainRepository businessDomains,
+                           KnowledgeContentTypeRepository contentTypes,
                            ObjectMapper mapper) {
         this.endpointProvider = endpointProvider;
         this.runnerProvider = runnerProvider;
+        this.businessDomains = businessDomains;
+        this.contentTypes = contentTypes;
         this.mapper = mapper;
     }
 
@@ -473,7 +483,7 @@ public class AiSummaryPlugin implements KnowledgeAnalysisPlugin, KnowledgeAnalys
         }
         prompt.append("要求：\n")
                 .append("1. summary 为资料摘要；多资料时说明各自主题与关系。\n")
-                .append("2. classification 给出 businessDomains 与 contentTypes 建议（字符串数组）。\n")
+                .append("2. ").append(classificationCatalogPrompt())
                 .append("3. candidates 为候选知识条目，每项含 title、conclusion、evidence（至少一条）；"
                         + "能确定适用条件时给出 applicability（dimension/operator/value/startValue/"
                         + "endValue/unit，dimension 限 PRODUCT/VERSION/OS/ARCH/DEPLOY/PROJECT/ENV/"
@@ -493,6 +503,47 @@ public class AiSummaryPlugin implements KnowledgeAnalysisPlugin, KnowledgeAnalys
             prompt.append("7. 输出 JSON 控制在约 ").append(settings.maxTokens).append(" tokens 以内。\n");
         }
         return prompt.toString();
+    }
+
+    /**
+     * 分类建议约束：FR-15 落库只认平台字典编码（未知编码静默丢弃），因此提示词必须给出
+     * 启用中的编码清单并要求原样输出；字典不可用（如单元测试桩）时退回自由文本口径。
+     */
+    String classificationCatalogPrompt() {
+        List<KnowledgeBusinessDomainEntity> domainRows = safeActiveDomains();
+        List<KnowledgeContentTypeEntity> typeRows = safeActiveContentTypes();
+        if (domainRows == null || typeRows == null || domainRows.isEmpty() || typeRows.isEmpty()) {
+            return "classification 给出 businessDomains 与 contentTypes 建议（字符串数组）。\n";
+        }
+        StringBuilder sb = new StringBuilder();
+        sb.append("classification 给出 businessDomains 与 contentTypes 建议（字符串数组）。\n")
+                .append("businessDomains 只能从以下业务领域编码中选取（原样输出编码，不要输出中文名称、"
+                        + "不要自编编码，确实没有合适的留空数组）：");
+        for (KnowledgeBusinessDomainEntity row : domainRows) {
+            sb.append(row.getCode()).append('(').append(row.getName()).append(") ");
+        }
+        sb.append("\ncontentTypes 只能从以下内容类型编码中选取（同样原样输出编码）：");
+        for (KnowledgeContentTypeEntity row : typeRows) {
+            sb.append(row.getCode()).append('(').append(row.getName()).append(") ");
+        }
+        sb.append('\n');
+        return sb.toString();
+    }
+
+    private List<KnowledgeBusinessDomainEntity> safeActiveDomains() {
+        try {
+            return businessDomains.findByStatusOrderBySortNoAsc(KnowledgeBusinessDomainEntity.STATUS_ACTIVE);
+        } catch (RuntimeException e) {
+            return null;
+        }
+    }
+
+    private List<KnowledgeContentTypeEntity> safeActiveContentTypes() {
+        try {
+            return contentTypes.findByStatusOrderBySortNoAsc(KnowledgeContentTypeEntity.STATUS_ACTIVE);
+        } catch (RuntimeException e) {
+            return null;
+        }
     }
 
     private String userPrompt(AnalysisStepInput input, Selection selection, Settings settings) {
@@ -552,7 +603,7 @@ public class AiSummaryPlugin implements KnowledgeAnalysisPlugin, KnowledgeAnalys
                 .append(outputSchema()).append('\n')
                 .append("要求：\n")
                 .append("1. summary 为资料摘要；多资料时说明各自主题与关系。\n")
-                .append("2. classification 给出 businessDomains 与 contentTypes 建议（字符串数组）。\n")
+                .append("2. ").append(classificationCatalogPrompt())
                 .append("3. candidates 为候选知识条目，每项含 title、conclusion、evidence（至少一条）；"
                         + "能确定适用条件时给出 applicability（dimension/operator/value/startValue/"
                         + "endValue/unit，dimension 限 PRODUCT/VERSION/OS/ARCH/DEPLOY/PROJECT/ENV/"

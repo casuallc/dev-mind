@@ -5,6 +5,8 @@ import com.devmind.common.agent.tool.ToolCall;
 import com.devmind.common.model.ModelEndpointProvider;
 import com.devmind.common.model.ModelEndpointView;
 import com.devmind.common.model.OpenAiCompatToolChat;
+import com.devmind.knowledge.repo.KnowledgeBusinessDomainRepository;
+import com.devmind.knowledge.repo.KnowledgeContentTypeRepository;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.mockito.MockedStatic;
@@ -526,7 +528,43 @@ class AiSummaryPluginTest {
         @SuppressWarnings("unchecked")
         ObjectProvider<OneShotAgentRunner> runnerProvider = mock(ObjectProvider.class);
         when(runnerProvider.getIfAvailable()).thenReturn(runner);
-        return new AiSummaryPlugin(provider, runnerProvider, mapper);
+        // 字典仓库桩返回空清单 → 提示词退回自由文本口径，不影响既有断言
+        KnowledgeBusinessDomainRepository domains = mock(KnowledgeBusinessDomainRepository.class);
+        KnowledgeContentTypeRepository types = mock(KnowledgeContentTypeRepository.class);
+        return new AiSummaryPlugin(provider, runnerProvider, domains, types, mapper);
+    }
+
+    @Test
+    void classificationCatalogPromptListsActiveDictionaryCodes() {
+        KnowledgeBusinessDomainRepository domains = mock(KnowledgeBusinessDomainRepository.class);
+        when(domains.findByStatusOrderBySortNoAsc("ACTIVE")).thenReturn(List.of(
+                new com.devmind.knowledge.model.KnowledgeBusinessDomainEntity("TECH", "基础技术知识", 2),
+                new com.devmind.knowledge.model.KnowledgeBusinessDomainEntity("OPS", "运维故障知识", 4)));
+        KnowledgeContentTypeRepository types = mock(KnowledgeContentTypeRepository.class);
+        when(types.findByStatusOrderBySortNoAsc("ACTIVE")).thenReturn(List.of(
+                new com.devmind.knowledge.model.KnowledgeContentTypeEntity("GUIDE", "操作指南类", 1),
+                new com.devmind.knowledge.model.KnowledgeContentTypeEntity("TROUBLE", "故障案例类", 3)));
+        AiSummaryPlugin plugin = new AiSummaryPlugin(null, null, domains, types, mapper);
+
+        String prompt = plugin.classificationCatalogPrompt();
+
+        assertTrue(prompt.contains("TECH(基础技术知识)"), prompt);
+        assertTrue(prompt.contains("OPS(运维故障知识)"), prompt);
+        assertTrue(prompt.contains("GUIDE(操作指南类)"), prompt);
+        assertTrue(prompt.contains("TROUBLE(故障案例类)"), prompt);
+        assertTrue(prompt.contains("原样输出编码"), prompt);
+    }
+
+    @Test
+    void classificationCatalogPromptFallsBackWhenCatalogUnavailable() {
+        KnowledgeBusinessDomainRepository domains = mock(KnowledgeBusinessDomainRepository.class);
+        KnowledgeContentTypeRepository types = mock(KnowledgeContentTypeRepository.class);
+        AiSummaryPlugin plugin = new AiSummaryPlugin(null, null, domains, types, mapper);
+
+        String prompt = plugin.classificationCatalogPrompt();
+
+        assertTrue(prompt.contains("字符串数组"), prompt);
+        assertFalse(prompt.contains("原样输出编码"), prompt);
     }
 
     private static ModelEndpointProvider providerWith(ModelEndpointView endpoint) {
