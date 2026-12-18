@@ -418,6 +418,13 @@
       "cap": "CAP-119"
     },
     {
+      "id": "regression.knowledge-qa",
+      "test": "Regression.test_knowledge_qa",
+      "suite": "regression",
+      "owner": "knowledge",
+      "cap": "CAP-122"
+    },
+    {
       "id": "regression.knowledge-combined-search",
       "test": "Regression.test_knowledge_combined_search",
       "suite": "regression",

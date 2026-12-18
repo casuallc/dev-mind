@@ -5650,6 +5650,153 @@ exit 1
         self.api.request("POST", "/knowledge-ingest/chat-drafts",
                          {"chatId": chat_id, "seqs": seqs, "conclusion": "x"}, expected=400)
 
+    def test_knowledge_qa(self):
+        # CAP-122 知识问答：权限化检索注入 + 多轮异步回答（fake runner 经 EOF 钩子产文，
+        # 引用 [n] 解析落库）+ 失败重试 + owner 隔离 404 + 总结成文档回流收集（contribute 收口）。
+        from support import Api
+        token = "E2EQA-" + uuid.uuid4().hex[:8].upper()
+
+        # 先备一条已发布知识（结论含 token），作为检索注入与引用来源
+        receipt = self._kn_submit(token + "-src", token + " 资料",
+                                  f"# {token}\n\n{token} 集群搭建步骤正文。\n",
+                                  record="rec-" + uuid.uuid4().hex[:10])
+        # 类型取 CONCEPT：GUIDE 属版本敏感类型，发布还要求确认适用版本（FR-05 口径）
+        item = self._kn_item(token + " 集群搭建", token + " 结论：三节点镜像队列。",
+                             evidence=[self._kn_evidence(receipt["revisionId"], "L1")],
+                             types=("CONCEPT",), primary_type="CONCEPT")
+        revision_id = item["revisions"][0]["id"]
+        published = self._kn_publish(revision_id)
+        self.assertEqual("PUBLISHED", published["status"])
+
+        node_id = self._cap104_start_runner("e2e-kqa-" + uuid.uuid4().hex[:8])
+        self.api.request("POST", f"/agent-nodes/{node_id}/default")
+        self.addCleanup(self.api.request, "POST", f"/agent-nodes/{node_id}/unset-default")
+
+        # fake EOF 钩子：回答/总结共用一个单行 JSON 指令值（回答正文即该 JSON 串；
+        # 总结 prompt 里该指令行随提问原文再现 → 总结草稿解析成功）
+        answer_json = json.dumps({
+            "title": token + " 总结文档",
+            "contentMd": token + " 会话总结正文，引用 [1] 的结论。",
+            "businessDomains": ["TECH"], "contentTypes": ["GUIDE"]}, ensure_ascii=False)
+        question = (f"E2E 知识问答提问 {token}\n"
+                    f"__FAKE_EOF_RESULT__={answer_json}")
+
+        session = self.api.request("POST", "/knowledge-ingest/qa-sessions", {})
+        session_id = session["id"]
+        self.assertEqual("ACTIVE", session["status"])
+
+        def wait_assistant(count, timeout=90):
+            deadline = time.monotonic() + timeout
+            while True:
+                msgs = self.api.request(
+                    "GET", f"/knowledge-ingest/qa-sessions/{session_id}/messages")
+                assistants = [m for m in msgs if m["role"] == "ASSISTANT"]
+                if len(assistants) >= count and all(
+                        m["status"] != "RUNNING" for m in assistants):
+                    return msgs
+                self.assertLess(time.monotonic(), deadline,
+                                "问答回答 90s 内未结束（fake runner）")
+                time.sleep(1)
+
+        # 第一轮：提问 → RUNNING 占位 → 异步 SUCCEEDED；检索注入命中已发布知识，[1] 引用落库
+        posted = self.api.request(
+            "POST", f"/knowledge-ingest/qa-sessions/{session_id}/messages",
+            {"content": question})
+        self.assertEqual("RUNNING", posted["assistant"]["status"])
+        self.assertEqual("USER", posted["user"]["role"])
+        msgs = wait_assistant(1)
+        answer = next(m for m in msgs if m["role"] == "ASSISTANT")
+        self.assertEqual("SUCCEEDED", answer["status"])
+        self.assertIn(token, answer["content"])
+        self.assertEqual("RUNNER", answer["aiRoute"])
+        self.assertTrue(answer["aiSessionId"], "RUNNER 路由必须记录 one-shot 会话 ID")
+        citations = answer["citations"]
+        self.assertIsNotNone(citations, "注入清单必须落库")
+        hit = next((c for c in citations["items"] if token in c["title"]), None)
+        self.assertIsNotNone(hit, "检索注入应命中已发布知识")
+        self.assertIn(1, citations["cited"], "回答中的 [1] 应解析为实际引用")
+
+        # 标题默认取首问；第二轮问答证明多轮顺序推进。
+        # 第二轮提问不带 EOF 指令：回答 prompt 的历史里含首问指令行，fake 的
+        # 「最后指令生效」会让第二轮回答也产出同一份 JSON（同时保住总结解析输入）
+        detail = self.api.request("GET", f"/knowledge-ingest/qa-sessions/{session_id}")
+        self.assertTrue(detail["title"].startswith("E2E 知识问答提问"))
+        self.api.request("POST", f"/knowledge-ingest/qa-sessions/{session_id}/messages",
+                         {"content": f"第二轮追问 {token}"})
+        msgs = wait_assistant(2)
+        seqs = [m["seq"] for m in msgs]
+        self.assertEqual(sorted(seqs), seqs)
+        self.assertEqual(4, len(msgs))
+        self.assertIn(token, msgs[-1]["content"])
+
+        # 归档不可提问，恢复后可提问
+        archived = self.api.request(
+            "POST", f"/knowledge-ingest/qa-sessions/{session_id}/archive", {"archived": True})
+        self.assertEqual("ARCHIVED", archived["status"])
+        self.api.request("POST", f"/knowledge-ingest/qa-sessions/{session_id}/messages",
+                         {"content": "归档后提问"}, expected=409)
+        restored = self.api.request(
+            "POST", f"/knowledge-ingest/qa-sessions/{session_id}/archive", {"archived": False})
+        self.assertEqual("ACTIVE", restored["status"])
+
+        # owner 隔离：他人（DEVELOPER）读会话/消息/发消息一律 404，列表不含
+        other, _ = self._kn_user(role="DEVELOPER")
+        other.request("GET", f"/knowledge-ingest/qa-sessions/{session_id}", expected=404)
+        other.request("GET", f"/knowledge-ingest/qa-sessions/{session_id}/messages",
+                      expected=404)
+        other.request("POST", f"/knowledge-ingest/qa-sessions/{session_id}/messages",
+                      {"content": "越权提问"}, expected=404)
+        other_list = other.request("GET", "/knowledge-ingest/qa-sessions")
+        self.assertNotIn(session_id, {s["id"] for s in other_list})
+
+        # 失败重试：撤销平台默认节点 → 回答失败 FAILED；恢复默认节点后重试成功
+        self.api.request("POST", f"/agent-nodes/{node_id}/unset-default")
+        self.api.request("POST", f"/knowledge-ingest/qa-sessions/{session_id}/messages",
+                         {"content": "无节点提问"})
+        msgs = wait_assistant(3)
+        failed = msgs[-1]
+        self.assertEqual("FAILED", failed["status"])
+        self.assertTrue(failed["error"])
+        self.api.request("POST", f"/agent-nodes/{node_id}/default")
+        retried = self.api.request(
+            "POST", f"/knowledge-ingest/qa-sessions/{session_id}/messages/"
+                    f"{failed['id']}/retry")
+        self.assertEqual("RUNNING", retried["status"])
+        msgs = wait_assistant(3)
+        self.assertEqual("SUCCEEDED", msgs[-1]["status"])
+
+        # 总结成文档：RUNNING → SUCCEEDED，草稿含 AI 建议的标题/正文/分类
+        summary = self.api.request(
+            "POST", f"/knowledge-ingest/qa-sessions/{session_id}/summary")
+        self.assertEqual("RUNNING", summary["summaryStatus"])
+        deadline = time.monotonic() + 90
+        while True:
+            detail = self.api.request("GET", f"/knowledge-ingest/qa-sessions/{session_id}")
+            if detail["summaryStatus"] != "RUNNING":
+                break
+            self.assertLess(time.monotonic(), deadline, "总结 90s 内未结束")
+            time.sleep(1)
+        self.assertEqual("SUCCEEDED", detail["summaryStatus"])
+        draft = detail["summaryDraft"]
+        self.assertEqual(token + " 总结文档", draft["title"])
+        self.assertIn(token, draft["contentMd"])
+        self.assertEqual(["TECH"], draft["businessDomains"])
+
+        # 回流收集：无 contribute 授权的 DEVELOPER 被 API 闸 403；
+        # 本人（admin）收集成功 → 进资料列表并回写指针
+        other.request("POST", f"/knowledge-ingest/qa-sessions/{session_id}/collect",
+                      {"title": "x", "contentMd": "y"}, expected=403)
+        collect = self.api.request(
+            "POST", f"/knowledge-ingest/qa-sessions/{session_id}/collect",
+            {"title": draft["title"], "contentMd": draft["contentMd"],
+             "businessDomains": ["TECH"], "contentTypes": ["GUIDE"]})
+        self.assertTrue(collect["materialId"])
+        detail = self.api.request("GET", f"/knowledge-ingest/qa-sessions/{session_id}")
+        self.assertEqual(collect["materialId"], detail["collectedMaterialId"])
+        material = self.api.request(
+            "GET", f"/knowledge-ingest/materials/{collect['materialId']}")
+        self.assertEqual(draft["title"], material["material"]["title"])
+
     def test_knowledge_combined_search(self):
         # CAP-119 M4 FR-21 组合检索：关键字与筛选 AND 组合、kind/status 按侧生效、
         # 产品/版本/环境只作用于条目适用性（资料未规范化适用性，未知不等于通用）、
