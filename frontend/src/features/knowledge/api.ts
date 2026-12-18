@@ -296,6 +296,10 @@ export const rollbackAnalysisTemplateVersion = (versionId: string, note?: string
 export const deleteAnalysisTemplateVersion = (versionId: string) =>
   api.del<void>(`${BASE}/analysis-template-versions/${encodeURIComponent(versionId)}`)
 
+/** FR-24 删除整个分析模板（仍有已发布版本或被运行中任务引用时后端 409）。 */
+export const deleteAnalysisTemplate = (templateId: string) =>
+  api.del<void>(`${BASE}/analysis-templates/${encodeURIComponent(templateId)}`)
+
 /** FR-16 试跑：任意状态版本用可读样本修订同步执行，返回产物与相对现版本的差异。 */
 export const trialAnalysisTemplateVersion = (versionId: string, revisionIds: string[]) =>
   api.post<AnalysisTrialView>(

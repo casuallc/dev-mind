@@ -1,6 +1,6 @@
 # CAP-119 知识收集与分析底座
 
-> 能力 ID CAP-119 ｜ 分类 底座 ｜ 状态 **部分交付（M0 FR-01～06、M1 FR-07/08、M2 FR-10～15、M3 FR-16～19、M4 FR-20/FR-21 已交付，2026-12-09；FR-09 顺延 M1.1；前端交互经 CAP-120 重构；M5 FR-22/FR-23 已交付，2026-12-17）** ｜ 日期 2026-12-07
+> 能力 ID CAP-119 ｜ 分类 底座 ｜ 状态 **部分交付（M0 FR-01～06、M1 FR-07/08、M2 FR-10～15、M3 FR-16～19、M4 FR-20/FR-21 已交付，2026-12-09；FR-09 顺延 M1.1；前端交互经 CAP-120 重构；M5 FR-22/FR-23 已交付，2026-12-17；FR-24 已交付，2026-12-18）** ｜ 日期 2026-12-07
 >
 > 决策记录。
 > - **知识线重建**：CAP-04/44/45/46/84/85/86/92/94 的知识库实现已于 2026-12-07 随 `devmind-knowledge` 整体删除（de3b8ea6），本能力是重建立项并取代上述知识能力；旧 `kb_*` 表、附件与源文件只读留档，数据迁移与接口兼容另行立项。
@@ -106,6 +106,7 @@ M0 初始化两套分类字典，M2 起用内容类型推荐已注册的专项�
 
 - **FR-22 知识条目删除**。草稿修订（DRAFT，含被退回后回到 DRAFT 的修订）可由作者本人、审核人或 ADMIN 删除；条目级删除要求该条目下不存在 PUBLISHED 与 PENDING_REVIEW 修订（即全部修订均为可删状态时）级联删除全部修订、分类挂接、适用性明细、证据、结论授权与关系行。PENDING_REVIEW 修订须先退回为草稿方可删除；PUBLISHED 修订任何角色不可删除（含 ADMIN），保持 FR-05「发布即留痕、不可改写」语义，下线仍走归档；ARCHIVED 修订/条目可由审核人或 ADMIN 删除。删除修订时以该修订为源或目标的 `knowledge_relation` 行一并删除；条目下最后一个修订删除后条目行随删，不留空壳。删除动作写入 `knowledge_access_audit`（动作 DELETE，记录删除人与修订范围）；删除后该条目的历史引用（其他条目证据指向其资料修订的不受影响）按 404 处理。删除须整体事务包裹，部分失败回滚不留半删状态。
 - **FR-23 分析运行删除**。终态（SUCCEEDED/FAILED/SKIPPED）分析运行可由创建人本人或持有 `admin.knowledge.action.manage-analysis` 的管理员删除，级联删除步骤执行行与 `artifact_type=ANALYSIS_STEP` 产物；QUEUED/RUNNING 运行 409 拒绝。被以下任一方引用的运行 409 拒绝并说明引用方：已回流草稿的上游（`knowledge_item_revision.upstream_analysis_run_id`，保住 FR-15 追溯链）、批次台账（`knowledge_analysis_batch_item.analysis_run_id`，批次历史不随运行删除改写）、资料修订当前选链指针（`knowledge_material_revision.analysis_run_id`，须先经 FR-11 重新选链切走指针）。其他步骤的指纹复用来源（`reuse_source_step_run_id`）指向被删步骤时该引用置空，复用记录降级为「来源已删除」，不阻塞删除。删除动作写审计；试跑产物（SOURCE_TRIAL）不进入资料修订分析历史，随其运行删除一并清理。
+- **FR-24 分析模板删除**。持有 `admin.knowledge.action.manage-analysis` 的管理员可删除整个分析模板，级联删除其全部版本；模板下仍有已发布版本时 409 拒绝（须先停用，保持 FR-16「已发布不可删」语义），任一版本被排队/执行中分析任务引用时 409 拒绝并指明版本；历史已完成运行引用的版本快照随模板一并删除，口径与单版本删除一致（只挡 QUEUED/RUNNING）。删除须整体事务包裹，不留半删状态。前端「AI 分析」页签模板列表提供删除入口（操作列，确认弹窗说明级联范围）。
 
 ## 3. 否决方案
 
@@ -221,7 +222,7 @@ frontend/knowledge ──> REST /api/knowledge-ingest/**
 | 异常核查 | `GET /anomalies`，`POST /anomalies/{id}/resolve` |
 | 资料提交、查询、原件读取 | `GET/POST /materials`，`GET /materials/{id}`，`GET /materials/{id}/revisions`，`GET /material-revisions/{id}`，`GET /material-revisions/{id}/original`，`GET /material-revisions/{id}/artifacts`，`POST /material-revisions/{id}/parse-runs` |
 | 资料授权 | `GET/POST /materials/{id}/grants`，`DELETE /materials/{id}/grants/{grantId}` |
-| 配置、试跑、发布、停用、回退、删除分析链版本 | `GET/POST /analysis-templates`，`GET /analysis-templates/{id}`，`POST /analysis-templates/{id}/versions`，`GET /analysis-templates/{id}/versions`，`POST /analysis-template-versions/{id}/trial`（body `revisionIds`，1~10 份，首项为主资料），`POST /analysis-template-versions/{id}/publish`，`POST /analysis-template-versions/{id}/disable`，`POST /analysis-template-versions/{id}/rollback`（body `note` 可选），`DELETE /analysis-template-versions/{id}` |
+| 配置、试跑、发布、停用、回退、删除分析链版本 | `GET/POST /analysis-templates`，`GET /analysis-templates/{id}`，`DELETE /analysis-templates/{id}`（FR-24 模板级删除，级联全部版本），`POST /analysis-templates/{id}/versions`，`GET /analysis-templates/{id}/versions`，`POST /analysis-template-versions/{id}/trial`（body `revisionIds`，1~10 份，首项为主资料），`POST /analysis-template-versions/{id}/publish`，`POST /analysis-template-versions/{id}/disable`，`POST /analysis-template-versions/{id}/rollback`（body `note` 可选），`DELETE /analysis-template-versions/{id}` |
 | 发起、查看或重试分析 | `POST /analysis-runs`，`GET /analysis-runs`，`GET /analysis-runs/{id}`，`GET /analysis-runs/{id}/result`，`POST /analysis-runs/{id}/retry`，`POST /analysis-runs/{id}/steps/{stepId}/retry` |
 | 分析成果回流 | `POST /analysis-runs/{id}/drafts`（body `candidateIndexes`，空=全部）|
 | 知识草稿、提交与审核 | `POST /items` 创建首条草稿并绑定证据，`PUT /item-revisions/{id}/draft` 保存草稿，`POST /item-revisions/{id}/submit` 提交审核，`POST /item-revisions/{id}/review` 审核，`POST /item-revisions/{id}/drafts` 从已有修订创建草稿 |
@@ -256,7 +257,7 @@ frontend/knowledge ──> REST /api/knowledge-ingest/**
 | M2 | FR-10～15 | 线性分析模板、选链与任务固化、步骤执行/重试、模型直连与结构化结果、单/多资料分析、成果回流审核 |
 | M3 | FR-16～19 | 模板试跑/发布/停用/回退、Runner 双后端、输入指纹复用与受影响重算、批量任务与清单（FR-16～19 已交付，2026-12-09） |
 | M4 | FR-20～21 | 链接/Wiki/目录/订阅/对话渠道、组合检索与权限化知识输出（FR-20、FR-21 已交付，2026-12-09：链接/目录采集插件 + 对话转草稿、组合检索 + `PublishedKnowledgeProvider` SPI；Wiki/订阅渠道待交付） |
-| M5 | FR-22～23 | 知识条目删除（草稿/已归档可删，已发布保持不可删）与分析运行删除（终态可删，被引用拒绝）；前端知识库列表/详情与分析任务页补删除入口（FR-22、FR-23 已交付，2026-12-17） |
+| M5 | FR-22～24 | 知识条目删除（草稿/已归档可删，已发布保持不可删）、分析运行删除（终态可删，被引用拒绝）与分析模板删除（仍有已发布版本或被运行中任务引用拒绝）；前端知识库列表/详情、分析任务页与「AI 分析」模板列表补删除入口（FR-22、FR-23 已交付，2026-12-17；FR-24 已交付，2026-12-18） |
 
 每个里程碑交付后在同一提交回写本 CAP 头部状态、`docs/capabilities/README.md` 与 `docs/design/system-overview.md`。
 
@@ -270,7 +271,7 @@ frontend/knowledge ──> REST /api/knowledge-ingest/**
 | M2 | 同一上传入口提交两类资料并选不同链；同一修订另选链重分析保留旧结果；更新模板期间已提交任务按原模板执行；依赖缺失时模板发布失败。同一 Kafka 资料中的安装、配置章节分别推荐操作指南和参数配置插件（样本取得后执行）；内容类型未知时保留待选状态。AI 输出带证据位置；无效证据、越权引用、未审核内容不能成为已发布知识；AI 超时后从相应步骤恢复，静态产物可用。输入超预算时明确失败/要求缩范围，不静默截断。分析成果回流为草稿保留上游任务、证据与授权输入清单；未确认主分类或版本敏感适用版本不能发布，已发布修订不可改写，重跑分析只新增草稿。 |
 | M3 | 同一 AI 插件分别以模型与 Runner 执行，产物进入同一审核界面；Runner 离线时步骤失败且不静默切回模型。模板试跑/发布/停用/回退可用，被引用版本不可删除。修改资料授权后，未变的输入指纹也失效并重算；批量任务输出成功/失败/跳过清单，部分失败不包装成全量成功。 |
 | M4 | 对话草稿能回溯原消息；链接内容更新生成新修订，自动采集失败可定位并重试；按版本检索可读取对应完整章节；授权用户能查看原件，未授权用户无法通过索引、引用、附件列表或 `/raw` 访问。来源撤权后访问收敛与复核生效。登记用例 `knowledge-link-collect`、`knowledge-dir-collect`、`knowledge-chat-draft`、`knowledge-combined-search`。 |
-| M5 | 草稿修订可删、PENDING_REVIEW 先退回后可删、PUBLISHED 任何角色删除均被 409 拒绝；条目级删除级联清理修订/证据/关系/结论授权且不留空壳，越权删除按 404。终态运行可删并级联步骤与产物；QUEUED/RUNNING、被回流草稿引用、被批次台账引用、被修订当前选链引用的运行均 409 拒绝并指明引用方；指纹复用来源置空后复用记录不报错。登记用例 `knowledge-item-delete`、`knowledge-analysis-run-delete`。 |
+| M5 | 草稿修订可删、PENDING_REVIEW 先退回后可删、PUBLISHED 任何角色删除均被 409 拒绝；条目级删除级联清理修订/证据/关系/结论授权且不留空壳，越权删除按 404。终态运行可删并级联步骤与产物；QUEUED/RUNNING、被回流草稿引用、被批次台账引用、被修订当前选链引用的运行均 409 拒绝并指明引用方；指纹复用来源置空后复用记录不报错。模板级删除级联清理全部版本；仍有已发布版本或任一版本被 QUEUED/RUNNING 任务引用时 409 拒绝并指明版本。登记用例 `knowledge-item-delete`、`knowledge-analysis-run-delete`。 |
 
 计划把关键验收登记为 `knowledge-ingest-revisions`、`knowledge-analysis-chain`、`knowledge-analysis-templates`、`knowledge-analysis-selection`、`knowledge-analysis-execution`、`knowledge-analysis-batch`、`knowledge-analysis-model`、`knowledge-analysis-multi`、`knowledge-analysis-flowback`、`knowledge-template-governance`、`knowledge-evidence-access`、`knowledge-access-guard`、`knowledge-source-runs`、`knowledge-link-collect`、`knowledge-dir-collect`、`knowledge-chat-draft`、`knowledge-item-delete`、`knowledge-analysis-run-delete` 隔离回归用例。实现时在 `tests/e2e/catalog.json` 登记，由 `python tests/e2e/run.py --suite regression --isolated` 执行。共享实例仅执行 smoke，测试数据、日志与报告落 `tmp/`。遵循 [E2E 测试规范](../core/e2e-testing-standard.md) 和 [测试套件说明](../../tests/README.md)。
 

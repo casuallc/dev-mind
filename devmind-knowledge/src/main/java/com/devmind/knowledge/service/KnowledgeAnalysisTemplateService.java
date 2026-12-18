@@ -356,6 +356,33 @@ public class KnowledgeAnalysisTemplateService {
     }
 
     /**
+     * FR-24 模板级删除：要求模板下不存在已发布版本（须先停用，保持「已发布不可删」语义），
+     * 且任何版本不被排队/执行中的分析任务引用；满足条件时级联删除全部版本与模板行，
+     * 整体事务包裹，部分失败回滚不留半删状态。历史已完成运行引用的版本快照随模板一并删除，
+     * 与单版本删除口径一致（只挡 QUEUED/RUNNING）。
+     */
+    @Transactional
+    public void deleteTemplate(String templateId) {
+        KnowledgeAnalysisTemplateEntity template = requireTemplate(templateId);
+        List<KnowledgeAnalysisTemplateVersionEntity> all =
+                versions.findByTemplateIdOrderByVersionDesc(templateId);
+        for (KnowledgeAnalysisTemplateVersionEntity version : all) {
+            String label = template.getTemplateKey() + " v" + version.getVersion();
+            if (KnowledgeAnalysisTemplateVersionEntity.STATUS_PUBLISHED.equals(version.getStatus())) {
+                throw new DevMindException(ErrorCode.CONFLICT,
+                        "模板仍有已发布版本，请先停用后再删除模板: " + label);
+            }
+            if (runs.existsByTemplateVersionIdAndStatusIn(version.getId(), List.of(
+                    KnowledgeAnalysisRunEntity.STATUS_QUEUED, KnowledgeAnalysisRunEntity.STATUS_RUNNING))) {
+                throw new DevMindException(ErrorCode.CONFLICT,
+                        "版本被运行中的分析任务引用，模板不能删除: " + label);
+            }
+        }
+        all.forEach(versions::delete);
+        templates.delete(template);
+    }
+
+    /**
      * 试跑差异：对比该版本与同模板当前启用版本（最高已发布版本）的范围与步骤。
      * 尚无已发布版本时只返回空差异（baseVersion 为空）。
      */

@@ -134,6 +134,9 @@ public final class ApiPermissionCatalog {
                     "admin.knowledge.action.manage-source"),
             rule("POST", "/api/knowledge-ingest/analysis-templates",
                     "admin.knowledge.action.manage-analysis"),
+            // FR-24 模板级删除：manage-analysis 收口（级联删除全部版本，比版本删除更严）
+            rule("DELETE", "/api/knowledge-ingest/analysis-templates/*",
+                    "admin.knowledge.action.manage-analysis"),
             rule("POST", "/api/knowledge-ingest/analysis-templates/*/versions",
                     "admin.knowledge.action.manage-analysis"),
             rule("POST", "/api/knowledge-ingest/analysis-template-versions/*/publish",

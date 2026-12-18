@@ -101,6 +101,11 @@ class KnowledgeAnalysisTemplateServiceTest {
                 .filter(x -> x.getTemplateKey().equals(inv.getArgument(0))).findFirst());
         lenient().when(templates.findAllByOrderByUpdatedAtDesc())
                 .thenAnswer(inv -> new ArrayList<>(templateStore));
+        lenient().doAnswer(inv -> {
+            KnowledgeAnalysisTemplateEntity e = inv.getArgument(0);
+            templateStore.removeIf(x -> x.getId().equals(e.getId()));
+            return null;
+        }).when(templates).delete(any());
 
         lenient().when(versions.save(any())).thenAnswer(inv -> {
             KnowledgeAnalysisTemplateVersionEntity e = inv.getArgument(0);
@@ -480,6 +485,53 @@ class KnowledgeAnalysisTemplateServiceTest {
         assertThatThrownBy(() -> service.deleteVersion(versionId))
                 .isInstanceOf(DevMindException.class)
                 .hasMessageContaining("运行中的分析任务引用");
+    }
+
+    // ---------------- FR-24 模板级删除 ----------------
+
+    @Test
+    void deleteTemplateRemovesAllVersionsAndTemplate() {
+        AnalysisTemplateDetailView detail = service.create(
+                createRequest("tpl-delete-all", List.of(step("s1", "demo-structured"))), "admin");
+        String templateId = detail.template().id();
+        String v1Id = detail.versions().get(0).id();
+        service.createVersion(templateId, new TemplateVersionRequest(List.of("TECH"), List.of("GUIDE"),
+                List.of(step("s1", "demo-structured")), "第二版草稿"), "admin");
+        service.publish(v1Id, null, "admin");
+        service.disable(v1Id, "admin");
+
+        service.deleteTemplate(templateId);
+
+        assertThatThrownBy(() -> service.getTemplate(templateId))
+                .isInstanceOf(DevMindException.class)
+                .hasMessageContaining("分析模板不存在");
+        assertThat(versionStore.stream().noneMatch(v -> v.getTemplateId().equals(templateId))).isTrue();
+    }
+
+    @Test
+    void deleteTemplateWithPublishedVersionRejected() {
+        AnalysisTemplateDetailView detail = service.create(
+                createRequest("tpl-delete-tpl-published", List.of(step("s1", "demo-structured"))), "admin");
+        service.publish(detail.versions().get(0).id(), null, "admin");
+        assertThatThrownBy(() -> service.deleteTemplate(detail.template().id()))
+                .isInstanceOf(DevMindException.class)
+                .hasMessageContaining("仍有已发布版本");
+        assertThat(templateStore.stream().anyMatch(t -> t.getId().equals(detail.template().id()))).isTrue();
+    }
+
+    @Test
+    void deleteTemplateReferencedByRunningTaskRejected() {
+        AnalysisTemplateDetailView detail = service.create(
+                createRequest("tpl-delete-tpl-running", List.of(step("s1", "demo-structured"))), "admin");
+        String versionId = detail.versions().get(0).id();
+        when(runs.existsByTemplateVersionIdAndStatusIn(versionId, List.of(
+                com.devmind.knowledge.model.KnowledgeAnalysisRunEntity.STATUS_QUEUED,
+                com.devmind.knowledge.model.KnowledgeAnalysisRunEntity.STATUS_RUNNING)))
+                .thenReturn(true);
+        assertThatThrownBy(() -> service.deleteTemplate(detail.template().id()))
+                .isInstanceOf(DevMindException.class)
+                .hasMessageContaining("运行中的分析任务引用");
+        assertThat(templateStore.stream().anyMatch(t -> t.getId().equals(detail.template().id()))).isTrue();
     }
 
     @Test

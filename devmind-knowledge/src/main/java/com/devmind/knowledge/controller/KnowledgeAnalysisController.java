@@ -111,4 +111,10 @@ public class KnowledgeAnalysisController {
     public void deleteVersion(@PathVariable String id) {
         templateService.deleteVersion(id);
     }
+
+    /** FR-24 删除整个模板：仍有已发布版本或被排队/执行中任务引用时拒绝，否则级联删除全部版本。 */
+    @DeleteMapping("/analysis-templates/{id}")
+    public void deleteTemplate(@PathVariable String id) {
+        templateService.deleteTemplate(id);
+    }
 }

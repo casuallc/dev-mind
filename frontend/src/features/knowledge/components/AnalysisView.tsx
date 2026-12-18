@@ -1,5 +1,6 @@
 // CAP-119 M2 FR-10 分析链管理：已注册分析插件目录 + 线性模板的创建、版本化与发布。
 // M3 FR-16 版本治理：试跑（任意状态）、停用、回退生成新发布版本、删除草稿/停用版本。
+// M5 FR-24 模板级删除：级联全部版本，仍有已发布版本或被运行中任务引用时后端 409。
 // 版本草稿创建时校验插件注册/依赖/输入类型；发布时额外校验 AI 步骤可解析到对话模型端点。
 import { PlusOutlined } from '@ant-design/icons'
 import {
@@ -33,6 +34,7 @@ import { LIST_PAGINATION } from '../../../shared/utils/table'
 import {
   createAnalysisTemplate,
   createAnalysisTemplateVersion,
+  deleteAnalysisTemplate,
   deleteAnalysisTemplateVersion,
   disableAnalysisTemplateVersion,
   getAnalysisTemplate,
@@ -46,6 +48,7 @@ import {
   trialAnalysisTemplateVersion,
 } from '../api'
 import BatchAnalysisDrawer from './BatchAnalysisDrawer'
+import { usePermissions } from '../../auth/usePermissions'
 import type {
   AnalysisPluginView,
   AnalysisStepRequest,
@@ -114,6 +117,10 @@ const AnalysisView = forwardRef<AnalysisViewHandle>(function AnalysisView(_props
   const [detailId, setDetailId] = useState<string | null>(null)
   const [pluginCatalogOpen, setPluginCatalogOpen] = useState(false)
   const [batchOpen, setBatchOpen] = useState(false)
+  // FR-24 模板级删除（manage-analysis 授权，最终边界在后端）
+  const { canAction } = usePermissions()
+  const canManageAnalysis = canAction('admin.knowledge.action.manage-analysis')
+  const [deletingId, setDeletingId] = useState<string | null>(null)
 
   const load = useCallback(async () => {
     setLoading(true)
@@ -157,6 +164,30 @@ const AnalysisView = forwardRef<AnalysisViewHandle>(function AnalysisView(_props
     }
   }
 
+  /** FR-24 模板删除：仍有已发布版本或被排队/执行中任务引用时后端 409 原样透出。 */
+  const confirmDeleteTemplate = (template: AnalysisTemplateView) => {
+    Modal.confirm({
+      title: `删除分析模板「${template.name}」？`,
+      content:
+        '将级联删除该模板的全部版本，不可恢复；仍有已发布版本或版本被运行中的分析任务引用时会被拒绝。',
+      okText: '删除',
+      okButtonProps: { danger: true },
+      cancelText: '取消',
+      onOk: async () => {
+        setDeletingId(template.id)
+        try {
+          await deleteAnalysisTemplate(template.id)
+          message.success('分析模板已删除')
+          await load()
+        } catch (e) {
+          message.error(`删除失败：${(e as Error).message}`)
+        } finally {
+          setDeletingId(null)
+        }
+      },
+    })
+  }
+
   const columns = useMemo<TableColumnsType<AnalysisTemplateView>>(
     () => [
       {
@@ -196,16 +227,21 @@ const AnalysisView = forwardRef<AnalysisViewHandle>(function AnalysisView(_props
       {
         title: '操作',
         key: 'ops',
-        width: 190,
+        width: 230,
         render: (_: unknown, r) => (
           <Space>
             <Button onClick={() => setDetailId(r.id)}>管理</Button>
             <Button onClick={() => void openNewVersion(r)}>新建版本</Button>
+            {canManageAnalysis && (
+              <Button danger loading={deletingId === r.id} onClick={() => confirmDeleteTemplate(r)}>
+                删除
+              </Button>
+            )}
           </Space>
         ),
       },
     ],
-    [],
+    [canManageAnalysis, deletingId],
   )
 
   const pluginColumns = useMemo<TableColumnsType<AnalysisPluginView>>(
