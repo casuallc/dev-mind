@@ -24,6 +24,7 @@ import SearchView from '../components/SearchView'
 import GrantsView, { type GrantsViewHandle } from '../components/GrantsView'
 import SourcesView, { type SourcesViewHandle } from '../components/SourcesView'
 import AnalysisView, { type AnalysisViewHandle } from '../components/AnalysisView'
+import QaView from '../components/QaView'
 import ChatDraftDrawer from '../components/ChatDraftDrawer'
 
 const TABS = [
@@ -31,6 +32,7 @@ const TABS = [
   { key: 'analysis', label: 'AI 分析' },
   { key: 'review', label: '知识库' },
   { key: 'search', label: '检索' },
+  { key: 'qa', label: '问答' },
   { key: 'sources', label: '来源' },
   { key: 'grants', label: '授权' },
 ]
@@ -44,6 +46,7 @@ const TAB_PERMISSIONS: Record<string, string> = {
   analysis: 'admin.knowledge.tab.analysis',
   review: 'admin.knowledge.tab.review',
   search: 'admin.knowledge.tab.search',
+  qa: 'admin.knowledge.tab.qa',
   grants: 'admin.knowledge.tab.grants',
 }
 
@@ -171,6 +174,7 @@ export default function KnowledgePage() {
       {view === 'analysis' && <AnalysisView ref={analysisRef} />}
       {view === 'review' && <ItemsView ref={itemsRef} />}
       {view === 'search' && <SearchView />}
+      {view === 'qa' && <QaView />}
       {view === 'grants' && <GrantsView ref={grantsRef} />}
 
       <SubmitMaterialDrawer

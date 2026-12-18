@@ -1107,3 +1107,66 @@ export const ANALYSIS_STEP_FIELD_LABEL: Record<string, string> = {
   aiRoute: 'AI 路由',
   modelEndpointId: '模型端点',
 }
+
+// ---------------- CAP-122 知识问答 ----------------
+
+/** 注入清单中一条被召回的已发布知识（编号与回答里的 [n] 对应）。 */
+export interface QaCitationItem {
+  n: number
+  itemId: string
+  itemRevisionId: string
+  title: string
+}
+
+export interface QaCitations {
+  items: QaCitationItem[]
+  cited: number[]
+}
+
+export interface QaMessageView {
+  id: string
+  sessionId: string
+  seq: number
+  role: 'USER' | 'ASSISTANT'
+  status: 'RUNNING' | 'SUCCEEDED' | 'FAILED'
+  content: string | null
+  citations: QaCitations | null
+  aiRoute: string | null
+  aiSessionId: string | null
+  aiModel: string | null
+  error: string | null
+  createdAt: string
+  finishedAt: string | null
+}
+
+export interface QaSummaryDraft {
+  title: string
+  contentMd: string
+  businessDomains?: string[]
+  contentTypes?: string[]
+}
+
+export interface QaSessionView {
+  id: string
+  title: string | null
+  status: 'ACTIVE' | 'ARCHIVED'
+  summaryStatus: 'NONE' | 'RUNNING' | 'SUCCEEDED' | 'FAILED'
+  summaryError: string | null
+  summaryDraft: QaSummaryDraft | null
+  collectedMaterialId: string | null
+  lastMessageAt: string | null
+  createdAt: string
+  updatedAt: string
+}
+
+export interface QaPostedMessages {
+  assistant: QaMessageView
+  user: QaMessageView
+}
+
+export interface QaCollectRequest {
+  title: string
+  contentMd: string
+  businessDomains?: string[]
+  contentTypes?: string[]
+}

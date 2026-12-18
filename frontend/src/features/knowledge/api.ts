@@ -32,6 +32,10 @@ import type {
   OutlineView,
   ParseRunView,
   PluginView,
+  QaCollectRequest,
+  QaMessageView,
+  QaPostedMessages,
+  QaSessionView,
   Receipt,
   RelationView,
   RevisionView,
@@ -385,3 +389,33 @@ export const retryAnalysisBatch = (batchId: string, itemIds?: string[]) =>
     `${BASE}/analysis-batches/${encodeURIComponent(batchId)}/retry`,
     { itemIds: itemIds ?? [] },
   )
+
+// ---------------- CAP-122 知识问答 ----------------
+
+export const createQaSession = (title?: string) =>
+  api.post<QaSessionView>(`${BASE}/qa-sessions`, { title })
+
+export const listQaSessions = (includeArchived = false) =>
+  api.get<QaSessionView[]>(`${BASE}/qa-sessions${qs({ includeArchived: includeArchived ? 'true' : undefined })}`)
+
+export const getQaSession = (id: string) =>
+  api.get<QaSessionView>(`${BASE}/qa-sessions/${encodeURIComponent(id)}`)
+
+export const archiveQaSession = (id: string, archived: boolean) =>
+  api.post<QaSessionView>(`${BASE}/qa-sessions/${encodeURIComponent(id)}/archive`, { archived })
+
+export const listQaMessages = (id: string) =>
+  api.get<QaMessageView[]>(`${BASE}/qa-sessions/${encodeURIComponent(id)}/messages`)
+
+export const postQaMessage = (id: string, content: string) =>
+  api.post<QaPostedMessages>(`${BASE}/qa-sessions/${encodeURIComponent(id)}/messages`, { content })
+
+export const retryQaMessage = (id: string, messageId: string) =>
+  api.post<QaMessageView>(
+    `${BASE}/qa-sessions/${encodeURIComponent(id)}/messages/${encodeURIComponent(messageId)}/retry`, {})
+
+export const requestQaSummary = (id: string) =>
+  api.post<QaSessionView>(`${BASE}/qa-sessions/${encodeURIComponent(id)}/summary`, {})
+
+export const collectQaSummary = (id: string, body: QaCollectRequest) =>
+  api.post<Receipt>(`${BASE}/qa-sessions/${encodeURIComponent(id)}/collect`, body)
