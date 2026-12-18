@@ -107,6 +107,8 @@ agent-runner 节点（Go 单二进制，可 Windows 服务/systemd/launchd 托�
 
 **CAP-122 知识问答与会话回流已交付（2026-12-18，M1 FR-01～05）**：`devmind-knowledge` 自包含问答（不反向依赖 chat）——多轮会话归属本人（owner 404 收口），提问即异步回答（RUNNING 占位 + 虚拟线程，前端 3s 轮询，FAILED 可重试）；每轮以提问人身份经 `PublishedKnowledgeProvider` 分词多路召回（拉丁词 + 中文二元，去停用二元，按命中词条数合并取 topN）注入上下文，历史内联进一次性 AI 调用（不复用 runner 会话，撤权即时生效）；AI 路由 RUNNER（默认）/MODEL 双通道、不可达不静默降级。回答中 `[n]` 引用解析落库（citations_json），前端引用标签跳知识库条目。会话总结：异步产出标题/正文/双维分类草稿，可编辑后经统一收集网关回流为资料（`qa-collect:` 幂等键，`contribute` 授权 403 收口）。前端在知识库页新增「问答」页签（菜单 `admin.knowledge.tab.qa`）。E2E `knowledge-qa`。
 
+**194 真机验收（2026-12-18）**：RabbitMQ 官网 34 篇文档（部署/运维/使用，link 来源 `rabbitmq-official-docs`）全链跑通——采集 34/34 → RUNNER 路由 ai-summary 全部 SUCCEEDED → 回流发布 **454 条已发布知识**（覆盖 38 个分析运行）→ 问答首轮带引用（5 条注入全部 `[n]` 命中落 citations_json）、多轮追问、总结草稿回流为资料（PARSED）。真机逼出并修复三个缺陷：Go runner `result` 事件 8192 截断致结构化产出解析失败（5b97d9e4，协议约定仅 assistant 截断）；回流适用性残缺行（RANGE 缺起止/EQ 缺值）400 整批（9a7d31f9，降级丢弃+强制人工确认）；ai-summary 提示词未约束分类编码，AI 自由发挥中文名称被 FR-15 字典校验全量静默丢弃（3b067184，提示词注入启用编码清单，promptVersion 升 2026-12-18）。
+
 M1.1 首个业务增量来源按 CAP-119 规划推进；场景的知识注入尚未恢复。
 
 ### 3.5 工作日志
