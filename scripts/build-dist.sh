@@ -52,6 +52,17 @@ fi
 # （协议号取 internal/protocol/control.go 的 CurrentVersion，升协议自动跟随）。
 GO_RELEASE=tmp/go-runner/release
 if [ "$SKIP_GO_RUNNER" = "0" ]; then
+  # go 不在 PATH 时按常见安装位置回退探测（与 deploy-common.sh 的 JDK 21 回退同思路；
+  # 取最新一个版本目录，覆盖手工解压安装与标准安装两种形态）
+  if ! command -v go >/dev/null 2>&1; then
+    for d in $(ls -d "$HOME"/go/go*/bin /c/Go/bin "/c/Program Files/Go/bin" /usr/local/go/bin 2>/dev/null | sort -V); do
+      if [ -x "$d/go" ] || [ -x "$d/go.exe" ]; then
+        export PATH="$d:$PATH"
+        echo "[dist] go 不在 PATH，已自动发现：$d"
+        break
+      fi
+    done
+  fi
   command -v go >/dev/null 2>&1 || { echo "[dist] ERROR: 找不到 go（可用 --skip-go-runner 复用已有 $GO_RELEASE）" >&2; exit 1; }
   GO_PROTO=$(grep -oE 'CurrentVersion = [0-9]+' devmind-agent-runner-go/internal/protocol/control.go | grep -oE '[0-9]+')
   [ -n "$GO_PROTO" ] || { echo "[dist] ERROR: 无法从 control.go 解析 protocol.CurrentVersion" >&2; exit 1; }
