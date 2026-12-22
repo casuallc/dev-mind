@@ -453,6 +453,23 @@ public class GitRemoteOps {
 
     /** HTTPS URL 内嵌 PAT（GitLab 约定 oauth2 用户名；GitHub 亦接受任意用户名 + PAT） */
     private String withToken(String remoteUrl, String token) {
+        return withToken(remoteUrl, token, userInfoFor(token));
+    }
+
+    /**
+     * 凭据 → URL userInfo：PAT 走 {@code oauth2:<token>}；BASIC 密文是
+     * {@code "username\npassword"}（IntegrationService.encodeSecret 约定），换行直接嵌 URL 必炸，
+     * 须转成 {@code username:password}。
+     */
+    static String userInfoFor(String token) {
+        int nl = token == null ? -1 : token.indexOf('\n');
+        if (nl > 0) {
+            return token.substring(0, nl) + ':' + token.substring(nl + 1);
+        }
+        return "oauth2:" + token;
+    }
+
+    private String withToken(String remoteUrl, String token, String userInfo) {
         if (remoteUrl == null || remoteUrl.isBlank()) {
             throw new DevMindException(ErrorCode.BAD_REQUEST,
                     "仓库未配置 remote_url，无法推送（请在项目仓库设置中填写远端地址）");
@@ -471,7 +488,6 @@ public class GitRemoteOps {
         if (!"http".equalsIgnoreCase(uri.getScheme()) && !"https".equalsIgnoreCase(uri.getScheme())) {
             throw new DevMindException(ErrorCode.BAD_REQUEST, "remote_url 协议仅支持 http/https：" + url);
         }
-        String userInfo = "oauth2:" + token;
         StringBuilder sb = new StringBuilder();
         sb.append(uri.getScheme()).append("://").append(userInfo).append('@').append(uri.getHost());
         if (uri.getPort() > 0) {
