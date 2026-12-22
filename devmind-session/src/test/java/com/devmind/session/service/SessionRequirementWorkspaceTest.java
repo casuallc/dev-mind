@@ -319,7 +319,7 @@ class SessionRequirementWorkspaceTest {
                 e -> { }, new DomainEventPublisher(ev -> { }),
                 repo, eventRepo, null, repoRowRepo, null, saver, props, JsonMapper.builder().build(),
                 connectorProvider, null, gatewayProvider, null, TX, null, null, null,
-                new WorkspaceFinalizeCore(connectorProvider));
+                new WorkspaceFinalizeCore(connectorProvider), null, null);
         return service;
     }
 

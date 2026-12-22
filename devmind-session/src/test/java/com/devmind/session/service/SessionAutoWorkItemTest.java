@@ -66,7 +66,7 @@ class SessionAutoWorkItemTest {
         workItemService = new FakeWorkItemService();
         service = new SessionManagerService(null, null, workItemService, null, null, null, null, null,
                 null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null,
-                null);
+                null, null, null);
     }
 
     private static RequirementEntity requirement(String status) {

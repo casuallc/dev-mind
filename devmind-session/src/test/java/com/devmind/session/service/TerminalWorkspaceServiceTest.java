@@ -153,7 +153,8 @@ class TerminalWorkspaceServiceTest {
 
         FakeSessionManager() {
             super(null, null, null, null, null, null, null, null, null, null, null, null,
-                    null, null, null, null, null, null, null, null, null, null, null, null, null, null);
+                    null, null, null, null, null, null, null, null, null, null, null, null, null, null,
+                    null, null);
         }
 
         @Override
@@ -430,7 +431,7 @@ class TerminalWorkspaceServiceTest {
 
         SessionManagerService sms = new SessionManagerService(null, null, null, null, null, null,
                 null, null, null, null, null, null, null, repo, null, null, null, null, null,
-                null, null, null, null, null, null, null);
+                null, null, null, null, null, null, null, null, null);
         DevMindException ex = assertThrows(DevMindException.class,
                 () -> sms.precheckTerminalWorkspaceOccupancy("req-r1"));
         assertEquals(ErrorCode.CONFLICT, ex.getErrorCode());

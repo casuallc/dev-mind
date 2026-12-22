@@ -13,6 +13,8 @@ import com.devmind.common.agent.TerminalExecResult;
 import com.devmind.common.agent.WorkspaceQueryResult;
 import com.devmind.common.agent.WorkspaceReleaseResult;
 import com.devmind.common.attachment.AttachmentContentResolver;
+import com.devmind.common.authz.AuthorizationService;
+import com.devmind.common.authz.ResourceTarget;
 import com.devmind.common.event.DomainEventPublisher;
 import com.devmind.common.event.SimpleDomainEvent;
 import com.devmind.common.exception.DevMindException;
@@ -36,7 +38,9 @@ import com.devmind.project.model.WorkItemEntity;
 import com.devmind.project.dto.RepoView;
 import com.devmind.project.dto.WorkItemRequest;
 import com.devmind.project.dto.WorkItemView;
-import com.devmind.project.ProjectService;import com.devmind.session.config.SessionProperties;
+import com.devmind.project.ProjectService;
+import com.devmind.project.authz.ProjectQueryScope;
+import com.devmind.session.config.SessionProperties;
 import com.devmind.session.dto.CreateSessionRequest;
 import com.devmind.session.dto.AttachmentRef;
 import com.devmind.session.dto.CollectResultView;
@@ -150,6 +154,10 @@ public class SessionManagerService {
     private final ObjectProvider<UsageRecordSink> usageRecordSinkProvider;
     /** CAP-115 M3：收口下发公共段（协议门控 + specs 校验 + 阻塞等 ack），会话/终端工作区共用 */
     private final WorkspaceFinalizeCore workspaceFinalizeCore;
+    /** CAP-108 M2：核心授权（软边界——有可信上下文才 require，见 requireIfContext） */
+    private final AuthorizationService authz;
+    /** CAP-108 M2：列表可读项目范围（null = 无上下文不过滤；空集 = 主体不可解析宁可空列表） */
+    private final ProjectQueryScope queryScope;
 
     /** 运行中会话注册表（本地/远程统一句柄）。 */
     private final Map<String, SessionHandle> runtimes = new ConcurrentHashMap<>();
@@ -179,7 +187,9 @@ public class SessionManagerService {
                                  SessionOutputService outputService,
                                  ObjectProvider<AttachmentContentResolver> attachmentResolverProvider,
                                  ObjectProvider<UsageRecordSink> usageRecordSinkProvider,
-                                 WorkspaceFinalizeCore workspaceFinalizeCore) {
+                                 WorkspaceFinalizeCore workspaceFinalizeCore,
+                                 AuthorizationService authz,
+                                 ProjectQueryScope queryScope) {
         this.identityService = identityService;
         this.projectService = projectService;
         this.workItemService = workItemService;
@@ -206,6 +216,62 @@ public class SessionManagerService {
         this.attachmentResolverProvider = attachmentResolverProvider;
         this.usageRecordSinkProvider = usageRecordSinkProvider;
         this.workspaceFinalizeCore = workspaceFinalizeCore;
+        this.authz = authz;
+        this.queryScope = queryScope;
+    }
+
+    // ---------------- CAP-108 M2 授权边界（软边界：有可信上下文才 require） ----------------
+
+    /**
+     * 软边界 require：HTTP 入口恒有可信上下文（ExecutionContextFilter 装配），有上下文即检查；
+     * 无上下文（WS 线程 / 内部异步自动化——flow 自动开发、定时报告、验证回写、one-shot）按系统语义放行。
+     * 会话自动化调用方密度高，硬边界会把无上下文内部调用全打成 401。
+     */
+    private void requireIfContext(String operationId, ResourceTarget target) {
+        if (authz != null && ExecutionContextHolder.current().isPresent()) {
+            authz.require(operationId, target);
+        }
+    }
+
+    /** 实例级读：按会话实体反查的真实 projectId 判定；无项目会话（fake 模式）跳过。 */
+    private void requireSessionRead(SessionEntity ent) {
+        if (ent.getProjectId() != null && !ent.getProjectId().isBlank()) {
+            requireIfContext("session.read",
+                    ResourceTarget.inProject("SESSION", ent.getId(), ent.getProjectId()));
+        }
+    }
+
+    /** 实例级写：同上；PUBLIC 非成员 403，PRIVATE 非成员 404。 */
+    private void requireSessionWrite(SessionEntity ent) {
+        if (ent.getProjectId() != null && !ent.getProjectId().isBlank()) {
+            requireIfContext("session.write",
+                    ResourceTarget.inProject("SESSION", ent.getId(), ent.getProjectId()));
+        }
+    }
+
+    /** 创建入口：projectId 已由请求/关联反推落定后调用（空 = 无项目会话，跳过）。 */
+    private void requireSessionCreate(String projectId) {
+        if (projectId != null && !projectId.isBlank()) {
+            requireIfContext("session.create", ResourceTarget.project(projectId));
+        }
+    }
+
+    /** 当前主体可读项目集合：null = 无上下文（不过滤）；空集 = 主体不可解析（宁可空列表，不回退全量）。 */
+    private Set<String> readableScopeOrNull() {
+        return queryScope == null ? null : queryScope.readableProjectIdsForCurrent();
+    }
+
+    private List<SessionEntity> applyScope(List<SessionEntity> entities, Set<String> scope) {
+        if (scope == null) {
+            return entities;
+        }
+        return entities.stream()
+                .filter(e -> e.getProjectId() != null && scope.contains(e.getProjectId()))
+                .toList();
+    }
+
+    private static boolean isBlank(String s) {
+        return s == null || s.isBlank();
     }
 
     private final RuntimeListener listener = new RuntimeListener() {
@@ -293,6 +359,8 @@ public class SessionManagerService {
             // CAP-38 FR-06：挂需求的执行会话自动建 DEVELOPMENT 工作单元（[flow:*] 流程会话豁免）
             workItem = autoCreateWorkItem(req, requirement);
         }
+        // CAP-108 M2：创建前授权（软边界——HTTP 有上下文必查，内部自动化无上下文放行）
+        requireSessionCreate(projectId);
         Project project = resolveProject(projectId);
         // CAP-41：WORKLOG 项目会话——runner 持久工作区（kind:"worklog"），无仓库/分支语义，
         // 同一空间同时仅允许一个 RUNNING 会话（多会话共享同一目录，防写冲突）
@@ -514,6 +582,11 @@ public class SessionManagerService {
      */
     public List<SessionView> list(String status, String projectId, String workItemId, String requirementId,
                                   String keyword, List<String> statuses) {
+        // CAP-108 M2：显式项目 → 404 语义 require；全局分支 → 可读范围集合过滤（null=无上下文不过滤）
+        Set<String> scope = readableScopeOrNull();
+        if (!isBlank(projectId)) {
+            requireIfContext("session.read", ResourceTarget.project(projectId));
+        }
         List<SessionEntity> entities;
         String kw = keyword == null || keyword.isBlank() ? null : keyword.trim();
         List<String> sts = statuses == null ? List.of()
@@ -552,7 +625,7 @@ public class SessionManagerService {
             entities = new ArrayList<>(sessionRepo.findAll());
             entities.sort(Comparator.comparing(SessionEntity::getCreatedAt).reversed());
         }
-        return toViews(entities);
+        return toViews(applyScope(entities, scope));
     }
 
     /**
@@ -585,6 +658,15 @@ public class SessionManagerService {
         String st = status == null || status.isBlank() ? null : status;
         List<String> sts = statuses == null ? List.of()
                 : statuses.stream().filter(s -> s != null && !s.isBlank()).map(String::trim).distinct().toList();
+
+        // CAP-108 M2：显式项目 → 404 语义 require；全局列表（无 projectId）且有可读范围时
+        // 走全量过滤 + 手工分页（list 内部已套 applyScope；SQL 分页先取后滤会漏行/错 hasMore）。
+        Set<String> scope = readableScopeOrNull();
+        if (!isBlank(projectId)) {
+            requireIfContext("session.read", ResourceTarget.project(projectId));
+        } else if (scope != null) {
+            return scopedGlobalPage(st, workItemId, requirementId, kw, sts, off, size);
+        }
 
         if (!sts.isEmpty() && (workItemId == null || workItemId.isBlank())
                 && (requirementId == null || requirementId.isBlank())) {
@@ -665,6 +747,51 @@ public class SessionManagerService {
         return new SessionPageView(toViews(items), hasMore);
     }
 
+    /**
+     * CAP-108 M2 全局列表的可读范围路径：范围集合非 null（有上下文）时 SQL 分页无法先取后滤
+     * （窗口会漏掉被过滤掉的行、hasMore 失真），改为全量查询 → {@link #list} 内部套范围过滤 →
+     * 手工分页。活跃恒在语义保持：无 keyword 时活跃会话提到窗口前并按 id 去重。
+     */
+    private SessionPageView scopedGlobalPage(String st, String workItemId, String requirementId, String kw,
+                                             List<String> sts, int off, int size) {
+        List<SessionView> all = list(st, null, workItemId, requirementId, kw, sts);
+        // list 的 kw/工作单元/需求分支不下推单值 status（同 listPage 的 statusInMemory 语义），此处补内存过滤；
+        // statuses 分支（noLineFilter）优先压过单值 status，与原 listPage 一致不补
+        boolean stsBranch = !sts.isEmpty() && isBlank(workItemId) && isBlank(requirementId);
+        if (st != null && !stsBranch && !(kw == null && isBlank(workItemId) && isBlank(requirementId))) {
+            all = all.stream().filter(v -> st.equals(v.status())).toList();
+        }
+        List<SessionView> items;
+        if (kw == null) {
+            Set<String> seen = new HashSet<>();
+            List<SessionView> merged = new ArrayList<>();
+            for (SessionView v : all) {
+                if (ACTIVE_LIST_STATUSES.contains(v.status())
+                        && (st == null || st.equals(v.status()))
+                        && inListScopeView(v, workItemId, requirementId)
+                        && seen.add(v.id())) {
+                    merged.add(v);
+                }
+            }
+            for (SessionView v : all.stream().skip(off).limit(size).toList()) {
+                if (seen.add(v.id())) {
+                    merged.add(v);
+                }
+            }
+            items = merged;
+        } else {
+            items = all.stream().skip(off).limit(size).toList();
+        }
+        boolean hasMore = all.size() > off + size;
+        return new SessionPageView(items, hasMore);
+    }
+
+    /** 视图版列表 scope 判定（scopedGlobalPage 活跃合并用，镜像 {@link #inListScope}） */
+    private static boolean inListScopeView(SessionView v, String workItemId, String requirementId) {
+        if (workItemId != null && !workItemId.isBlank() && !workItemId.equals(v.workItemId())) return false;
+        return requirementId == null || requirementId.isBlank() || requirementId.equals(v.requirementId());
+    }
+
     /** 关键词 + 工作单元/需求分支：集合小，全量命中后 status 内存过滤再手工分页（与 list(...) 同语义） */
     private SessionPageView keywordPage(List<SessionEntity> hits, String status, int off, int size) {
         List<SessionEntity> filtered = hits;
@@ -711,6 +838,7 @@ public class SessionManagerService {
 
     public SessionView get(String id) {
         SessionEntity ent = requireEntity(id);
+        requireSessionRead(ent);
         return toView(ent, liveState(ent));
     }
 
@@ -739,7 +867,7 @@ public class SessionManagerService {
      * 全文走 {@link #event(String, long)}——历史首屏一页的大头就是这两类 payload。
      */
     public List<SessionEvent> events(String id, long afterSeq, int limit, long beforeSeq, int payloadMax) {
-        requireEntity(id);
+        requireSessionRead(requireEntity(id));
         int size = limit <= 0 ? DEFAULT_EVENT_LIMIT : Math.min(limit, MAX_EVENT_LIMIT);
         List<SessionEventEntity> rows = eventRepo.findBySessionIdAndSeqLessThanAndSeqGreaterThanOrderBySeqDesc(
                 id, beforeSeq, afterSeq, PageRequest.of(0, size));
@@ -752,7 +880,7 @@ public class SessionManagerService {
 
     /** 单条事件全文（预览截断的补取通道） */
     public SessionEvent event(String id, long seq) {
-        requireEntity(id);
+        requireSessionRead(requireEntity(id));
         return eventRepo.findBySessionIdAndSeq(id, seq)
                 .map(this::toEvent)
                 .orElseThrow(() -> new DevMindException(ErrorCode.NOT_FOUND, "事件不存在: " + id + "#" + seq));
@@ -801,6 +929,7 @@ public class SessionManagerService {
             throw new DevMindException(ErrorCode.BAD_REQUEST,
                     "单条消息文件附件最多 " + MAX_INPUT_FILES + " 个（收到 " + files.size() + " 个）");
         }
+        requireSessionWrite(requireEntity(id));
         SessionHandle rt = requireRuntime(id);
         rt.injectInput(text, resolveImages(images), resolveFiles(files));
     }
@@ -852,11 +981,13 @@ public class SessionManagerService {
     }
 
     public void authorize(String id, boolean accepted, String scope, String requestId) {
+        requireSessionWrite(requireEntity(id));
         SessionHandle rt = requireRuntime(id);
         rt.authorize(requestId, accepted, scope);
     }
 
     public SessionView suspend(String id) {
+        requireSessionWrite(requireEntity(id));
         SessionHandle rt = requireRuntime(id);
         rt.suspend();
         updateStatus(id, SessionState.SUSPENDED, null);
@@ -865,6 +996,7 @@ public class SessionManagerService {
 
     public SessionView resume(String id) {
         SessionEntity ent = requireEntity(id);
+        requireSessionWrite(ent);
         SessionState cur = SessionState.valueOf(ent.getStatus());
         if (cur.isActive()) {
             throw new DevMindException(ErrorCode.CONFLICT, "会话正在运行中，无需恢复");
@@ -972,6 +1104,7 @@ public class SessionManagerService {
     }
 
     public SessionView kill(String id) {
+        requireSessionWrite(requireEntity(id));
         SessionHandle rt = requireRuntime(id);
         rt.kill();
         updateStatus(id, SessionState.TERMINATED, "已手动终止");
@@ -980,6 +1113,7 @@ public class SessionManagerService {
 
     /** 优雅结束：关 stdin，claude 读完后自然退出 → DONE/FAILED。 */
     public void finish(String id) {
+        requireSessionWrite(requireEntity(id));
         SessionHandle rt = requireRuntime(id);
         rt.finish();
     }
@@ -989,6 +1123,7 @@ public class SessionManagerService {
      * 避免默认 20s 把大提示词回合强杀成 FAILED。
      */
     public void finish(String id, long drainSeconds) {
+        requireSessionWrite(requireEntity(id));
         SessionHandle rt = requireRuntime(id);
         rt.finish(drainSeconds);
     }
@@ -1006,6 +1141,7 @@ public class SessionManagerService {
     public FinalizeResult finalizeWorkspace(String id, boolean discardChanges,
                                             boolean deleteRemoteBranch) {
         SessionEntity ent = requireEntity(id);
+        requireSessionWrite(ent);
         // 归属校验：创建人本人或 admin（仿 ChatManagerService 模式；固定工作区按创建者归属）
         String actor = identityService.currentActor();
         if (ent.getCreatedBy() != null && !ent.getCreatedBy().equals(actor) && !isAdmin()) {
@@ -1033,6 +1169,7 @@ public class SessionManagerService {
     public FinalizeResult finalizeRequirementWorkspace(String projectId, String requirementId,
                                                       boolean discardChanges,
                                                       boolean deleteRemoteBranch) {
+        requireIfContext("session.write", ResourceTarget.project(projectId));
         RequirementEntity req = requirementService.requireEntity(projectId, requirementId);
         // 归属校验（FR-04）：需求创建者/负责人或 admin
         String actor = identityService.currentActor();
@@ -1098,6 +1235,7 @@ public class SessionManagerService {
      */
     public com.devmind.session.dto.FinalizeDetailView finalizeDetail(String id) {
         SessionEntity ent = requireEntity(id);
+        requireSessionRead(ent);
         String detail = ent.getFinalizeDetail();
         // 需求级收口：明细只落收口目标会话行；兄弟会话（无明细）回退查同需求最近一条有明细的
         if ((detail == null || detail.isBlank()) && ent.getRequirementId() != null
@@ -1201,6 +1339,10 @@ public class SessionManagerService {
 
     /** 最新缓存快照（WS 连接建立时补发；无 = runner 未推过/版本过低）。 */
     public Map<String, Object> latestWorkspaceSnapshot(String id) {
+        SessionEntity ent = sessionRepo.findById(id).orElse(null);
+        if (ent != null) {
+            requireSessionRead(ent); // WS 线程无上下文时软边界放行
+        }
         return workspaceSnapshots.get(id);
     }
 
@@ -1224,6 +1366,7 @@ public class SessionManagerService {
      */
     public Map<String, Object> workspaceQuery(String id, String action, String repo, String path) {
         SessionEntity ent = requireEntity(id);
+        requireSessionRead(ent);
         if (ent.getAgentNodeId() == null || ent.getAgentNodeId().isBlank()) {
             throw new DevMindException(ErrorCode.CONFLICT, "会话无执行节点记录，工作区视图不可用");
         }
@@ -1246,6 +1389,7 @@ public class SessionManagerService {
      */
     public TerminalExecResult terminalExec(String id, String command, String cwd) {
         SessionEntity ent = requireEntity(id);
+        requireSessionWrite(ent);
         if (ent.getAgentNodeId() == null || ent.getAgentNodeId().isBlank()) {
             throw new DevMindException(ErrorCode.CONFLICT, "会话无执行节点记录，远程终端不可用");
         }
@@ -1267,6 +1411,7 @@ public class SessionManagerService {
      */
     public com.devmind.common.agent.TerminalCompleteResult terminalComplete(String id, String input, String cwd) {
         SessionEntity ent = requireEntity(id);
+        requireSessionWrite(ent);
         if (ent.getAgentNodeId() == null || ent.getAgentNodeId().isBlank()) {
             throw new DevMindException(ErrorCode.CONFLICT, "会话无执行节点记录，远程终端不可用");
         }
@@ -1286,6 +1431,7 @@ public class SessionManagerService {
     /** CAP-59：取消执行中的终端命令（无进行中命令 runner 侧 no-op）。 */
     public void terminalCancel(String id) {
         SessionEntity ent = requireEntity(id);
+        requireSessionWrite(ent);
         if (ent.getAgentNodeId() == null || ent.getAgentNodeId().isBlank()) {
             throw new DevMindException(ErrorCode.CONFLICT, "会话无执行节点记录，远程终端不可用");
         }
@@ -1305,6 +1451,7 @@ public class SessionManagerService {
      */
     public List<RepoDiffView> diff(String id) {
         SessionEntity ent = requireEntity(id);
+        requireSessionRead(ent);
         List<SessionRepoEntity> rows = sessionRepoRepo.findBySessionIdOrderBySortOrderAscIdAsc(id);
         if (ent.getAgentNodeId() != null && !ent.getAgentNodeId().isBlank()) {
             return remoteDiffService.diff(ent, rows);
@@ -1338,6 +1485,7 @@ public class SessionManagerService {
 
     public void removeWorktree(String id) {
         SessionEntity ent = requireEntity(id);
+        requireSessionWrite(ent);
         if (ent.getWorktreePath() == null || ent.getWorktreePath().isBlank()) {
             return;
         }
@@ -1363,6 +1511,7 @@ public class SessionManagerService {
      */
     public WorkspaceReleaseResult releaseWorkspace(String id) {
         SessionEntity ent = requireEntity(id);
+        requireSessionWrite(ent);
         String actor = identityService.currentActor();
         if (ent.getCreatedBy() != null && !ent.getCreatedBy().equals(actor) && !isAdmin()) {
             throw new DevMindException(ErrorCode.FORBIDDEN, "只有会话创建者或管理员可以清理工作区");
@@ -1451,6 +1600,8 @@ public class SessionManagerService {
      * {@link #purgeSession} 独立事务。</p>
      */
     public void deleteSession(String id) {
+        SessionEntity ent = requireEntity(id);
+        requireSessionWrite(ent);
         SessionHandle rt = runtimes.remove(id);
         if (rt != null) {
             rt.unsubscribeAll();
@@ -1458,7 +1609,6 @@ public class SessionManagerService {
         }
         workspaceSnapshots.remove(id); // CAP-54：旁路缓存随记录清除
         workspaceSubs.remove(id);
-        SessionEntity ent = requireEntity(id);
         releaseFixedWorkspace(ent);
         if (ent.getWorktreePath() != null && !ent.getWorktreePath().isBlank()) {
             try {
@@ -2230,6 +2380,7 @@ public class SessionManagerService {
     /** CAP-33 FR-07：已注入上下文清单（装配时的快照 JSON；无快照 = 无上下文会话，404）。 */
     public String contextManifest(String id) {
         SessionEntity ent = requireEntity(id);
+        requireSessionRead(ent);
         if (ent.getContextManifestJson() == null || ent.getContextManifestJson().isBlank()) {
             throw new DevMindException(ErrorCode.NOT_FOUND, "会话无上下文快照: " + id);
         }
@@ -2351,7 +2502,7 @@ public class SessionManagerService {
      *  CAP-83：附件产出带 attachmentId/contentType，sizeBytes 取附件元数据（附件已被用户
      *  从管理页删除时 meta 缺失 → sizeBytes=0，行仍展示，下载会 404）。 */
     public List<OutputFileView> listOutputs(String id) {
-        requireEntity(id);
+        requireSessionRead(requireEntity(id));
         var resolver = attachmentResolverProvider.getIfAvailable();
         return outputService.list(id).stream()
                 .map(e -> {
@@ -2374,7 +2525,7 @@ public class SessionManagerService {
 
     /** 读产出内容；会话/产出不存在 404，附件产出（CAP-83）400 提示走 attachments raw 下载。 */
     public OutputContentView getOutputContent(String id, String fileName) {
-        requireEntity(id);
+        requireSessionRead(requireEntity(id));
         var entity = outputService.find(id, fileName)
                 .orElseThrow(() -> new DevMindException(ErrorCode.NOT_FOUND,
                         "产出不存在: " + fileName + "（可尝试「从节点同步」后再查看）"));
@@ -2392,6 +2543,7 @@ public class SessionManagerService {
      */
     public CollectResultView collectOutputs(String id) {
         SessionEntity ent = requireEntity(id);
+        requireSessionWrite(ent);
         boolean collected = false;
         String message = null;
         if (ent.getAgentNodeId() == null || ent.getAgentNodeId().isBlank()) {
