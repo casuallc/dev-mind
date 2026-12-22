@@ -165,7 +165,7 @@ class ProjectServiceCloneTest {
         service = new ProjectService(identity, props, new WorktreeProperties(),
                 projects.jpa(), repos.jpa(), null, null, null,
                 null, null, null, null, null, null, gitRepoService,
-                null, null, null);
+                null, null, null, null, null);
     }
 
     private ProjectRequest cloneRequest(String remoteUrl, Long integrationId) {

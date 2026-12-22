@@ -111,7 +111,7 @@ class SessionRequirementWorkspaceTest {
         String fallbackOwner;
 
         FakeProjectService() {
-            super(null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null);
+            super(null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null);
         }
 
         @Override

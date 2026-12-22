@@ -110,7 +110,7 @@ class TerminalWorkspaceServiceTest {
 
         FakeProjectService() {
             super(null, null, null, null, null, null, null, null, null, null, null, null, null, null,
-                    null, null, null, null);
+                    null, null, null, null, null, null);
         }
 
         @Override

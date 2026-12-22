@@ -1,11 +1,13 @@
 package com.devmind.project;
 
 import com.devmind.auth.IdentityService;
+import com.devmind.auth.authz.SubjectResolver;
 import com.devmind.common.authz.AuthorizationService;
 import com.devmind.common.authz.ExecutionContextHolder;
 import com.devmind.common.authz.ResourceTarget;
 import com.devmind.common.exception.DevMindException;
 import com.devmind.common.exception.ErrorCode;
+import com.devmind.project.authz.ProjectAccess;
 import com.devmind.project.authz.ProjectQueryScope;
 import com.devmind.project.config.ProjectProperties;
 import com.devmind.project.config.WorktreeProperties;
@@ -96,6 +98,10 @@ public class ProjectService {
     private final AuthorizationService authz;
     /** CAP-108 M1：列表查询范围（按可见性过滤） */
     private final ProjectQueryScope queryScope;
+    /** CAP-62 FR-05：writable 视图标记的判定事实源（与 PROJECT_WRITE 策略同口径） */
+    private final ProjectAccess projectAccess;
+    /** CAP-62 FR-05：writable 判定的主体解析（与授权引擎同一入口） */
+    private final SubjectResolver subjects;
 
     public ProjectService(IdentityService identityService,
                             ProjectProperties props,
@@ -114,7 +120,9 @@ public class ProjectService {
                           GitRepoService gitRepoService,
                           ProjectMemberRepository memberRepo,
                           AuthorizationService authz,
-                          ProjectQueryScope queryScope) {
+                          ProjectQueryScope queryScope,
+                          ProjectAccess projectAccess,
+                          SubjectResolver subjects) {
         this.identityService = identityService;
         this.props = props;
         this.worktreeProps = worktreeProps;
@@ -133,6 +141,8 @@ public class ProjectService {
         this.memberRepo = memberRepo;
         this.authz = authz;
         this.queryScope = queryScope;
+        this.projectAccess = projectAccess;
+        this.subjects = subjects;
     }
 
     /** 启动种子：projects 表为空且配置了 default-path 时，把 yml 预置仓库注册为 id=default 的项目（MVP 平滑迁移）。 */
@@ -1091,7 +1101,26 @@ public class ProjectService {
                 e.getAgentNodeId(), e.getContextSummary(), e.getSummaryGeneratedAt(),
                 e.getOwnerId(), e.getVisibility(), e.getKind(), e.isVerifyInDevEnabled(), e.getVerifyDailyQuota(),
                 e.isAutoDoneWiOnDev(),
-                e.getCreatedAt(), e.getUpdatedAt());
+                e.getCreatedAt(), e.getUpdatedAt(), writableForCurrent(e.getId()));
+    }
+
+    /**
+     * CAP-62 FR-05 writable 视图标记：与 PROJECT_WRITE 策略同一事实源（{@link ProjectAccess#canWrite}），
+     * 主体解析与授权引擎同一入口（{@link SubjectResolver}）。无执行上下文（内部异步/开放 API）或
+     * 主体不可解析 → null（调用方/前端按不判定处理，不误锁）。
+     */
+    private Boolean writableForCurrent(String projectId) {
+        var ctx = ExecutionContextHolder.current().orElse(null);
+        if (ctx == null || projectAccess == null || subjects == null) {
+            return null;
+        }
+        try {
+            var resolution = subjects.resolve(ctx);
+            return resolution.resolved() ? projectAccess.canWrite(resolution.subject(), projectId).allowed() : null;
+        } catch (Exception ex) {
+            log.debug("writable 标记判定失败（按不判定处理）: project={} err={}", projectId, ex.getMessage());
+            return null;
+        }
     }
 
     private RepoView toRepoView(ProjectRepoEntity r) {

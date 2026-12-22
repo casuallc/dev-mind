@@ -99,7 +99,7 @@ class ProjectConfigAuthzBoundaryTest {
 
     private static ProjectService newService(AuthorizationService authz) {
         return new ProjectService(null, null, null, projectRepo(), null, stepRepo(), releaseRepo(),
-                null, null, null, null, null, null, null, null, null, authz, null);
+                null, null, null, null, null, null, null, null, null, authz, null, null, null);
     }
 
     private static ExecutionContextHolder.Scope userContext() {

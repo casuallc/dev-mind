@@ -38,5 +38,7 @@ public record ProjectView(
         /** CAP-100：开发会话成功后自动完成 IN_PROGRESS 工作单元 */
         boolean autoDoneWiOnDev,
         Instant createdAt,
-        Instant updatedAt) {
+        Instant updatedAt,
+        /** CAP-62 FR-05：当前主体是否可写本项目（成员/OWNER/ADMIN）；null = 无执行上下文不判定 */
+        Boolean writable) {
 }
