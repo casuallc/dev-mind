@@ -1,7 +1,6 @@
 package com.devmind.chat.service;
 
 import com.devmind.auth.IdentityService;
-import com.devmind.auth.model.UserEntity;
 import com.devmind.chat.config.ChatProperties;
 import com.devmind.chat.dto.ChatPageView;
 import com.devmind.chat.dto.ChatView;
@@ -30,6 +29,9 @@ import com.devmind.common.agent.runtime.TurnUsage;
 import com.devmind.common.agent.runtime.SessionHandle;
 import com.devmind.common.agent.runtime.SessionState;
 import com.devmind.common.attachment.AttachmentContentResolver;
+import com.devmind.common.authz.AuthorizationService;
+import com.devmind.common.authz.ExecutionContextHolder;
+import com.devmind.common.authz.ResourceTarget;
 import com.devmind.common.exception.DevMindException;
 import com.devmind.common.exception.ErrorCode;
 import com.devmind.common.model.ModelEndpointProvider;
@@ -118,6 +120,8 @@ public class ChatManagerService {
     private final ObjectProvider<ModelEndpointProvider> endpointProvider;
     /** 逐回合用量账本（devmind-usage 装配时可用；未装配时只记累计列） */
     private final ObjectProvider<UsageRecordSink> usageRecordSinkProvider;
+    /** CAP-108 M2：授权引擎（测试桩传 null 时走无上下文兜底分支） */
+    private final AuthorizationService authz;
 
     /** 运行中问答注册表（本地/远程统一句柄）。 */
     private final Map<String, SessionHandle> runtimes = new ConcurrentHashMap<>();
@@ -143,7 +147,8 @@ public class ChatManagerService {
                               ObjectProvider<AttachmentContentResolver> attachmentResolverProvider,
                               ObjectProvider<ChatContextPreparer> contextPreparerProvider,
                               ObjectProvider<ModelEndpointProvider> endpointProvider,
-                              ObjectProvider<UsageRecordSink> usageRecordSinkProvider) {
+                              ObjectProvider<UsageRecordSink> usageRecordSinkProvider,
+                              AuthorizationService authz) {
         this.identityService = identityService;
         this.notificationPublisher = notificationPublisher;
         this.chatRepo = chatRepo;
@@ -156,6 +161,7 @@ public class ChatManagerService {
         this.contextPreparerProvider = contextPreparerProvider;
         this.endpointProvider = endpointProvider;
         this.usageRecordSinkProvider = usageRecordSinkProvider;
+        this.authz = authz;
         this.settings = props.toRuntimeSettings();
     }
 
@@ -421,7 +427,7 @@ public class ChatManagerService {
     }
 
     public ChatView get(String id) {
-        ChatSessionEntity ent = requireOwned(id);
+        ChatSessionEntity ent = requireOwned(id, "chat.read");
         return toView(ent, liveState(ent));
     }
 
@@ -443,7 +449,7 @@ public class ChatManagerService {
      * 全文走 {@link #event(String, long)}——与 session 侧同一手法（{@code SessionEventPreview}）。
      */
     public List<SessionEvent> events(String id, long afterSeq, int limit, long beforeSeq, int payloadMax) {
-        requireOwned(id);
+        requireOwned(id, "chat.read");
         int size = limit <= 0 ? DEFAULT_EVENT_LIMIT : Math.min(limit, MAX_EVENT_LIMIT);
         List<ChatEventEntity> rows = eventRepo.findByChatIdAndSeqLessThanAndSeqGreaterThanOrderBySeqDesc(
                 id, beforeSeq, afterSeq, PageRequest.of(0, size));
@@ -456,7 +462,7 @@ public class ChatManagerService {
 
     /** 单条事件全文（预览截断的补取通道） */
     public SessionEvent event(String id, long seq) {
-        requireOwned(id);
+        requireOwned(id, "chat.read");
         return eventRepo.findByChatIdAndSeq(id, seq)
                 .map(this::toEvent)
                 .orElseThrow(() -> new DevMindException(ErrorCode.NOT_FOUND, "事件不存在: " + id + "#" + seq));
@@ -503,7 +509,7 @@ public class ChatManagerService {
 
     /** CAP-32：注入用户输入（可带图片附件）。附件经 AttachmentContentResolver 解析为 base64 下发 claude。 */
     public void input(String id, String text, List<ImageRef> images) {
-        ChatSessionEntity ent = requireOwned(id);
+        ChatSessionEntity ent = requireOwned(id, "chat.write");
         if (ent.isModel() && images != null && !images.isEmpty()) {
             throw new DevMindException(ErrorCode.BAD_REQUEST,
                     "模型执行体不支持图片输入：请去掉图片，或改用智能体（Agent）执行体");
@@ -545,7 +551,7 @@ public class ChatManagerService {
     }
 
     public void authorize(String id, boolean accepted, String scope, String requestId) {
-        ChatSessionEntity ent = requireOwned(id);
+        ChatSessionEntity ent = requireOwned(id, "chat.write");
         if (ent.isModel()) {
             throw new DevMindException(ErrorCode.CONFLICT,
                     "模型执行体没有授权概念（不会产生授权请求），无法受理授权操作");
@@ -554,7 +560,7 @@ public class ChatManagerService {
     }
 
     public ChatView suspend(String id) {
-        ChatSessionEntity ent = requireOwned(id);
+        ChatSessionEntity ent = requireOwned(id, "chat.write");
         if (ent.isModel()) {
             throw new DevMindException(ErrorCode.CONFLICT,
                     "模型执行体没有进程与工作区，不支持挂起：请直接终止，或结束当前回答后继续对话");
@@ -566,7 +572,7 @@ public class ChatManagerService {
     }
 
     public ChatView resume(String id) {
-        ChatSessionEntity ent = requireOwned(id);
+        ChatSessionEntity ent = requireOwned(id, "chat.write");
         SessionState cur = SessionState.valueOf(ent.getStatus());
         if (cur.isActive()) {
             throw new DevMindException(ErrorCode.CONFLICT, "问答正在运行中，无需恢复");
@@ -616,7 +622,7 @@ public class ChatManagerService {
     }
 
     public ChatView kill(String id) {
-        ChatSessionEntity ent = requireOwned(id);
+        ChatSessionEntity ent = requireOwned(id, "chat.write");
         SessionHandle rt = requireRuntime(id);
         rt.kill();
         // kill 不走 onExit（能力层自己写终态），运行时不会自我摘除——手动摘掉，别让死句柄常驻内存
@@ -627,7 +633,7 @@ public class ChatManagerService {
 
     /** 优雅结束：关 stdin，agent 读完后自然退出 → DONE/FAILED。 */
     public void finish(String id) {
-        ChatSessionEntity ent = requireOwned(id);
+        ChatSessionEntity ent = requireOwned(id, "chat.write");
         requireOrReattachRuntime(id, ent).finish();
     }
 
@@ -638,7 +644,7 @@ public class ChatManagerService {
      * 要停就结束/终止会话，故这里 409 而不是"悄悄转成 finish"。</p>
      */
     public ChatView interrupt(String id) {
-        ChatSessionEntity ent = requireOwned(id);
+        ChatSessionEntity ent = requireOwned(id, "chat.write");
         SessionHandle rt = requireOrReattachRuntime(id, ent);
         if (!(rt instanceof ModelSessionRuntime model)) {
             throw new DevMindException(ErrorCode.CONFLICT,
@@ -652,7 +658,7 @@ public class ChatManagerService {
 
     /** 订阅实时事件流，返回回放（环形缓冲快照）。 */
     public List<SessionEvent> subscribe(String id, Consumer<SessionEvent> consumer) {
-        ChatSessionEntity ent = requireOwned(id);
+        ChatSessionEntity ent = requireOwned(id, "chat.read");
         return requireSubscribeRuntime(id, ent).subscribe(consumer);
     }
 
@@ -720,7 +726,7 @@ public class ChatManagerService {
      * chat 沙箱无 git，不提供 diff action。
      */
     public Map<String, Object> workspaceQuery(String id, String action, String path) {
-        ChatSessionEntity ent = requireOwned(id);
+        ChatSessionEntity ent = requireOwned(id, "chat.read");
         if (ent.isModel() || ent.getAgentNodeId() == null || ent.getAgentNodeId().isBlank()) {
             throw new DevMindException(ErrorCode.CONFLICT, "该问答无执行节点（模型执行体），工作区视图不可用");
         }
@@ -741,7 +747,7 @@ public class ChatManagerService {
      * 门控口径同 {@link #workspaceQuery}（MODEL 执行体/无节点 409）；命令非零退出不抛。
      */
     public com.devmind.common.agent.TerminalExecResult terminalExec(String id, String command, String cwd) {
-        ChatSessionEntity ent = requireOwned(id);
+        ChatSessionEntity ent = requireOwned(id, "chat.write");
         if (ent.isModel() || ent.getAgentNodeId() == null || ent.getAgentNodeId().isBlank()) {
             throw new DevMindException(ErrorCode.CONFLICT, "该问答无执行节点（模型执行体），远程终端不可用");
         }
@@ -760,7 +766,7 @@ public class ChatManagerService {
 
     /** CAP-59：Tab 补全透传（问答沙箱对称；门控口径同 {@link #terminalExec}）。 */
     public com.devmind.common.agent.TerminalCompleteResult terminalComplete(String id, String input, String cwd) {
-        ChatSessionEntity ent = requireOwned(id);
+        ChatSessionEntity ent = requireOwned(id, "chat.write");
         if (ent.isModel() || ent.getAgentNodeId() == null || ent.getAgentNodeId().isBlank()) {
             throw new DevMindException(ErrorCode.CONFLICT, "该问答无执行节点（模型执行体），远程终端不可用");
         }
@@ -779,7 +785,7 @@ public class ChatManagerService {
 
     /** CAP-59：取消执行中的终端命令（问答沙箱对称，无进行中命令 runner 侧 no-op）。 */
     public void terminalCancel(String id) {
-        ChatSessionEntity ent = requireOwned(id);
+        ChatSessionEntity ent = requireOwned(id, "chat.write");
         if (ent.isModel() || ent.getAgentNodeId() == null || ent.getAgentNodeId().isBlank()) {
             throw new DevMindException(ErrorCode.CONFLICT, "该问答无执行节点（模型执行体），远程终端不可用");
         }
@@ -793,7 +799,7 @@ public class ChatManagerService {
     /** 删除问答：杀进程（若在跑）、删事件与记录；远程沙箱由 runner finalizer 负责。 */
     @Transactional
     public void deleteChat(String id) {
-        ChatSessionEntity ent = requireOwned(id);
+        ChatSessionEntity ent = requireOwned(id, "chat.write");
         SessionHandle rt = runtimes.remove(id);
         if (rt != null) {
             rt.unsubscribeAll();
@@ -954,25 +960,27 @@ public class ChatManagerService {
 
     // ---------------- 内部 ----------------
 
-    /** 归属校验：问答属个人空间，非创建人且非 ADMIN 一律按不存在处理（不暴露存在性）。 */
-    private ChatSessionEntity requireOwned(String id) {
+    /**
+     * 归属校验（CAP-108 M2 接 OWNER_ONLY）：问答属个人空间，非本人一律按不存在处理（不暴露存在性）。
+     * 有可信执行上下文（REST）走授权引擎（不因 ADMIN 扩展，§4.2.2）；无上下文（WS 线程——
+     * /ws/** 握手无 ExecutionContext 装配）走手工判定 fail-closed，语义与 OWNER_ONLY 一致。
+     * 历史无归属行（createdBy 为空）沿用现状放行——引擎对空 owner 恒 RESOURCE_HIDDEN，会把老数据锁死。
+     */
+    private ChatSessionEntity requireOwned(String id, String opId) {
         ChatSessionEntity ent = chatRepo.findById(id)
                 .orElseThrow(() -> new DevMindException(ErrorCode.NOT_FOUND, "问答不存在: " + id));
-        String actor = identityService.currentActor();
-        if (ent.getCreatedBy() != null && !ent.getCreatedBy().equals(actor) && !isAdmin()) {
-            throw new DevMindException(ErrorCode.NOT_FOUND, "问答不存在: " + id);
+        if (ent.getCreatedBy() == null || ent.getCreatedBy().isBlank()) {
+            return ent;
+        }
+        if (authz != null && ExecutionContextHolder.current().isPresent()) {
+            authz.require(opId, ResourceTarget.owned("CHAT", id, ent.getCreatedBy()));
+        } else {
+            String actor = identityService.currentActor();
+            if (!ent.getCreatedBy().equals(actor)) {
+                throw new DevMindException(ErrorCode.NOT_FOUND, "问答不存在: " + id);
+            }
         }
         return ent;
-    }
-
-    private boolean isAdmin() {
-        try {
-            return identityService.currentUser()
-                    .map(u -> UserEntity.ROLE_ADMIN.equals(u.getRole()))
-                    .orElse(false);
-        } catch (Exception e) {
-            return false;
-        }
     }
 
     /** Agent 执行体配额：只数 Agent 会话（每个都占一个 runner 进程；模型会话空闲时不占任何外部资源）。 */
@@ -1203,7 +1211,7 @@ public class ChatManagerService {
 
     /** CAP-33 FR-07：已注入上下文快照（未挂场景/无快照 404）。 */
     public String contextManifest(String id) {
-        ChatSessionEntity ent = requireOwned(id);
+        ChatSessionEntity ent = requireOwned(id, "chat.read");
         if (ent.getContextManifestJson() == null || ent.getContextManifestJson().isBlank()) {
             throw new DevMindException(ErrorCode.NOT_FOUND, "该问答无上下文快照（未挂场景或装配为空）: " + id);
         }

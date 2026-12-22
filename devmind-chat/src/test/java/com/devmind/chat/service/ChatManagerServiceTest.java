@@ -382,7 +382,7 @@ class ChatManagerServiceTest {
                 emptyObjectProvider(),
                 objectProviderOf(endpoints),
                 // 无 usage 模块：逐回合账本跳过，只记累计列
-                emptyObjectProvider());
+                emptyObjectProvider(), null);
     }
 
     @SuppressWarnings("unchecked")
@@ -533,7 +533,7 @@ class ChatManagerServiceTest {
         service = new ChatManagerService(fakeIdentity(), (NotificationEvent e) -> { },
                 chats.jpa(), events.jpa(), saver, props, JsonMapper.builder().build(),
                 objectProviderOf(runner), emptyObjectProvider(), objectProviderOf(preparer),
-                emptyObjectProvider(), emptyObjectProvider());
+                emptyObjectProvider(), emptyObjectProvider(), null);
 
         // 显式全空 → 场景预设的 model/pm/node 生效
         ChatView v = service.create(new CreateChatRequest("你好", null, null, null, "qa"));
@@ -591,7 +591,7 @@ class ChatManagerServiceTest {
         service = new ChatManagerService(fakeIdentity(), (NotificationEvent e) -> { },
                 chats.jpa(), events.jpa(), saver, props, JsonMapper.builder().build(),
                 objectProviderOf(runner), objectProviderOf(resolver), emptyObjectProvider(),
-                objectProviderOf(endpoints), emptyObjectProvider());
+                objectProviderOf(endpoints), emptyObjectProvider(), null);
 
         ChatView v = service.create(new CreateChatRequest("首条带图提问", null, null, NODE, null, null,
                 null, List.of(new ImageRef("att-1", "a.png", "image/png"))));
@@ -841,7 +841,7 @@ class ChatManagerServiceTest {
         service = new ChatManagerService(fakeIdentity(), (NotificationEvent e) -> { },
                 chats.jpa(), events.jpa(), saver, p, JsonMapper.builder().build(),
                 objectProviderOf(runner), emptyObjectProvider(), emptyObjectProvider(),
-                emptyObjectProvider(), emptyObjectProvider());
+                emptyObjectProvider(), emptyObjectProvider(), null);
         assertThrows(DevMindException.class, () -> service.create(modelRequest("x", null)));
     }
 
