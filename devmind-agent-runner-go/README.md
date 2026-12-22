@@ -70,7 +70,7 @@ Runner 建立控制连接前会核对托管会话及存量 Java 布局中的 `.r
 
 `toolchainPaths` 可为 `java`、`mvn`、`node`、`npm`、`docker`、`git` 或 `python` 指定可执行文件或 bin 目录，例如 `{"toolchainPaths":{"java":"./jdk/bin"}}`。启动探测优先使用配置路径，找不到版本时回退到节点 PATH。Go 默认每 10 分钟重探测，`toolchainRefreshMinutes: 0` 只保留启动探测。非空工具链快照随 hello 上报，探测变化也随下一次 heartbeat 上报。
 
-使用私有 CA 或自签名证书的 `wss://` 节点可通过 `caFile` 或 `-ca-file` 配置经独立渠道核验过的 PEM 证书。该设置仅用于此 runner 的 DevMind 连接，仍校验主机名与证书有效期。
+使用私有 CA 或自签名证书的 `wss://` 节点可通过 `caFile` 或 `-ca-file` 配置经独立渠道核验过的 PEM 证书。该设置仅用于此 runner 的 DevMind 连接，仍校验主机名与证书有效期。CAP-121 FR-11 起，一键安装脚本由服务端自动内置平台 CA（自签/私有链从服务端 TLS keystore 导出，或经 `devmind.agent.install-ca-file` 显式指定），安装时自动写出 `ca.pem` 并配置 `caFile`；手工部署或需更换 CA 时才用到本项。
 
 ## 界面升级
 

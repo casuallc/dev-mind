@@ -61,9 +61,10 @@ export default function NodeCreatedModal({ issued, pkgMissing, onClose }: Props)
           手工拷贝到目标机执行。
         </Typography.Text>
         <Typography.Text type="secondary" style={{ display: 'block', marginTop: 8 }}>
-          自签/私有 CA 的 HTTPS 站点：先在目标机准备 CA PEM，下载脚本后追加
+          自签/私有 CA 的 HTTPS 站点：脚本已自动内置平台 CA（安装下载与 runner 的 WSS 连接都用它校验，
+          不跳过证书校验）；仅当需要更换 CA 时才追加
           <Typography.Text code>{isWin ? ' -CAFile <ca.pem>' : ' --ca-file <ca.pem>'}</Typography.Text>
-          执行；安装下载与 runner 的 WSS 连接都会使用该 CA，不会跳过证书校验。
+          覆盖。
         </Typography.Text>
       </>
     )

@@ -14,6 +14,7 @@ import com.devmind.agent.registry.AgentConnectionRegistry;
 import com.devmind.agent.service.AgentAuditLogService;
 import com.devmind.agent.service.AgentInstallScripts;
 import com.devmind.agent.service.AgentNodeService;
+import com.devmind.agent.service.InstallCaProvider;
 import com.devmind.agent.service.RunnerPackageService;
 import com.devmind.auth.IdentityService;
 import com.devmind.common.agent.AgentNodeSessionsProvider;
@@ -62,17 +63,21 @@ public class AgentNodeController {
     private final IdentityService identityService;
     /** 会话持有方（session/chat 模块）的活跃会话 SPI，Spring 聚合注入，无实现时为空表 */
     private final List<AgentNodeSessionsProvider> sessionsProviders;
+    /** CAP-121 FR-11：install-script 内置 CA 提供方（自签/私有 CA 站点免手工准备 PEM） */
+    private final InstallCaProvider installCaProvider;
 
     public AgentNodeController(AgentNodeService service, AgentConnectionRegistry registry,
                                RunnerPackageService packageService, AgentAuditLogService auditLogService,
                                IdentityService identityService,
-                               List<AgentNodeSessionsProvider> sessionsProviders) {
+                               List<AgentNodeSessionsProvider> sessionsProviders,
+                               InstallCaProvider installCaProvider) {
         this.service = service;
         this.registry = registry;
         this.packageService = packageService;
         this.auditLogService = auditLogService;
         this.identityService = identityService;
         this.sessionsProviders = sessionsProviders;
+        this.installCaProvider = installCaProvider;
     }
 
     @PostMapping
@@ -341,9 +346,11 @@ public class AgentNodeController {
         String base = baseUrl(request);
         String wsUrl = base.replaceFirst("^http", "ws") + "/ws/agent";
         String downloadUrl = base + "/api/agent-nodes/runner-package/download";
+        // CAP-121 FR-11：wss 端点注入平台 CA（自签/私有 CA 免手工准备 PEM）；纯 ws 与公开 CA 不注入。
+        String caPem = wsUrl.startsWith("wss") ? installCaProvider.installCaPem().orElse(null) : null;
         String script = windows
-                ? AgentInstallScripts.windows(wsUrl, downloadUrl, embeddedToken)
-                : AgentInstallScripts.linux(wsUrl, downloadUrl, embeddedToken);
+                ? AgentInstallScripts.windows(wsUrl, downloadUrl, embeddedToken, caPem)
+                : AgentInstallScripts.linux(wsUrl, downloadUrl, embeddedToken, caPem);
         // ps1 含中文必须带 BOM（PS 5.1 无 BOM 按 GBK 解析 → 乱码 + 语法错误）
         byte[] body = windows ? withBom(script) : script.getBytes(StandardCharsets.UTF_8);
         return ResponseEntity.ok()

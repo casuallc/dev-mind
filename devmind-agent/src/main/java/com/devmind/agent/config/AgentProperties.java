@@ -24,6 +24,12 @@ public class AgentProperties {
     private long fileTransferExpireMs = 600_000;
     /** CAP-71：审计日志保留天数（默认半年，到期由清理任务硬删） */
     private int auditRetentionDays = 180;
+    /**
+     * CAP-121 FR-11：安装脚本内置 CA 的显式 PEM 路径（相对应用工作目录或绝对路径）。
+     * 反代终止 TLS 等服务端拿不到真实证书链的场景由运维指向代理 CA；留空则尝试从
+     * server.ssl.key-store 导出自签/私有链，公开 CA 与纯 HTTP 不注入。
+     */
+    private String installCaFile;
 
     public long getHeartbeatTimeoutMs() { return heartbeatTimeoutMs; }
     public void setHeartbeatTimeoutMs(long heartbeatTimeoutMs) { this.heartbeatTimeoutMs = heartbeatTimeoutMs; }
@@ -41,4 +47,6 @@ public class AgentProperties {
     public void setFileTransferExpireMs(long fileTransferExpireMs) { this.fileTransferExpireMs = fileTransferExpireMs; }
     public int getAuditRetentionDays() { return auditRetentionDays; }
     public void setAuditRetentionDays(int auditRetentionDays) { this.auditRetentionDays = auditRetentionDays; }
+    public String getInstallCaFile() { return installCaFile; }
+    public void setInstallCaFile(String installCaFile) { this.installCaFile = installCaFile; }
 }

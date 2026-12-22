@@ -1,5 +1,8 @@
 package com.devmind.agent.service;
 
+import java.nio.charset.StandardCharsets;
+import java.util.Base64;
+
 /**
  * CAP-21 一键安装脚本模板（服务端单一来源；前端下载/一条命令均走
  * {@code GET /api/agent-nodes/{id}/install-script}，不再浏览器端拼装）。
@@ -8,8 +11,9 @@ package com.devmind.agent.service;
  * 和独立 token 文件。默认注册原生 Windows 服务或 Linux systemd；无管理员/root 权限时
  * 降级后台启动，{@code --no-service} / {@code -NoService} 强制后台。</p>
  *
- * <p>自签或私有 CA 的 HTTPS/WSS 端点必须显式提供 CA 文件。CA 同时用于安装期下载和
- * runner 运行期校验，不生成 trust-all 配置。token 为 null 时生成参数化版。</p>
+ * <p>自签或私有 CA 的 HTTPS/WSS 端点由 FR-11 自动内置 CA（caPem 非空时 base64 注入脚本，
+ * 安装下载与 runner 运行期校验共用写出的 ca.pem）；显式 -CAFile/--ca-file 参数仍可覆盖内置值。
+ * 不生成 trust-all 配置。token 为 null 时生成参数化版。</p>
  */
 public final class AgentInstallScripts {
 
@@ -17,7 +21,7 @@ public final class AgentInstallScripts {
     }
 
     /** Windows PowerShell 版。含中文，下发/落地必须带 UTF-8 BOM（PS 5.1 无 BOM 按 GBK 解析）。 */
-    public static String windows(String serverUrl, String downloadUrl, String token) {
+    public static String windows(String serverUrl, String downloadUrl, String token, String caPem) {
         boolean embedded = token != null;
         String usage = embedded
                 ? "powershell -ExecutionPolicy Bypass -File install-runner.ps1 [-NoService] [-CAFile <ca.pem>]"
@@ -27,11 +31,12 @@ public final class AgentInstallScripts {
                 .replace("%USAGE%", usage)
                 .replace("%EMBEDDED_NOTE%", embedded ? ",已内嵌节点 token" : ",token 需运行时传入")
                 .replace("%SERVER_URL%", serverUrl)
-                .replace("%DOWNLOAD_URL%", downloadUrl);
+                .replace("%DOWNLOAD_URL%", downloadUrl)
+                .replace("%CA_B64%", caPem == null ? "" : base64(caPem));
     }
 
     /** Linux/bash 版（LF 行尾，无 BOM）。 */
-    public static String linux(String serverUrl, String downloadUrl, String token) {
+    public static String linux(String serverUrl, String downloadUrl, String token, String caPem) {
         boolean embedded = token != null;
         String usage = embedded
                 ? "sudo bash install-runner.sh [--no-service] [--ca-file <ca.pem>]"
@@ -41,10 +46,16 @@ public final class AgentInstallScripts {
                 .replace("%USAGE%", usage)
                 .replace("%EMBEDDED_NOTE%", embedded ? ",已内嵌节点 token" : "")
                 .replace("%SERVER_URL%", serverUrl)
-                .replace("%DOWNLOAD_URL%", downloadUrl);
+                .replace("%DOWNLOAD_URL%", downloadUrl)
+                .replace("%CA_B64%", caPem == null ? "" : base64(caPem));
     }
 
-    /** 模板。占位符 %SERVER_URL%/%DOWNLOAD_URL%/%TOKEN%/%USAGE%/%EMBEDDED_NOTE%。 */
+    /** PEM 转单行 base64 注入模板：base64 字符集对 PS 单引号/bash 双引号均安全，规避多行 here-string 坑。 */
+    private static String base64(String pem) {
+        return Base64.getEncoder().encodeToString(pem.getBytes(StandardCharsets.US_ASCII));
+    }
+
+    /** 模板。占位符 %SERVER_URL%/%DOWNLOAD_URL%/%TOKEN%/%USAGE%/%EMBEDDED_NOTE%/%CA_B64%。 */
     private static final class Template {
 
         static final String WINDOWS = """
@@ -74,13 +85,23 @@ $archive = Join-Path $InstallDir 'runner-package.zip'
 $stage = Join-Path $InstallDir ('.install-' + [Guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $stage | Out-Null
 
+# 0. CA 就绪：显式 -CAFile 优先，其次平台内置 CA（自签/私有 CA 站点由服务端注入，免手工准备）。
+$caPath = Join-Path $InstallDir 'ca.pem'
+if ($CAFile) {
+  Copy-Item -LiteralPath (Resolve-Path $CAFile).Path -Destination $caPath -Force
+  Write-Host '[install] 使用显式 CA(-CAFile)'
+} elseif ('%CA_B64%') {
+  [IO.File]::WriteAllText($caPath, [Text.Encoding]::ASCII.GetString([Convert]::FromBase64String('%CA_B64%')), (New-Object Text.UTF8Encoding($false)))
+  Write-Host '[install] 已写入平台内置 CA(ca.pem)'
+}
+$hasCa = Test-Path -LiteralPath $caPath -PathType Leaf
+
 try {
-  # 1. 下载并解出固定文件名。私有 CA 同时用于安装下载和 runner 的 WSS 校验。
+  # 1. 下载并解出固定文件名。CA 同时用于安装下载和 runner 的 WSS 校验。
   $download = "%DOWNLOAD_URL%?type=GO&os=windows&arch=$arch&token=$([Uri]::EscapeDataString($Token))"
   Write-Host "[install] 下载 Go runner ($arch)..."
-  if ($CAFile) {
-    $caSource = (Resolve-Path $CAFile).Path
-    & curl.exe --fail --silent --show-error --location --cacert $caSource --output $archive $download
+  if ($hasCa) {
+    & curl.exe --fail --silent --show-error --location --cacert $caPath --output $archive $download
     if ($LASTEXITCODE -ne 0) { throw "下载失败(curl exit $LASTEXITCODE);请确认 CA 和对应平台 Go 包" }
   } else {
     try {
@@ -94,9 +115,6 @@ try {
   if (-not (Test-Path -LiteralPath $staged -PathType Leaf)) { throw '发布包缺少 devmind-agent-runner-go.exe' }
 
   # 2. 写 JSON 配置和独立 token 文件。相对路径均以 runner.json 所在目录解析。
-  if ($CAFile) {
-    Copy-Item -LiteralPath $caSource -Destination (Join-Path $InstallDir 'ca.pem') -Force
-  }
   $config = [ordered]@{
     serverUrl = '%SERVER_URL%'
     workspaceRoot = 'workspaces'
@@ -107,7 +125,7 @@ try {
     logFile = 'logs/runner.log'
     maxConcurrent = 4
   }
-  if ($CAFile) { $config.caFile = 'ca.pem' }
+  if ($hasCa) { $config.caFile = 'ca.pem' }
   $conf = Join-Path $InstallDir 'runner.json'
   $utf8 = New-Object Text.UTF8Encoding($false)
   [IO.File]::WriteAllText($conf, ($config | ConvertTo-Json), $utf8)
@@ -176,6 +194,7 @@ umask 077
 NO_SERVICE=0
 TOKEN="%TOKEN%"
 CA_FILE=""
+CA_B64="%CA_B64%"
 CLAUDE_PATH="claude"
 while [ "$#" -gt 0 ]; do
   case "$1" in
@@ -219,13 +238,26 @@ mkdir -p "$STAGE"
 cleanup() { rm -rf "$STAGE" "$ARCHIVE"; }
 trap cleanup EXIT
 
-echo "[install] 下载 Go runner ($ARCH)..."
-CURL_CA=()
+# CA 就绪：显式 --ca-file 优先，其次平台内置 CA（自签/私有 CA 站点由服务端注入，免手工准备）。
 if [ -n "$CA_FILE" ]; then
   CA_FILE="$(cd "$(dirname "$CA_FILE")" && pwd)/$(basename "$CA_FILE")"
   [ -f "$CA_FILE" ] || { echo "[install] CA 文件不存在: $CA_FILE" >&2; exit 1; }
-  CURL_CA=(--cacert "$CA_FILE")
+  cp "$CA_FILE" "$INSTALL_DIR/ca.pem"
+  chmod 0600 "$INSTALL_DIR/ca.pem"
+  echo '[install] 使用显式 CA(--ca-file)'
+elif [ -n "$CA_B64" ]; then
+  if ! printf '%s' "$CA_B64" | base64 -d > "$INSTALL_DIR/ca.pem"; then
+    echo '[install] 内置 CA 解码失败' >&2
+    exit 1
+  fi
+  chmod 0600 "$INSTALL_DIR/ca.pem"
+  echo '[install] 已写入平台内置 CA(ca.pem)'
 fi
+CURL_CA=()
+if [ -f "$INSTALL_DIR/ca.pem" ]; then
+  CURL_CA=(--cacert "$INSTALL_DIR/ca.pem")
+fi
+echo "[install] 下载 Go runner ($ARCH)..."
 if ! curl -fSL "${CURL_CA[@]}" -o "$ARCHIVE" \
     "%DOWNLOAD_URL%?type=GO&os=linux&arch=$ARCH&token=$TOKEN"; then
   echo '[install] 下载失败:请确认对应平台 Go 包已上传;自签/私有 CA 站点请用 --ca-file <ca.pem>' >&2
@@ -237,9 +269,7 @@ tar -xzf "$ARCHIVE" -C "$STAGE" devmind-agent-runner-go
 chmod 0755 "$STAGE/devmind-agent-runner-go"
 mv -f "$STAGE/devmind-agent-runner-go" "$RUNNER"
 
-if [ -n "$CA_FILE" ]; then
-  cp "$CA_FILE" "$INSTALL_DIR/ca.pem"
-  chmod 0600 "$INSTALL_DIR/ca.pem"
+if [ -f "$INSTALL_DIR/ca.pem" ]; then
   CA_JSON='  "caFile": "ca.pem",'
 else
   CA_JSON=''

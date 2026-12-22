@@ -5,6 +5,8 @@
 > 节点 hello 显式上报 runnerKind/runnerArch，升级目标由服务端匹配。Windows 运行中的 exe 由独立
 > 辅助进程在旧进程退出后替换，重启失败恢复旧二进制。新建节点的一键安装同步只生成 Go 配置与
 > 原生服务，不再下载 Java JAR；私有 CA 显式下发给安装器和 runner，不恢复 trust-all。
+> M5 起安装脚本自动内置平台 CA：优先运维显式配置（devmind.agent.install-ca-file），否则从服务端
+> 自身 TLS keystore 导出自签/私有链；公开 CA 与纯 HTTP 不注入，-CAFile/--ca-file 保留为覆盖项。
 
 ## 1. 目的
 
@@ -49,6 +51,16 @@ Java runner 保留现状供历史回滚，不进入新包管理和节点升级�
   `...-all.zip` 一次更新全部六槽，展示版本、SHA-256、大小、上传时间/人并支持下载。上传防倒退确认沿用既有 force 语义。
 - **FR-10 节点升级交互**：节点版本列显示 Go/Java 类型；Go 节点有对应包且版本不同时显示可升级，
   单节点与批量升级复用现有确认、BUSY 活跃会话清单和强制升级流程。Java/未知类型不显示可升级。
+
+### M5 安装脚本自动内置 CA
+
+- **FR-11 CA 自动下发**：`install-script` 端点在 serverUrl 为 wss 时向脚本注入平台 CA（base64 内嵌），
+  脚本自行写 `<install>/ca.pem`，安装期包下载与 runner 运行期 WSS 校验（runner.json `caFile`）都使用它，
+  操作者无需再手工准备 PEM。CA 来源按优先级：①`devmind.agent.install-ca-file` 显式 PEM 路径
+  （反代终止 TLS 等场景由运维指向代理 CA）；②服务端自身 `server.ssl.key-store` 证书链——先用 JVM 默认
+  信任库验证，不受信（自签/私有 CA）才导出整条链注入，受公开根信任则不注入；③皆不满足不注入。
+  纯 ws（无 TLS）不注入。脚本 `-CAFile`/`--ca-file` 参数保留，显式传参覆盖内置 CA。
+  前端节点创建弹窗与安装说明同步改为「脚本已自动内置 CA，显式参数仅用于覆盖」。
 
 ## 3. 否决方案
 
@@ -109,6 +121,8 @@ POST /api/agent-nodes/{id}/upgrade?force=false             仅 Go 节点；服�
 - M3：前端 Go 包管理和升级 UI、类型检查。
 - M4：隔离 E2E（真实安装脚本上线、真实 WS 升级、重连后版本变化、错误摘要不换包、BUSY/force），
   清理自起进程；194 先手工部署支持升级的基线，再通过界面完成一次真实升级。
+- M5：安装脚本自动内置 CA（FR-11）——CA 提供方（显式配置 / keystore 导出 / 公开信任判定）、
+  模板注入与覆盖逻辑、单元测试；194 真实安装验证。
 
 验收记录（2026-12-11）：两条隔离 E2E 均通过，真实升级用例同时覆盖活跃问答 BUSY、force 取消并
 排空会话后换包。194 节点 4 从 `v0.1.0-go27.20261210.2125` 手工换入基线，再通过真实节点详情页

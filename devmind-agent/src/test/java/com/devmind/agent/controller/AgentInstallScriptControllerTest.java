@@ -4,6 +4,7 @@ import com.devmind.agent.model.AgentNodeEntity;
 import com.devmind.agent.registry.AgentConnectionRegistry;
 import com.devmind.agent.service.AgentAuditLogService;
 import com.devmind.agent.service.AgentNodeService;
+import com.devmind.agent.service.InstallCaProvider;
 import com.devmind.agent.service.RunnerPackageService;
 import com.devmind.auth.IdentityService;
 import com.devmind.common.exception.DevMindException;
@@ -12,6 +13,7 @@ import org.junit.jupiter.api.Test;
 import org.springframework.http.ResponseEntity;
 
 import java.nio.charset.StandardCharsets;
+import java.util.Base64;
 import java.util.List;
 import java.util.Optional;
 
@@ -31,9 +33,10 @@ import static org.mockito.Mockito.when;
 class AgentInstallScriptControllerTest {
 
     private final AgentNodeService nodeService = mock(AgentNodeService.class);
+    private final InstallCaProvider installCaProvider = mock(InstallCaProvider.class);
     private final AgentNodeController ctl = new AgentNodeController(
             nodeService, mock(AgentConnectionRegistry.class), mock(RunnerPackageService.class),
-            mock(AgentAuditLogService.class), mock(IdentityService.class), List.of());
+            mock(AgentAuditLogService.class), mock(IdentityService.class), List.of(), installCaProvider);
 
     private static AgentNodeEntity node(long id) {
         AgentNodeEntity n = new AgentNodeEntity();
@@ -77,6 +80,7 @@ class AgentInstallScriptControllerTest {
         assertFalse(s.contains("Resolve-Java"));
         assertFalse(s.contains("WinSW"));
         assertFalse(s.contains("ServerCertificateValidationCallback"));
+        assertFalse(s.contains("%CA_B64%"));
     }
 
     @Test
@@ -101,6 +105,7 @@ class AgentInstallScriptControllerTest {
         assertFalse(s.contains("%TOKEN%"));
         assertFalse(s.contains("%SERVER_URL%"));
         assertFalse(s.contains("%DOWNLOAD_URL%"));
+        assertFalse(s.contains("%CA_B64%"));
     }
 
     @Test
@@ -112,6 +117,36 @@ class AgentInstallScriptControllerTest {
         String s = body(ctl.installScript(7L, "linux", "dmag_x", req));
         assertTrue(s.contains("\"serverUrl\": \"wss://dev.example.com/ws/agent\""));
         assertTrue(s.contains("https://dev.example.com/api/agent-nodes/runner-package/download"));
+    }
+
+    /** CAP-121 FR-11：wss 端点注入平台 CA（base64），脚本自动写 ca.pem 并用于下载与 runner.json。 */
+    @Test
+    void wssScriptEmbedsProvidedCa() {
+        String pem = "-----BEGIN CERTIFICATE-----\nMIIBszCCAVmgAwIBAgIETEST\n-----END CERTIFICATE-----\n";
+        when(nodeService.resolveByToken("dmag_x")).thenReturn(Optional.of(node(7)));
+        when(installCaProvider.installCaPem()).thenReturn(Optional.of(pem));
+        String b64 = Base64.getEncoder().encodeToString(pem.getBytes(StandardCharsets.US_ASCII));
+
+        String linux = body(ctl.installScript(7L, "linux", "dmag_x", request("https", "dev.example.com")));
+        assertTrue(linux.contains("CA_B64=\"" + b64 + "\""));
+        assertTrue(linux.contains("base64 -d > \"$INSTALL_DIR/ca.pem\""));
+        assertTrue(linux.contains("--cacert \"$INSTALL_DIR/ca.pem\""));
+        assertFalse(linux.contains("%CA_B64%"));
+
+        String win = body(ctl.installScript(7L, "windows", "dmag_x", request("https", "dev.example.com")));
+        assertTrue(win.contains("FromBase64String('" + b64 + "')"));
+        assertTrue(win.contains("--cacert $caPath"));
+        assertFalse(win.contains("%CA_B64%"));
+    }
+
+    /** CAP-121 FR-11：纯 ws（无 TLS）不注入 CA，即使提供方有值。 */
+    @Test
+    void plainWsSkipsCaInjection() {
+        when(nodeService.resolveByToken("dmag_x")).thenReturn(Optional.of(node(7)));
+        when(installCaProvider.installCaPem()).thenReturn(Optional.of("-----BEGIN CERTIFICATE-----\nX\n-----END CERTIFICATE-----\n"));
+        String s = body(ctl.installScript(7L, "linux", "dmag_x", request("http", "dev.example.com")));
+        assertTrue(s.contains("CA_B64=\"\""));
+        assertFalse(s.contains("%CA_B64%"));
     }
 
     @Test

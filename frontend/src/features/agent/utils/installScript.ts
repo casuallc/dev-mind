@@ -3,8 +3,8 @@
  * （GET /api/agent-nodes/{id}/install-script，见后端 AgentInstallScripts），
  * 端点支持 ?token= 节点 token 自证——浏览器下载与目标机 curl/irm 直链通用。
  *
- * Go runner 使用 runner.json + 独立 token 文件；私有 CA/自签 HTTPS 由操作者显式准备 PEM，
- * 执行脚本时传 -CAFile / --ca-file，安装器和 runner 都保留证书及主机名校验。
+ * Go runner 使用 runner.json + 独立 token 文件；私有 CA/自签 HTTPS 由服务端自动内置到脚本
+ * （CAP-121 FR-11），-CAFile / --ca-file 仅用于覆盖；安装器和 runner 都保留证书及主机名校验。
  */
 
 export type InstallOs = 'windows' | 'linux'
