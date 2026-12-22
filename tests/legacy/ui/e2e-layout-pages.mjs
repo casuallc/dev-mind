@@ -59,6 +59,7 @@ const ROUTES = [
   { path: '/bookmarks', name: '收藏夹' },
   { path: '/home?view=usage', name: '工作台-用量统计' },
   { path: '/worklog', name: '工作日志' },
+  { path: '/todos', name: '待办' },
   { path: '/settings/profile', name: '个人设置' },
   { path: '/notifications', name: '通知中心' },
   { path: '/changelog', name: '更新日志' },

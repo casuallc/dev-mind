@@ -137,6 +137,7 @@
 | [CAP-121](CAP-121-go-runner-package-upgrade.md) | Go Runner 包托管与界面升级 | 底座 | 已实现（2026-12-11） | Go 发布包按 OS/架构分槽托管，节点身份匹配、界面升级、独立辅助进程换包重启与失败回滚；194 Windows 服务节点实测通过 |
 | [CAP-122](CAP-122-knowledge-qa.md) | 知识问答与会话回流 | 会话/底座 | 部分交付（M1 FR-01～05，2026-12-18） | 知识收集菜单下「问答」页签：多轮会话（owner 隔离 404）、权限化检索注入（问题分词多路召回 searchPublished，AI 仅见属主可读的已发布知识）、双 AI 路由（RUNNER 默认/MODEL，不可用即失败不互切）、异步回答（RUNNING 占位 + 前端轮询 + FAILED 重试）、引用 [n] 解析落库、总结成文档经统一收集网关回流（contribute 授权收口、回写资料指针） |
 | [CAP-123](CAP-123-knowledge-query-menu.md) | 知识查询独立菜单（查询） | 前端体验 | 已交付（M1，2026-12-22） | 检索/问答从知识收集抽出为独立后台菜单「查询」（/admin/query，问答在前检索在后）；新增 admin.query 菜单与 tab.qa/tab.search 页签节点，默认授权 seedFromKeys 复制原 knowledge 节点（存量角色零迁移），原两页签节点下架 retired；视图组件原样复用，REST/API 闸不变（收口 CAP-120 O1） |
+| [CAP-124](CAP-124-personal-todo.md) | 个人待办（Todo） | 个人效率 | 已实现（M1+M2，2026-12-22） | 独立模块 devmind-todo + 三张表（todo_items/todo_checklist_items/todo_progress_notes），与工作日志解耦；标题+Markdown 正文+子任务勾选+进展记录+标签/优先级/截止日期，有子任务进度按比例推导、DONE 强制 100；列表未完成优先/到期日临近优先/服务端分页；属主私有 owner-only（他人 404、无管理端横查）；前端 /todos 页 + 表单/详情抽屉，菜单 top.todo + 写动作 top.todo.action.manage |
 
 ## 持续助手实施主线（规划，均未实施）
 
