@@ -3,7 +3,9 @@ package com.devmind.flow;
 import com.devmind.auth.IdentityService;
 import com.devmind.artifact.ArtifactService;
 import com.devmind.common.agent.runtime.SessionState;
+import com.devmind.common.authz.AuthorizationService;
 import com.devmind.common.authz.ExecutionContextHolder;
+import com.devmind.common.authz.ResourceTarget;
 import com.devmind.common.event.DomainEventPublisher;
 import com.devmind.common.event.SimpleDomainEvent;
 import com.devmind.common.exception.DevMindException;
@@ -90,6 +92,7 @@ public class RequirementFlowService {
     private final DomainEventPublisher eventPublisher;
     private final ProjectRepository projectRepo;
     private final ObjectMapper mapper;
+    private final AuthorizationService authz;
 
     public RequirementFlowService(RequirementService requirementService,
                                   WorkItemService workItemService,
@@ -104,7 +107,8 @@ public class RequirementFlowService {
                                   DomainEventPublisher eventPublisher,
                                   ProjectRepository projectRepo,
                                   ObjectMapper mapper,
-                           IdentityService identityService) {
+                                  IdentityService identityService,
+                                  AuthorizationService authz) {
         this.identityService = identityService;
         this.requirementService = requirementService;
         this.workItemService = workItemService;
@@ -119,6 +123,7 @@ public class RequirementFlowService {
         this.eventPublisher = eventPublisher;
         this.projectRepo = projectRepo;
         this.mapper = mapper;
+        this.authz = authz;
     }
 
     // ---------------- CAP-52：一次点击的规划会话 + 需求级开发会话 ----------------
@@ -140,6 +145,8 @@ public class RequirementFlowService {
      * taskSpec 末尾并明确标注；null/空白时与两参版本输出完全一致（无回归）。
      */
     public SessionView startPlan(String projectId, String requirementId, String userSuggestion) {
+        // CAP-108 M2：规划即起会话，复用 session.create 判定（下游 sessionManager.create 会再判一次，幂等）
+        requireIfContext("session.create", ResourceTarget.project(projectId));
         RequirementEntity req = requirementService.requireEntity(projectId, requirementId);
         requireNotTerminal(req, "发起规划");
         requireNoActiveSession(requirementId, "发起规划");
@@ -160,6 +167,7 @@ public class RequirementFlowService {
      * 规划成功后由 {@link #startDevBestEffort} 自动起一次；本方法供人工在做完一轮改动后再来一轮。
      */
     public SessionView startDev(String projectId, String requirementId) {
+        requireIfContext("session.create", ResourceTarget.project(projectId)); // CAP-108 M2
         RequirementEntity req = requirementService.requireEntity(projectId, requirementId);
         requireNotTerminal(req, "发起开发");
         requireNoActiveSession(requirementId, "发起开发");
@@ -253,6 +261,13 @@ public class RequirementFlowService {
         return out;
     }
 
+    /** CAP-108 M2 软边界：有上下文 → require；无上下文（内部异步/机器人/事件链）→ 跳过。 */
+    private void requireIfContext(String operationId, ResourceTarget target) {
+        if (authz != null && ExecutionContextHolder.current().isPresent()) {
+            authz.require(operationId, target);
+        }
+    }
+
     /** 需求终态（DONE/CANCELLED）不可再起流程会话。 */
     private void requireNotTerminal(RequirementEntity req, String action) {
         if (RequirementEntity.STATUS_DONE.equals(req.getStatus())
@@ -305,6 +320,7 @@ public class RequirementFlowService {
 
     /** FR-04 工作单元起会话：WI.spec 自动带入 taskSpec；TODO 的 WI 推进为 IN_PROGRESS。 */
     public SessionView startWorkItemSession(String projectId, String workItemId) {
+        requireIfContext("session.create", ResourceTarget.project(projectId)); // CAP-108 M2
         WorkItemEntity wi = workItemService.requireEntity(projectId, workItemId);
         if (isTerminal(wi.getStatus())) {
             throw new DevMindException(ErrorCode.CONFLICT,
@@ -411,6 +427,7 @@ public class RequirementFlowService {
      * wi-plan.json 内容直接贴入平台，按与自动固化完全一致的规则创建 WI 与依赖边。</p>
      */
     public ImportWiPlanResult importWiPlan(String projectId, String requirementId, String content) {
+        requireIfContext("work_item.create", ResourceTarget.project(projectId)); // CAP-108 M2
         RequirementEntity req = requirementService.requireEntity(projectId, requirementId);
         requireNotTerminal(req, "导入工作单元");
         List<SplitDraftItem> items = parseWiPlan(content);
@@ -778,6 +795,11 @@ public class RequirementFlowService {
     public PublishOutputResult publishOutput(String sessionId, PublishOutputRequest req) {
         SessionEntity session = sessionRepo.findById(sessionId)
                 .orElseThrow(() -> new DevMindException(ErrorCode.NOT_FOUND, "会话不存在: " + sessionId));
+        // CAP-108 M2：按会话真实归属项目判定（个人/worklog 会话无 projectId，跳过交给既有校验）
+        if (session.getProjectId() != null) {
+            requireIfContext("session.write",
+                    ResourceTarget.inProject("SESSION", sessionId, session.getProjectId()));
+        }
         if (req == null || req.fileName() == null || req.fileName().isBlank()
                 || req.kind() == null || req.requirementId() == null || req.requirementId().isBlank()
                 || req.mode() == null) {

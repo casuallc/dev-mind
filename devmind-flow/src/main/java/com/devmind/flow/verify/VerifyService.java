@@ -5,6 +5,9 @@ import com.devmind.build.model.BuildConfigEntity;
 import com.devmind.build.service.BuildConfigService;
 import com.devmind.common.agent.AgentProtocol;
 import com.devmind.common.agent.runtime.SessionState;
+import com.devmind.common.authz.AuthorizationService;
+import com.devmind.common.authz.ExecutionContextHolder;
+import com.devmind.common.authz.ResourceTarget;
 import com.devmind.common.exception.DevMindException;
 import com.devmind.common.exception.ErrorCode;
 import com.devmind.common.integration.RepoGitGateway;
@@ -100,6 +103,7 @@ public class VerifyService {
     private final VerifyBundleStorage bundleStorage;
     private final WorktreeManager worktreeManager;
     private final ObjectMapper mapper;
+    private final AuthorizationService authz;
 
     private final ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor();
     /** 需求级互斥分段锁（check-then-insert 竞态防护；DB RUNNING 行是互斥本体） */
@@ -115,7 +119,8 @@ public class VerifyService {
                          GitRemoteOps gitRemoteOps, VerifyTokenService tokenService,
                          ObjectProvider<VerifyNodeGateway> gatewayProvider,
                          AgentNodeRouter agentNodeRouter, VerifyBundleStorage bundleStorage,
-                         WorktreeManager worktreeManager, ObjectMapper mapper) {
+                         WorktreeManager worktreeManager, ObjectMapper mapper,
+                         AuthorizationService authz) {
         this.runRepo = runRepo;
         this.props = props;
         this.requirementService = requirementService;
@@ -137,6 +142,7 @@ public class VerifyService {
         this.bundleStorage = bundleStorage;
         this.worktreeManager = worktreeManager;
         this.mapper = mapper;
+        this.authz = authz;
     }
 
     @PreDestroy
@@ -147,13 +153,18 @@ public class VerifyService {
     // ---------------- 查询 ----------------
 
     public List<VerifyRunView> listRuns(String projectId, String requirementId) {
+        requireIfContext("verify.read", ResourceTarget.project(projectId)); // CAP-108 M2
         requirementService.requireEntity(projectId, requirementId);
         return runRepo.findByRequirementIdOrderByCreatedAtDesc(requirementId).stream()
                 .map(e -> toView(e).withoutLogs()).toList();
     }
 
     public VerifyRunView getRun(long id) {
-        return toView(requireRun(id));
+        VerifyRunEntity run = requireRun(id);
+        // CAP-108 M2：按 run 真实归属项目判定，必须在 toView 之前（视图含全链日志）
+        requireIfContext("verify.read",
+                ResourceTarget.inProject("VERIFY_RUN", String.valueOf(id), run.getProjectId()));
+        return toView(run);
     }
 
     /** 最近一次 verify run（收口确认弹窗提示用；无 = null） */
@@ -167,6 +178,7 @@ public class VerifyService {
     /** 人工触发（需求详情页「立即验证」；force 跳过无新提交校验） */
     public VerifyRunView triggerManual(String projectId, String requirementId, boolean force,
                                        VerifyTriggerRequest req) {
+        requireIfContext("verify.trigger", ResourceTarget.project(projectId)); // CAP-108 M2
         RequirementEntity requirement = requirementService.requireEntity(projectId, requirementId);
         String actor = identityService.currentActor();
         VerifyRunEntity run = doTrigger(VerifyRunEntity.TRIGGER_MANUAL, actor, actor,
@@ -698,6 +710,13 @@ public class VerifyService {
             return SessionState.valueOf(s.getStatus()).isActive();
         } catch (Exception e) {
             return false;
+        }
+    }
+
+    /** CAP-108 M2 软边界：有上下文 → require；无上下文（agent token 通道/巡检/内部异步）→ 跳过。 */
+    private void requireIfContext(String operationId, ResourceTarget target) {
+        if (authz != null && ExecutionContextHolder.current().isPresent()) {
+            authz.require(operationId, target);
         }
     }
 

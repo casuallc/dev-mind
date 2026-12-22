@@ -478,7 +478,7 @@ class RequirementFlowServiceTest {
         service = new RequirementFlowService(requirementService, workItemService, designService,
                 relationService, sessionManager, sessionRepo, sessionOutputService, documentService,
                 artifactService, notificationService, eventPublisher, projectRepo, new ObjectMapper(),
-                new FakeIdentityService());
+                new FakeIdentityService(), null);
     }
 
     /** CAP-100 FR-03：造一个开了 autoDoneWiOnDev 的项目行。 */
