@@ -372,6 +372,8 @@ public class ProjectService {
         e.setVerifyInDevEnabled(req.verifyInDevEnabled() != null && req.verifyInDevEnabled());
         e.setVerifyDailyQuota(req.verifyDailyQuota());
         e.setAgentNodeId(blankToNull(req.agentNodeId()));
+        // CAP-62 FR-01：新建项目可见性取配置默认（devmind.project.default-visibility，缺省 PUBLIC）
+        e.setVisibility(props.getDefaultVisibility());
         e.setOwnerId(identityService.currentActor());
                 e.setCreatedBy(identityService.currentActor());
         Instant now = Instant.now();

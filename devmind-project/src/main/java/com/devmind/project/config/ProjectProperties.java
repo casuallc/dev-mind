@@ -21,6 +21,8 @@ public class ProjectProperties {
     private int defaultMaxConcurrent = 1;
     /** CAP-23 克隆工作区根目录（相对启动目录）：仓库克隆到 <workspaceRoot>/<projectId>/<repo子目录> */
     private String workspaceRoot = "data/repositories";
+    /** CAP-62 FR-01：新建项目默认可见性（PUBLIC/PRIVATE，大小写不敏感；非法值回落 PUBLIC 保持零行为变化基线） */
+    private String defaultVisibility = "PUBLIC";
 
     public String getDefaultPath() { return defaultPath; }
     public void setDefaultPath(String defaultPath) { this.defaultPath = defaultPath; }
@@ -32,4 +34,10 @@ public class ProjectProperties {
     public void setDefaultMaxConcurrent(int defaultMaxConcurrent) { this.defaultMaxConcurrent = defaultMaxConcurrent; }
     public String getWorkspaceRoot() { return workspaceRoot; }
     public void setWorkspaceRoot(String workspaceRoot) { this.workspaceRoot = workspaceRoot; }
+    /** 仅 PRIVATE 生效，其余（含 null/空/非法值）一律回落 PUBLIC —— getter 兜底，不写坏库。 */
+    public String getDefaultVisibility() {
+        return "PRIVATE".equalsIgnoreCase(defaultVisibility == null ? "" : defaultVisibility.trim())
+                ? "PRIVATE" : "PUBLIC";
+    }
+    public void setDefaultVisibility(String defaultVisibility) { this.defaultVisibility = defaultVisibility; }
 }

@@ -53,6 +53,7 @@ class ProjectServiceCloneTest {
     private FakeGitRepoRepository gitRepos;
     private FakeEventPublisher events;
     private GitRepoService gitRepoService;
+    private ProjectProperties props;
     private ProjectService service;
 
     @SuppressWarnings("unchecked")
@@ -157,7 +158,7 @@ class ProjectServiceCloneTest {
         repos = new FakeRepoRepository();
         gitRepos = new FakeGitRepoRepository();
         events = new FakeEventPublisher();
-        ProjectProperties props = new ProjectProperties();
+        props = new ProjectProperties();
         props.setWorkspaceRoot(tempDir.resolve("repositories").toString());
         FakeIdentityService identity = new FakeIdentityService();
         // CAP-29：真实 GitRepoService + fake 全局表（upsert/路径推导走真实逻辑）
@@ -171,6 +172,28 @@ class ProjectServiceCloneTest {
     private ProjectRequest cloneRequest(String remoteUrl, Long integrationId) {
         return new ProjectRequest("demo", null, "CLONE", remoteUrl, integrationId,
                 "master", List.of(), null, null, null, null, null, null, null, null, null, null);
+    }
+
+    @Test
+    void createDefaultsVisibilityToPublicWhenUnset() {
+        ProjectView view = service.create(cloneRequest("https://gitlab.example.com/g/pub.git", null));
+        assertEquals("PUBLIC", view.visibility());
+        assertEquals("PUBLIC", projects.store.get(view.id()).getVisibility());
+    }
+
+    @Test
+    void createHonorsConfiguredPrivateDefaultVisibility() {
+        props.setDefaultVisibility("private"); // 大小写不敏感
+        ProjectView view = service.create(cloneRequest("https://gitlab.example.com/g/priv.git", null));
+        assertEquals("PRIVATE", view.visibility());
+        assertEquals("PRIVATE", projects.store.get(view.id()).getVisibility());
+    }
+
+    @Test
+    void createFallsBackToPublicOnInvalidDefaultVisibility() {
+        props.setDefaultVisibility("INTERNAL");
+        ProjectView view = service.create(cloneRequest("https://gitlab.example.com/g/x.git", null));
+        assertEquals("PUBLIC", view.visibility());
     }
 
     @Test

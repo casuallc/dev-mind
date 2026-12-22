@@ -31,7 +31,9 @@
 ### FR-01 项目可见性与成员模型
 
 - 项目实体新增 `visibility`（`PUBLIC`/`PRIVATE`，@ColumnDefault("'PUBLIC'")，存量项目全部
-  PUBLIC = 行为零变化）与 `owner_id`（创建者，存量取 created_by）；
+  PUBLIC = 行为零变化）与 `owner_id`（创建者，存量取 created_by）；新建项目默认可见性可配
+  `devmind.project.default-visibility`（缺省 PUBLIC，仅 PRIVATE 生效、非法值回落 PUBLIC；
+  2026-12-22 起 194 环境已置 PRIVATE）；
 - 新表 `project_members(project_id, user_id, project_role[OWNER|MEMBER], created_at, created_by)`，
   唯一键 (project_id, user_id)；项目创建时创建者自动落 OWNER 行；
 - 可见性规则：
