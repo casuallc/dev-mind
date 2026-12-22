@@ -281,6 +281,13 @@ public class ProjectService {
         return queryScope.readableProjectIdsForCurrent();
     }
 
+    /** CAP-108 M2 软边界：有上下文 → require；无上下文（内部异步/机器人）→ 跳过。 */
+    private void requireIfContext(String operationId, ResourceTarget target) {
+        if (authz != null && ExecutionContextHolder.current().isPresent()) {
+            authz.require(operationId, target);
+        }
+    }
+
     /**
      * CAP-76 工具用：在 {@link #list(String, String)} 基础上做 keyword 过滤与 limit 截断。
      * 项目数量级小（几十），内存过滤可接受（§6.3）。
@@ -788,11 +795,13 @@ public class ProjectService {
     // ---------------- 构建配置（FR-04） ----------------
 
     public List<BuildStepView> listBuildSteps(String projectId) {
+        requireIfContext("build.read", ResourceTarget.project(projectId));
         requireEntity(projectId);
         return stepRepo.findByProjectIdOrderBySortOrderAsc(projectId).stream().map(this::toStepView).toList();
     }
 
     public BuildStepView addBuildStep(String projectId, BuildStepRequest req) {
+        requireIfContext("build.manage", ResourceTarget.project(projectId));
         requireEntity(projectId);
         BuildStepEntity s = new BuildStepEntity();
         applyStep(s, req);
@@ -804,6 +813,7 @@ public class ProjectService {
     }
 
     public BuildStepView updateBuildStep(String projectId, Long stepId, BuildStepRequest req) {
+        requireIfContext("build.manage", ResourceTarget.project(projectId));
         BuildStepEntity s = stepRepo.findById(stepId)
                 .filter(x -> x.getProjectId().equals(projectId))
                 .orElseThrow(() -> new DevMindException(ErrorCode.NOT_FOUND, "构建步骤不存在: " + stepId));
@@ -813,12 +823,14 @@ public class ProjectService {
     }
 
     public void deleteBuildStep(String projectId, Long stepId) {
+        requireIfContext("build.manage", ResourceTarget.project(projectId));
         stepRepo.deleteById(stepId);
     }
 
     /** 整表替换：按序更新/新增/删除，用于拖拽排序后一次提交。 */
     @Transactional
     public List<BuildStepView> replaceBuildSteps(String projectId, List<BuildStepRequest> steps) {
+        requireIfContext("build.manage", ResourceTarget.project(projectId));
         requireEntity(projectId);
         stepRepo.deleteByProjectId(projectId);
         List<BuildStepView> views = new ArrayList<>();
@@ -838,11 +850,13 @@ public class ProjectService {
     // ---------------- 发版配置（FR-05） ----------------
 
     public ReleaseConfigView getReleaseConfig(String projectId) {
+        requireIfContext("release.read", ResourceTarget.project(projectId));
         requireEntity(projectId);
         return releaseRepo.findByProjectId(projectId).map(this::toReleaseView).orElse(null);
     }
 
     public ReleaseConfigView saveReleaseConfig(String projectId, ReleaseConfigRequest req) {
+        requireIfContext("release.config", ResourceTarget.project(projectId));
         requireEntity(projectId);
         ReleaseConfigEntity e = releaseRepo.findByProjectId(projectId).orElseGet(() -> {
             ReleaseConfigEntity n = new ReleaseConfigEntity();
