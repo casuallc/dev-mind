@@ -44,8 +44,9 @@ public class NotificationWsHandler extends TextWebSocketHandler implements Notif
     @Override
     public void afterConnectionEstablished(WebSocketSession session) {
         sessions.add(session);
+        // CAP-62 FR-04：WS 无会话身份，快照只含广播未读；定向通知（recipient 非空）由 REST 列表兜底。
         List<NotificationView> recent = new ArrayList<>();
-        for (NotificationEntity e : repo.findByReadAtIsNullOrderByCreatedAtDesc()) {
+        for (NotificationEntity e : repo.findByReadAtIsNullAndRecipientIsNullOrderByCreatedAtDesc()) {
             recent.add(NotificationViews.toView(e, mapper));
             if (recent.size() >= 30) {
                 break;
@@ -69,6 +70,11 @@ public class NotificationWsHandler extends TextWebSocketHandler implements Notif
 
     @Override
     public void broadcast(NotificationView notification) {
+        // CAP-62 FR-04：定向通知不广播——WS 连接无用户身份，广播会泄漏给其他在线用户；
+        // 接收人下次拉 REST 列表/未读数时可见（已知限制：定向通知无实时推送）。
+        if (notification.recipient() != null && !notification.recipient().isBlank()) {
+            return;
+        }
         Map<String, Object> frame = new LinkedHashMap<>();
         frame.put("type", "notification");
         frame.put("notification", notification);

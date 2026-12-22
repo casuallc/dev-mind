@@ -48,7 +48,7 @@ class FeishuNotificationChannelTest {
 
     private NotificationView notification() {
         return new NotificationView(1L, NotificationLevel.P0, "WAITING_INPUT", "会话等待输入",
-                "正文内容", "SESSION", "s-1", null, List.of(), Map.of(), null, Instant.now());
+                "正文内容", "SESSION", "s-1", null, List.of(), Map.of(), null, Instant.now(), null);
     }
 
     private NotificationChannelEntity channel(String configJson) {

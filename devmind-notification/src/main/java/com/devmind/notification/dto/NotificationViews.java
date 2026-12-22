@@ -36,7 +36,8 @@ public final class NotificationViews {
                 parseActions(e.getActions(), mapper),
                 parseStatus(e.getChannelStatus(), mapper),
                 e.getReadAt(),
-                e.getCreatedAt());
+                e.getCreatedAt(),
+                e.getRecipient());
     }
 
     private static List<ActionDef> parseActions(String json, ObjectMapper mapper) {

@@ -2,6 +2,7 @@ package com.devmind.notification.service;
 
 import com.devmind.common.event.DomainEvent;
 import com.devmind.common.event.SimpleDomainEvent;
+import com.devmind.common.event.TargetedNotificationEvent;
 import com.devmind.notification.dto.ActionDef;
 import com.devmind.notification.dto.NotificationDraft;
 import com.devmind.notification.model.NotificationLevel;
@@ -41,13 +42,27 @@ public class DomainEventNotificationListener {
             if (IGNORED_TYPES.contains(event.type())) {
                 return;
             }
-            if (event instanceof SimpleDomainEvent e) {
+            if (event instanceof TargetedNotificationEvent t) {
+                // CAP-62 FR-04：定向通知仅接收人可见（如项目成员变更）
+                notificationService.emit(targetedDraft(t));
+            } else if (event instanceof SimpleDomainEvent e) {
                 notificationService.emit(draft(e));
             }
             // 强类型事件（如 DeploymentCompletedEvent）实现 DomainEvent 后在此扩展路由
         } catch (Exception ex) {
             log.warn("领域事件通知失败: type={} err={}", event.type(), ex.getMessage());
         }
+    }
+
+    private NotificationDraft targetedDraft(TargetedNotificationEvent t) {
+        NotificationLevel level;
+        try {
+            level = NotificationLevel.valueOf(t.level());
+        } catch (Exception e) {
+            level = NotificationLevel.P2;
+        }
+        return new NotificationDraft(level, t.type().toUpperCase().replace('.', '_'),
+                t.title(), t.body(), t.entityType(), t.entityId(), t.projectId(), List.of(), t.recipient());
     }
 
     private NotificationDraft draft(SimpleDomainEvent e) {

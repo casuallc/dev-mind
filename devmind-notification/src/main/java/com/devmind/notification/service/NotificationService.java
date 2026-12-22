@@ -1,5 +1,7 @@
 package com.devmind.notification.service;
 
+import com.devmind.common.authz.ExecutionContext;
+import com.devmind.common.authz.ExecutionContextHolder;
 import com.devmind.common.exception.DevMindException;
 import com.devmind.common.exception.ErrorCode;
 import com.devmind.common.notification.NotificationEvent;
@@ -140,8 +142,7 @@ public class NotificationService implements NotificationPublisher {
         }
         if (draft.entityId() != null && !draft.entityId().isBlank()) {
             Instant cutoff = Instant.now().minus(Duration.ofMinutes(props.dedupMinutes()));
-            long dup = repo.countByEventTypeAndEntityIdAndCreatedAtAfter(
-                    draft.eventType(), draft.entityId(), cutoff);
+            long dup = repo.countDuplicates(draft.eventType(), draft.entityId(), cutoff, draft.recipient());
             if (dup > 0) {
                 log.info("去重忽略重复通知: {} entity={}（{}s 内）",
                         draft.eventType(), draft.entityId(), props.dedupMinutes() * 60);
@@ -156,6 +157,7 @@ public class NotificationService implements NotificationPublisher {
         ent.setEntityType(draft.entityType());
         ent.setEntityId(draft.entityId());
         ent.setProjectId(draft.projectId());
+        ent.setRecipient(draft.recipient());
         ent.setActions(NotificationViews.toJson(mapper, draft.actions()));
         ent.setCreatedAt(Instant.now());
         ent = repo.save(ent);
@@ -210,16 +212,27 @@ public class NotificationService implements NotificationPublisher {
 
     // ---------------- 通知中心 ----------------
 
+    /** 当前用户（CAP-62 FR-04 可见性过滤口径）：HTTP 上下文用户名；无上下文（内部/测试）回退 local 单租户口径。 */
+    private String currentUser() {
+        return ExecutionContextHolder.current()
+                .map(ExecutionContext::username)
+                .filter(u -> !u.isBlank())
+                .orElse(LOCAL_USER);
+    }
+
+    /** 定向通知仅接收人可见；不可见按不存在处理（防探测）。 */
+    private boolean visibleToCurrent(NotificationEntity e) {
+        return e.getRecipient() == null || e.getRecipient().equals(currentUser());
+    }
+
     public List<NotificationView> list(String level, boolean unreadOnly, int limit) {
+        String user = currentUser();
+        NotificationLevel lv = parseLevel(level);
         List<NotificationEntity> all;
-        if (level != null && !level.isBlank()) {
-            all = unreadOnly
-                    ? repo.findByLevelAndReadAtIsNullOrderByCreatedAtDesc(level)
-                    : repo.findByLevelOrderByCreatedAtDesc(level);
+        if (lv != null) {
+            all = unreadOnly ? repo.listUnreadVisibleByLevel(lv, user) : repo.listVisibleByLevel(lv, user);
         } else {
-            all = unreadOnly
-                    ? repo.findByReadAtIsNullOrderByCreatedAtDesc()
-                    : repo.findByOrderByCreatedAtDesc();
+            all = unreadOnly ? repo.listUnreadVisible(user) : repo.listVisible(user);
         }
         if (limit > 0 && all.size() > limit) {
             all = all.subList(0, limit);
@@ -227,21 +240,33 @@ public class NotificationService implements NotificationPublisher {
         return all.stream().map(e -> NotificationViews.toView(e, mapper)).toList();
     }
 
+    private NotificationLevel parseLevel(String level) {
+        if (level == null || level.isBlank()) {
+            return null;
+        }
+        try {
+            return NotificationLevel.valueOf(level.trim().toUpperCase());
+        } catch (IllegalArgumentException e) {
+            throw new DevMindException(ErrorCode.BAD_REQUEST, "未知通知级别: " + level);
+        }
+    }
+
     public long unreadCount() {
-        return repo.countByReadAtIsNull();
+        return repo.countUnreadVisible(currentUser());
     }
 
     @Transactional
     public void markRead(Long id) {
-        repo.findById(id).ifPresent(e -> {
-            e.setReadAt(Instant.now());
-            repo.save(e);
-        });
+        NotificationEntity e = repo.findById(id)
+                .filter(this::visibleToCurrent)
+                .orElseThrow(() -> new DevMindException(ErrorCode.NOT_FOUND, "通知不存在: " + id));
+        e.setReadAt(Instant.now());
+        repo.save(e);
     }
 
     @Transactional
     public int markAllRead() {
-        List<NotificationEntity> unread = repo.findByReadAtIsNullOrderByCreatedAtDesc();
+        List<NotificationEntity> unread = repo.listUnreadVisible(currentUser());
         if (unread.isEmpty()) {
             return 0;
         }
@@ -255,6 +280,7 @@ public class NotificationService implements NotificationPublisher {
     @Transactional
     public NotificationView action(Long id, String action) {
         NotificationEntity ent = repo.findById(id)
+                .filter(this::visibleToCurrent)
                 .orElseThrow(() -> new DevMindException(ErrorCode.NOT_FOUND, "通知不存在: " + id));
         if (action == null || action.isBlank()) {
             throw new DevMindException(ErrorCode.BAD_REQUEST, "缺少动作");

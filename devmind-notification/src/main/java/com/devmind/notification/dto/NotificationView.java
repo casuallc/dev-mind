@@ -20,6 +20,7 @@ import java.util.Map;
  * @param channelStatus 各通道发送结果 {"ws":"SENT",...}
  * @param readAt        已读时间（null=未读）
  * @param createdAt     创建时间
+ * @param recipient     接收人（CAP-62 FR-04）：null=广播；非空=仅该用户可见
  */
 public record NotificationView(
         Long id,
@@ -33,5 +34,6 @@ public record NotificationView(
         List<ActionDef> actions,
         Map<String, String> channelStatus,
         Instant readAt,
-        Instant createdAt) {
+        Instant createdAt,
+        String recipient) {
 }

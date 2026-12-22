@@ -53,6 +53,10 @@ public class NotificationEntity {
     @Column(length = 64)
     private String projectId;
 
+    /** 接收人（CAP-62 FR-04）：null=广播全员可见；非空=仅该用户可见（列表/未读/已读均按此过滤）。 */
+    @Column(length = 64)
+    private String recipient;
+
     /** 快捷动作 JSON：[{"action":"authorize","label":"允许授权"},…]（FR-04） */
     @Lob
     @JdbcTypeCode(SqlTypes.LONGVARCHAR)
@@ -84,6 +88,8 @@ public class NotificationEntity {
     public void setEntityId(String entityId) { this.entityId = entityId; }
     public String getProjectId() { return projectId; }
     public void setProjectId(String projectId) { this.projectId = projectId; }
+    public String getRecipient() { return recipient; }
+    public void setRecipient(String recipient) { this.recipient = recipient; }
     public String getActions() { return actions; }
     public void setActions(String actions) { this.actions = actions; }
     public String getChannelStatus() { return channelStatus; }

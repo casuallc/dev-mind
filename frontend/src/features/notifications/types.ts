@@ -19,6 +19,8 @@ export interface AppNotification {
   channelStatus: Record<string, string>
   readAt: string | null
   createdAt: string
+  /** 接收人（CAP-62 FR-04）：null=广播；非空=仅该用户可见 */
+  recipient: string | null
 }
 
 export interface NotificationChannel {
