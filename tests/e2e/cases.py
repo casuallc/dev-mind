@@ -6317,6 +6317,118 @@ exit 1
         self.assertEqual(content, section["body"])
         self.assertFalse(section["truncated"])
 
+    def test_personal_todo(self):
+        """CAP-124 个人待办：普通用户全生命周期 + owner 隔离 + 子任务进度推导 + 不污染工作日志。"""
+        from support import Api
+        username = "e2e-todo-" + uuid.uuid4().hex[:10]
+        password = "e2e-" + uuid.uuid4().hex
+        user = self.api.request("POST", "/auth/users", {"username": username, "password": password,
+                                                        "role": "DEVELOPER"})
+        self.addCleanup(self._ensure_user_absent, username)
+        client = Api(self.api.base)
+        client.login(username, password)
+
+        # 新建（标签归一化：大小写/空白/重复），默认状态 TODO
+        todo = client.request("POST", "/todos", {
+            "title": "E2E 待办", "contentMd": "**正文** kwtoken123",
+            "tags": [" Work ", "work", "LIFE"], "priority": "HIGH"})
+        tid = todo["id"]
+        self.addCleanup(self._ensure_todo_absent, client, tid)
+        self.assertEqual("TODO", todo["status"])
+        self.assertEqual(["work", "life"], todo["tags"])
+
+        # 非法枚举值 400；pageSize 超限 400
+        client.request("POST", "/todos", {"title": "x", "status": "DOINGG"}, expected=400)
+        client.request("GET", "/todos?size=201", expected=400)
+
+        # 标签精确匹配：work 不应命中 workout
+        gym = client.request("POST", "/todos", {"title": "健身", "tags": ["workout"]})
+        self.addCleanup(self._ensure_todo_absent, client, gym["id"])
+        tagged = client.request("GET", "/todos?tag=work&size=50")
+        self.assertTrue(all("work" in t["tags"] and "workout" not in t["tags"]
+                            for t in tagged["items"]))
+        self.assertIn(tid, {t["id"] for t in tagged["items"]})
+        # 关键字模糊命中正文
+        kw = client.request("GET", "/todos?keyword=kwtoken123")
+        self.assertIn(tid, {t["id"] for t in kw["items"]})
+        # 标签集合接口
+        tags = client.request("GET", "/todos/tags")
+        self.assertIn("work", tags)
+
+        # 编辑：标题 + 手动进度
+        updated = client.request("PUT", f"/todos/{tid}",
+                                 {"title": "E2E 待办 v2", "progress": 30})
+        self.assertEqual(30, updated["progress"])
+        self.assertEqual("E2E 待办 v2", updated["title"])
+
+        # 子任务驱动进度：2 项勾 1 项 → 50
+        item1 = client.request("POST", f"/todos/{tid}/items", {"content": "子任务一"})
+        item2 = client.request("POST", f"/todos/{tid}/items", {"content": "子任务二"})
+        client.request("PUT", f"/todos/{tid}/items/{item1['id']}", {"done": True})
+        detail = client.request("GET", f"/todos/{tid}")
+        self.assertEqual(50, detail["item"]["progress"])
+        self.assertEqual(2, len(detail["checklist"]))
+        self.assertLessEqual(detail["checklist"][0]["sortNo"], detail["checklist"][1]["sortNo"])
+        self.assertEqual("子任务二", detail["checklist"][1]["content"])
+
+        # 删空子任务 → 回到手填口径（保留最后推导值，不再变）
+        client.request("DELETE", f"/todos/{tid}/items/{item1['id']}")
+        client.request("DELETE", f"/todos/{tid}/items/{item2['id']}")
+        client.request("PUT", f"/todos/{tid}", {"title": "E2E 待办 v2", "progress": 40})
+        self.assertEqual(40, client.request("GET", f"/todos/{tid}")["item"]["progress"])
+
+        # 进展记录：追加 + 详情倒序 + 删除
+        note1 = client.request("POST", f"/todos/{tid}/notes", {"contentMd": "第一次进展"})
+        note2 = client.request("POST", f"/todos/{tid}/notes", {"contentMd": "第二次进展"})
+        detail = client.request("GET", f"/todos/{tid}")
+        self.assertEqual([note2["id"], note1["id"]], [n["id"] for n in detail["notes"]])
+        client.request("DELETE", f"/todos/{tid}/notes/{note2['id']}")
+        self.assertEqual(1, len(client.request("GET", f"/todos/{tid}")["notes"]))
+
+        # 完成 → 进度强制 100；改回 DOING 不重置（PUT 为整体替换，title 必带）
+        done = client.request("PUT", f"/todos/{tid}", {"title": "E2E 待办 v2", "status": "DONE"})
+        self.assertEqual(100, done["progress"])
+        back = client.request("PUT", f"/todos/{tid}", {"title": "E2E 待办 v2", "status": "DOING"})
+        self.assertEqual(100, back["progress"])
+        # 放弃 → 进度不受影响
+        dropped = client.request("PUT", f"/todos/{tid}", {"title": "E2E 待办 v2", "status": "DROPPED"})
+        self.assertEqual(100, dropped["progress"])
+
+        # owner 隔离：admin（他人）读/改/子资源一律 404
+        self.api.request("GET", f"/todos/{tid}", expected=404)
+        self.api.request("PUT", f"/todos/{tid}", {"title": "越权"}, expected=404)
+        self.api.request("DELETE", f"/todos/{tid}", expected=404)
+        self.api.request("POST", f"/todos/{tid}/items", {"content": "x"}, expected=404)
+        self.api.request("POST", f"/todos/{tid}/notes", {"contentMd": "x"}, expected=404)
+        admin_list = self.api.request("GET", "/todos?size=200")
+        self.assertNotIn(tid, {t["id"] for t in admin_list["items"]})
+
+        # 跨待办子资源寻址 404：item3/note1 属于 tid，经另一条待办的 id 寻址
+        item3 = client.request("POST", f"/todos/{tid}/items", {"content": "子任务三"})
+        other = client.request("POST", "/todos", {"title": "另一条"})
+        self.addCleanup(self._ensure_todo_absent, client, other["id"])
+        client.request("PUT", f"/todos/{other['id']}/items/{item3['id']}",
+                       {"done": True}, expected=404)
+        client.request("DELETE", f"/todos/{other['id']}/items/{item3['id']}", expected=404)
+        client.request("DELETE", f"/todos/{other['id']}/notes/{note1['id']}", expected=404)
+
+        # 待办数据不得渗入工作日志
+        entries = client.request("GET", "/worklog/entries?from=2020-01-01&to=2099-12-31&size=200")
+        body = json.dumps(entries, ensure_ascii=False)
+        self.assertNotIn("E2E 待办", body)
+        daily = client.request("GET", "/worklog/daily?date=2099-01-01")
+        self.assertNotIn("E2E 待办", json.dumps(daily, ensure_ascii=False))
+
+        # 删除：级联清子行，再访问 404
+        client.request("DELETE", f"/todos/{tid}")
+        client.request("GET", f"/todos/{tid}", expected=404)
+
+    def _ensure_todo_absent(self, client, tid):
+        try:
+            client.request("DELETE", f"/todos/{tid}")
+        except AssertionError:
+            pass
+
 
 class CopilotContract(unittest.TestCase):
     """Migrated from cap76_tools_contract.py; GET-only, requires admin."""
