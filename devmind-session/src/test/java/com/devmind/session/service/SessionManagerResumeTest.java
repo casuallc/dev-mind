@@ -5,6 +5,7 @@ import com.devmind.common.agent.AgentNodeConnector;
 import com.devmind.common.agent.runtime.SessionState;
 import com.devmind.common.event.DomainEventPublisher;
 import com.devmind.common.exception.DevMindException;
+import com.devmind.common.exception.ErrorCode;
 import com.devmind.session.config.SessionProperties;
 import com.devmind.session.model.SessionEntity;
 import com.devmind.session.repo.SessionEventRepository;
@@ -21,9 +22,11 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * 会话 resume 放开（SUSPENDED/DONE/FAILED/TERMINATED 可「继续对话」）的守卫与 cliSessionId 捕获。
@@ -91,6 +94,32 @@ class SessionManagerResumeTest {
         store.put("s-done", entity("s-done", SessionState.DONE, null));
         SessionManagerService service = newService(store, null);
         assertThrows(DevMindException.class, () -> service.resume("s-done"));
+    }
+
+    @Test
+    void 工作区已清理不可恢复且不下发launch() {
+        Map<String, SessionEntity> store = new ConcurrentHashMap<>();
+        SessionEntity ent = entity("s-released", SessionState.FAILED, "cli-1");
+        ent.setWorkspaceState(SessionEntity.WORKSPACE_RELEASED);
+        store.put(ent.getId(), ent);
+        AtomicInteger launches = new AtomicInteger();
+        AgentNodeConnector connector = proxy(AgentNodeConnector.class, (p, m, args) -> {
+            if ("launch".equals(m.getName())) {
+                launches.incrementAndGet();
+            }
+            return null;
+        });
+        SessionManagerService service = newService(store, connector);
+
+        DevMindException e = assertThrows(DevMindException.class, () -> service.resume(ent.getId()));
+
+        assertEquals(ErrorCode.CONFLICT, e.getErrorCode());
+        assertTrue(e.getMessage().contains("工作区已清理"), e.getMessage());
+        assertTrue(e.getMessage().contains("请新建会话"), e.getMessage());
+        assertEquals(0, launches.get(), "已清理工作区不得静默重建");
+        assertEquals(SessionState.FAILED.name(), ent.getStatus());
+        assertThrows(DevMindException.class, () -> service.subscribe(ent.getId(), ev -> { }),
+                "拒绝 resume 不得遗留 runtime");
     }
 
     @Test

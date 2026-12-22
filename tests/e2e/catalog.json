@@ -243,6 +243,13 @@
       "cap": "CAP-34"
     },
     {
+      "id": "regression.session-recovery-released-workspace-resume-conflict",
+      "test": "Regression.test_session_recovery_released_workspace_resume_conflict",
+      "suite": "regression",
+      "owner": "session",
+      "cap": "CAP-34"
+    },
+    {
       "id": "regression.session-create-attachments-in-view",
       "test": "Regression.test_session_create_attachments_in_view",
       "suite": "regression",

@@ -2570,6 +2570,70 @@ time.sleep(90)
         api.request("POST", route + "/finish")
         self._cap109_wait_status(sid, ("DONE",), timeout=30)
 
+    def test_session_recovery_released_workspace_resume_conflict(self):
+        """CAP-34：release 删除 worktree 后继续对话明确 409，不重建空目录冒充原现场。"""
+        name = "e2e-released-" + uuid.uuid4().hex[:8]
+        origin = self.workspace / (name + ".git")
+        source = self.workspace / name
+
+        def git(cwd, *args):
+            return subprocess.check_output([
+                "git", "-c", "user.name=E2E Fixture", "-c", "user.email=e2e@devmind.local",
+                "-c", "commit.gpgsign=false", *args], cwd=cwd, stderr=subprocess.STDOUT).strip()
+
+        git(self.workspace, "init", "--bare", "--initial-branch=main", str(origin))
+        git(self.workspace, "init", "--initial-branch=main", str(source))
+        (source / "README.md").write_text("released workspace fixture\n", encoding="utf-8")
+        git(source, "add", "README.md")
+        git(source, "commit", "-m", "initial fixture")
+        git(source, "push", origin.as_uri(), "main")
+        project = self.api.request("POST", "/projects", {
+            "name": name, "sourceType": "CLONE", "remoteUrl": origin.as_uri(), "defaultBranch": "main"})
+        project_id = str(project["id"])
+        self.addCleanup(self.api.request, "DELETE", f"/projects/{project_id}")
+        deadline = time.monotonic() + 45
+        while True:
+            project = self.api.request("GET", f"/projects/{project_id}")
+            if project["cloneStatus"] == "READY":
+                break
+            self.assertLess(time.monotonic(), deadline, "测试仓库未就绪")
+            time.sleep(0.2)
+
+        # 固定工作区需要协议 v10+；Go fixture 通过 execShell 配置上报完整协议能力。
+        node_id = self._cap104_start_runner(name, go_chat=True, shell_exec=True)
+        session = self.api.request("POST", "/sessions", {
+            "projectId": project_id, "agentNodeId": node_id, "taskSpec": name})
+        sid = session["id"]
+        route = f"/sessions/{sid}"
+        state = {"deleted": False}
+
+        def cleanup_session():
+            if not state["deleted"]:
+                self.api.request("DELETE", route)
+                state["deleted"] = True
+
+        self.addCleanup(cleanup_session)
+        deadline = time.monotonic() + 45
+        while True:
+            events = self.api.request("GET", route + "/events?afterSeq=-1")
+            if any(ev["type"] == "assistant" and name in (ev.get("content") or "") for ev in events):
+                break
+            self.assertLess(time.monotonic(), deadline, "固定工作区会话未产生历史")
+            time.sleep(0.2)
+        self.assertEqual("OPEN", self.api.request("GET", route)["workspaceState"])
+        self.api.request("POST", route + "/finish")
+        self._cap109_wait_status(sid, ("DONE",), timeout=30)
+        self.assertTrue(self.api.request("DELETE", route + "/workspace")["ok"])
+        released = self.api.request("GET", route)
+        self.assertEqual("RELEASED", released["workspaceState"])
+        self.api.request("POST", route + "/resume", expected=409)
+        after = self.api.request("GET", route)
+        self.assertEqual("DONE", after["status"])
+        self.assertEqual("RELEASED", after["workspaceState"])
+        # 拒绝后没有遗留 runtime 或新工作区，原删除会话清理路径仍可用。
+        self.api.request("DELETE", route)
+        state["deleted"] = True
+
     def test_session_create_attachments_in_view(self):
         # CAP-68 FR-07 补充：创建附带附件要随 SessionView 回显（开场任务气泡的数据源），
         # 列表预览版同样下发；已删附件的条目不出现在视图里（raw 链接必 404，展示无意义）。

@@ -1009,6 +1009,11 @@ public class SessionManagerService {
             throw new DevMindException(ErrorCode.CONFLICT,
                     "该会话缺少 CLI 会话记录（历史数据），无法继续对话");
         }
+        // release 已删除 worktree 和本地分支，未推送内容不可恢复；不能把新建目录冒充原现场。
+        if (SessionEntity.WORKSPACE_RELEASED.equals(ent.getWorkspaceState())) {
+            throw new DevMindException(ErrorCode.CONFLICT,
+                    "工作区已清理，原工作区内容已删除，无法继续对话；请新建会话");
+        }
         runtimes.remove(id);
         // 恢复用创建时持久化的权限模式（老记录无值回退全局默认）
         String pm = ent.getPermissionMode() != null && !ent.getPermissionMode().isBlank()
