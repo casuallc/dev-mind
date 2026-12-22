@@ -1,7 +1,8 @@
 // CAP-02 项目列表视图（项目管理聚合页的「项目」tab）：表格 + 新建/编辑（ProjectFormDrawer）+ 居中确认删除。
 // 外壳 Card / extra 按钮在 AdminProjectsHub（refreshTick/createTick/onboardTick 驱动）。
+// CAP-62：行内「成员」按钮开 Drawer 复用 ProjectMembersCard（成员/角色/可见性管理），并增可见性列。
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { Alert, Button, Input, Modal, Select, Space, Tag, Tooltip, Typography, message } from 'antd'
+import { Alert, Button, Drawer, Input, Modal, Select, Space, Tag, Tooltip, Typography, message } from 'antd'
 import type { ColumnsType } from 'antd/es/table'
 import { useNavigate } from 'react-router-dom'
 import { deleteProject, listProjects } from '../api'
@@ -9,6 +10,7 @@ import { onboardProject } from '../../open-api/api'
 import { listAgentNodes } from '../../agent/api'
 import type { AgentNode } from '../../agent/types'
 import ProjectFormDrawer from '../components/ProjectFormDrawer'
+import ProjectMembersCard from '../components/ProjectMembersCard'
 import { CLONE_STATUS_COLOR } from '../components/CloneLogDrawer'
 import type { Project } from '../types'
 import { fmtTime } from '../../../shared/utils/format'
@@ -42,6 +44,8 @@ export default function ProjectsView({
   const [keyword, setKeyword] = useState('')
   const [editOpen, setEditOpen] = useState(false)
   const [editing, setEditing] = useState<Project | null>(null)
+  // CAP-62：成员管理 Drawer（复用项目概览的 ProjectMembersCard）
+  const [membersOf, setMembersOf] = useState<Project | null>(null)
   // CAP-20 AI 智能接入
   const [onboardOpen, setOnboardOpen] = useState(false)
   const [onboardDesc, setOnboardDesc] = useState('')
@@ -189,6 +193,13 @@ export default function ProjectsView({
       },
     },
     {
+      title: '可见性',
+      dataIndex: 'visibility',
+      width: 80,
+      render: (v?: string) =>
+        v === 'PRIVATE' ? <Tag color="orange">私有</Tag> : <Tag color="green">公开</Tag>,
+    },
+    {
       title: '摘要',
       dataIndex: 'summaryGeneratedAt',
       width: 140,
@@ -197,12 +208,18 @@ export default function ProjectsView({
     {
       title: '操作',
       key: 'action',
-      width: 200,
+      width: 260,
       render: (_, r) => (
         <Space size={4}>
           <Button size="small" onClick={() => navigate(`/admin/projects/${r.id}`)}>
             设置
           </Button>
+          {/* CAP-62：成员/角色/可见性管理（WORKLOG 空间成员锁定，后端同样拒绝） */}
+          {r.kind !== 'WORKLOG' && (
+            <Button size="small" onClick={() => setMembersOf(r)}>
+              成员
+            </Button>
+          )}
           {canEditProject && (
             <Button size="small" onClick={() => openEdit(r)}>
               编辑
@@ -269,6 +286,19 @@ export default function ProjectsView({
           load()
         }}
       />
+
+      {/* CAP-62：成员管理 Drawer；可见性切换后刷新列表（可见性列） */}
+      <Drawer
+        title={membersOf ? `成员管理 · ${membersOf.name}` : ''}
+        width={760}
+        open={membersOf != null}
+        onClose={() => setMembersOf(null)}
+        destroyOnHidden
+      >
+        {membersOf && (
+          <ProjectMembersCard project={membersOf} onProjectReload={() => load()} />
+        )}
+      </Drawer>
 
       <Modal
         title="AI 智能接入"
