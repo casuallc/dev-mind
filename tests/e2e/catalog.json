@@ -264,6 +264,27 @@
       "cap": "CAP-108"
     },
     {
+      "id": "regression.private-project-membership-lifecycle",
+      "test": "Regression.test_private_project_membership_lifecycle",
+      "suite": "regression",
+      "owner": "project",
+      "cap": "CAP-62"
+    },
+    {
+      "id": "regression.public-project-non-member-readonly",
+      "test": "Regression.test_public_project_non_member_readonly",
+      "suite": "regression",
+      "owner": "project",
+      "cap": "CAP-62"
+    },
+    {
+      "id": "regression.targeted-notification-cross-user-hidden",
+      "test": "Regression.test_targeted_notification_cross_user_hidden",
+      "suite": "regression",
+      "owner": "auth",
+      "cap": "CAP-62"
+    },
+    {
       "id": "regression.security-scan-pipeline",
       "test": "Regression.test_security_scan_pipeline",
       "suite": "regression",

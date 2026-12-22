@@ -2821,6 +2821,110 @@ time.sleep(90)
             "workDate": "2026-11-04", "title": "viewer 条目", "entryType": "DEV",
             "hours": 1.0}, expected=403)
         self.assertIn("items", client.request("GET", own_reqs))
+
+    # ---------------- CAP-62 数据权限：项目归属闭环 / 非成员只读 / 定向通知 ----------------
+
+    def _cap62_user(self, tag, menu_keys):
+        """造 DEVELOPER 底子用户并按需授予 ACTION，返回 (username, 已登录 client)。"""
+        from support import Api
+        code = "E2E_" + uuid.uuid4().hex[:8].upper()
+        role = self.api.request("POST", "/auth/roles", {"code": code.lower(),
+                                                       "name": "E2E 数据权限-" + tag,
+                                                       "description": "临时角色", "baseRole": "DEVELOPER"})
+        self.assertEqual(code, role["code"])
+        self.addCleanup(self._ensure_role_absent, code)
+        username = "e2e-dp-" + tag + "-" + uuid.uuid4().hex[:8]
+        password = "e2e-" + uuid.uuid4().hex
+        self.api.request("POST", "/auth/users", {"username": username, "password": password,
+                                                 "role": code})
+        self.addCleanup(self._ensure_user_absent, username)
+        if menu_keys:
+            self.api.request("PUT", "/auth/menus/grants", {"role": code, "menuKeys": menu_keys})
+        client = Api(self.api.base)
+        client.login(username, password)
+        return username, client
+
+    def _cap62_project(self, tag):
+        path = self.workspace / ("project-" + uuid.uuid4().hex)
+        path.mkdir()
+        subprocess.run(["git", "init", "--initial-branch=master", str(path)],
+                       check=True, capture_output=True)
+        project = self.api.request("POST", "/projects", {
+            "name": "e2e-dp-" + tag + "-" + uuid.uuid4().hex[:6], "path": path.as_posix(),
+            "defaultBranch": "master", "tags": ["e2e"], "status": "ACTIVE"})
+        self.addCleanup(self.api.request, "DELETE", "/projects/" + project["id"])
+        return project["id"]
+
+    def test_private_project_membership_lifecycle(self):
+        # CAP-62 FR-02/03 私有项目闭环：非成员列表不可见、详情与写一律 404（不暴露存在性）；
+        # 加成员后可见可写（writable 标记翻转，FR-05 的数据源），移除成员后重新隐身。
+        username, client = self._cap62_user("priv", ["project.requirements.action.create"])
+        pid = self._cap62_project("private")
+        self.api.request("PUT", f"/projects/{pid}/visibility", {"visibility": "PRIVATE"})
+        self.assertEqual("PRIVATE", self.api.request("GET", f"/projects/{pid}")["visibility"])
+
+        self.assertNotIn(pid, {p["id"] for p in client.request("GET", "/projects")})
+        client.request("GET", f"/projects/{pid}", expected=404)
+        client.request("POST", f"/projects/{pid}/requirements",
+                       {"title": "非成员写私有项目"}, expected=404)
+
+        self.api.request("POST", f"/projects/{pid}/members", {"username": username})
+        self.assertIn(pid, {p["id"] for p in client.request("GET", "/projects")})
+        detail = client.request("GET", f"/projects/{pid}")
+        self.assertEqual("PRIVATE", detail["visibility"])
+        self.assertTrue(detail["writable"], "成员视图 writable 应为 true")
+        req = client.request("POST", f"/projects/{pid}/requirements", {"title": "成员可写"})
+        self.assertEqual("REQ-1", req["code"])
+
+        self.api.request("DELETE", f"/projects/{pid}/members/{username}")
+        client.request("GET", f"/projects/{pid}", expected=404)
+        self.assertNotIn(pid, {p["id"] for p in client.request("GET", "/projects")})
+
+    def test_public_project_non_member_readonly(self):
+        # CAP-62 FR-03/05：PUBLIC 项目非成员可读（writable=false）不可写——
+        # 写操作 403 且带「联系项目 OWNER 添加成员」引导；成员管理面对非成员同样关闭。
+        username, client = self._cap62_user("pub", ["project.requirements.action.create"])
+        pid = self._cap62_project("public")
+        self.assertEqual("PUBLIC", self.api.request("GET", f"/projects/{pid}")["visibility"])
+
+        detail = client.request("GET", f"/projects/{pid}")
+        self.assertFalse(detail["writable"], "非成员视图 writable 应为 false")
+        self.assertIn(pid, {p["id"] for p in client.request("GET", "/projects")})
+        self.assertIn("items", client.request("GET", f"/projects/{pid}/requirements"))
+        err = client.request("POST", f"/projects/{pid}/requirements",
+                             {"title": "非成员写公开项目"}, expected=403)
+        self.assertIn("仅项目成员可写", err["message"])
+        client.request("POST", f"/projects/{pid}/members",
+                       {"username": username}, expected=403)
+
+    def test_targeted_notification_cross_user_hidden(self):
+        # CAP-62 FR-04 + CAP-108 M2 OWNER_ONLY：成员变更发定向站内信（仅当事人可见）；
+        # 他人（含 ADMIN，OWNER_ONLY 不因 ADMIN 扩展）标读一律 404，本人可标读。
+        username, client = self._cap62_user("notice", [])
+        pid = self._cap62_project("notice")
+        self.api.request("POST", f"/projects/{pid}/members", {"username": username})
+
+        deadline = time.monotonic() + 15
+        note = None
+        while note is None:
+            notes = client.request("GET", "/notifications")
+            hits = [n for n in notes if n.get("recipient") == username
+                    and "你已加入项目" in (n.get("title") or "")]
+            if hits:
+                note = hits[0]
+                break
+            self.assertLess(time.monotonic(), deadline, "成员变更定向通知未送达当事人")
+            time.sleep(0.5)
+        self.assertEqual(pid + ":" + username, note["entityId"])
+
+        self.assertNotIn(note["id"],
+                         {n["id"] for n in self.api.request("GET", "/notifications")})
+        self.api.request("POST", f"/notifications/{note['id']}/read", expected=404)
+
+        client.request("POST", f"/notifications/{note['id']}/read")
+        after = next(n for n in client.request("GET", "/notifications") if n["id"] == note["id"])
+        self.assertIsNotNone(after["readAt"])
+
     # ---------------- CAP-66 安全扫描（mock 引擎 + 真 runner + 真上传链路） ----------------
 
     def _sec_start_runner(self, name, project_id, work_dir, bin_dirs):
