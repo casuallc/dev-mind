@@ -2,7 +2,10 @@ package com.devmind.test.service;
 
 import com.devmind.auth.IdentityService;
 import com.devmind.common.audit.AuditService;
+import com.devmind.common.authz.AuthorizationService;
+import com.devmind.common.authz.ResourceTarget;
 import com.devmind.common.exception.DevMindException;
+import com.devmind.common.authz.ExecutionContextHolder;
 import com.devmind.common.exception.ErrorCode;
 import com.devmind.project.EnvironmentService;
 import com.devmind.project.ProjectService;
@@ -54,12 +57,13 @@ public class TestPlanService {
     private final IdentityService identityService;
     private final AuditService auditService;
     private final ObjectMapper mapper;
+    private final AuthorizationService authz;
 
     public TestPlanService(TestPlanRepository repo, TestPlanItemRepository itemRepo,
                            TestCaseRepository caseRepo, TestCaseVersionRepository versionRepo,
                            TestSuiteRepository suiteRepo, ProjectService projectService,
                            EnvironmentService environmentService, IdentityService identityService,
-                           AuditService auditService, ObjectMapper mapper) {
+                           AuditService auditService, ObjectMapper mapper, AuthorizationService authz) {
         this.repo = repo;
         this.itemRepo = itemRepo;
         this.caseRepo = caseRepo;
@@ -70,9 +74,27 @@ public class TestPlanService {
         this.identityService = identityService;
         this.auditService = auditService;
         this.mapper = mapper;
+        this.authz = authz;
+    }
+
+    /** CAP-108 M2 软边界：有上下文 → require；无上下文（内部异步/机器人）→ 跳过。 */
+    private void requireIfContext(String operationId, ResourceTarget target) {
+        if (authz != null && ExecutionContextHolder.current().isPresent()) {
+            authz.require(operationId, target);
+        }
+    }
+
+    /** 实例级操作：按方案真实归属项目反查（不信前端传入）。 */
+    private void requirePlanOp(String operationId, TestPlanEntity p) {
+        if (p.getProjectId() == null || p.getProjectId().isBlank()) {
+            return;
+        }
+        requireIfContext(operationId,
+                ResourceTarget.inProject("TEST_PLAN", String.valueOf(p.getId()), p.getProjectId()));
     }
 
     public List<TestPlanView> list(String projectId, Boolean templateOnly, String keyword) {
+        requireIfContext("test.read", ResourceTarget.project(projectId));
         projectService.requireProject(projectId);
         List<TestPlanEntity> plans = Boolean.TRUE.equals(templateOnly)
                 ? repo.findByProjectIdAndIsTemplateOrderByUpdatedAtDesc(projectId, true)
@@ -85,7 +107,9 @@ public class TestPlanService {
     }
 
     public TestPlanView get(Long id) {
-        return toView(require(id));
+        TestPlanEntity p = require(id);
+        requirePlanOp("test.read", p);
+        return toView(p);
     }
 
     public TestPlanEntity require(Long id) {
@@ -95,6 +119,7 @@ public class TestPlanService {
 
     @Transactional
     public TestPlanView create(String projectId, TestPlanRequest req) {
+        requireIfContext("test.plan.manage", ResourceTarget.project(projectId));
         projectService.requireProject(projectId);
         TestPlanEntity p = new TestPlanEntity();
         p.setProjectId(projectId);
@@ -112,6 +137,7 @@ public class TestPlanService {
     @Transactional
     public TestPlanView update(Long id, TestPlanRequest req) {
         TestPlanEntity p = require(id);
+        requirePlanOp("test.plan.manage", p);
         int version = p.getPlanVersion() == null ? 1 : p.getPlanVersion();
         p.setPlanVersion(version + 1);
         List<TestPlanItemEntity> previousItems = itemsOf(id);
@@ -128,6 +154,7 @@ public class TestPlanService {
     @Transactional
     public TestPlanView copy(Long id, TestPlanRequest req) {
         TestPlanEntity src = require(id);
+        requirePlanOp("test.plan.manage", src);
         TestPlanRequest override = req == null ? null : req;
         TestPlanEntity p = new TestPlanEntity();
         p.setProjectId(src.getProjectId());
@@ -156,6 +183,7 @@ public class TestPlanService {
     @Transactional
     public void delete(Long id) {
         TestPlanEntity p = require(id);
+        requirePlanOp("test.plan.manage", p);
         itemRepo.deleteByPlanId(id);
         repo.delete(p);
         auditService.record("test", "plan.delete", identityService.currentActor(), p.getProjectId(), true,

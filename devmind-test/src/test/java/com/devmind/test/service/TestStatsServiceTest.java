@@ -39,7 +39,7 @@ class TestStatsServiceTest {
         when(environmentService.list("p1")).thenReturn(List.of());
         service = new TestStatsService(mock(ProjectService.class), environmentService,
                 runRepo, mock(TestPlanRunRepository.class), resultRepo,
-                mock(TestCaseRepository.class));
+                mock(TestCaseRepository.class), null);
     }
 
     @Test

@@ -72,7 +72,7 @@ class EvidenceChainTest {
         });
         props = new TestEvidenceProperties();
         props.setRootDir(root.toString());
-        service = new EvidenceService(repo, props);
+        service = new EvidenceService(repo, props, null, null);
     }
 
     @Test

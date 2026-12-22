@@ -52,7 +52,7 @@ class TestPlanSnapshotTest {
         service = new TestPlanService(planRepo, itemRepo, caseRepo,
                 mock(TestCaseVersionRepository.class), mock(TestSuiteRepository.class),
                 mock(ProjectService.class), mock(EnvironmentService.class),
-                mock(IdentityService.class), mock(AuditService.class), new ObjectMapper());
+                mock(IdentityService.class), mock(AuditService.class), new ObjectMapper(), null);
     }
 
     @Test

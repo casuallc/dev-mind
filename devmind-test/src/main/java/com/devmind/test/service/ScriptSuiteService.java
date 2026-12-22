@@ -10,6 +10,9 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import tools.jackson.databind.ObjectMapper;
 
+import com.devmind.common.authz.AuthorizationService;
+import com.devmind.common.authz.ExecutionContextHolder;
+import com.devmind.common.authz.ResourceTarget;
 import com.devmind.common.exception.DevMindException;
 import com.devmind.common.exception.ErrorCode;
 import com.devmind.project.ProjectService;
@@ -42,11 +45,30 @@ public class ScriptSuiteService {
     private final TestSuiteRepository suiteRepo;
     private final ProjectService projectService;
     private final ObjectMapper mapper;
+    private final AuthorizationService authz;
 
-    public ScriptSuiteService(TestSuiteRepository suiteRepo, ProjectService projectService, ObjectMapper mapper) {
+    public ScriptSuiteService(TestSuiteRepository suiteRepo, ProjectService projectService,
+                              ObjectMapper mapper, AuthorizationService authz) {
         this.suiteRepo = suiteRepo;
         this.projectService = projectService;
         this.mapper = mapper;
+        this.authz = authz;
+    }
+
+    /** CAP-108 M2 软边界：有上下文 → require；无上下文（内部异步/机器人）→ 跳过。 */
+    private void requireIfContext(String operationId, ResourceTarget target) {
+        if (authz != null && ExecutionContextHolder.current().isPresent()) {
+            authz.require(operationId, target);
+        }
+    }
+
+    /** 实例级操作：按套件真实归属项目反查。 */
+    private void requireSuiteOp(String operationId, TestSuiteEntity e) {
+        if (e.getProjectId() == null || e.getProjectId().isBlank()) {
+            return;
+        }
+        requireIfContext(operationId,
+                ResourceTarget.inProject("TEST_SUITE", String.valueOf(e.getId()), e.getProjectId()));
     }
 
     /** 项目绑定的脚本套件列表（强制项目口径，无全局列表） */
@@ -54,16 +76,20 @@ public class ScriptSuiteService {
         if (projectId == null || projectId.isBlank()) {
             throw new DevMindException(ErrorCode.BAD_REQUEST, "projectId 必填（脚本套件强制绑定项目）");
         }
+        requireIfContext("test.read", ResourceTarget.project(projectId.strip()));
         return suiteRepo.findByProjectIdAndKindOrderByCreatedAtDesc(projectId.strip(), "script")
                 .stream().map(this::toView).toList();
     }
 
     public ScriptSuiteView get(Long id) {
-        return toView(require(id));
+        TestSuiteEntity e = require(id);
+        requireSuiteOp("test.read", e);
+        return toView(e);
     }
 
     public ScriptSuiteView create(ScriptSuiteRequest req) {
         validate(req);
+        requireIfContext("test.suite.manage", ResourceTarget.project(req.projectId().strip()));
         TestSuiteEntity e = new TestSuiteEntity();
         apply(e, req, null);
         e.setKind("script");
@@ -76,6 +102,7 @@ public class ScriptSuiteService {
 
     public ScriptSuiteView update(Long id, ScriptSuiteRequest req) {
         TestSuiteEntity e = require(id);
+        requireSuiteOp("test.suite.manage", e);
         validate(req);
         apply(e, req, e.getEnvJson());
         suiteRepo.save(e);
@@ -85,6 +112,7 @@ public class ScriptSuiteService {
     @Transactional
     public void delete(Long id) {
         TestSuiteEntity e = require(id);
+        requireSuiteOp("test.suite.manage", e);
         suiteRepo.delete(e);
         log.info("CAP-69 删除脚本套件: id={} name={}", id, e.getName());
     }

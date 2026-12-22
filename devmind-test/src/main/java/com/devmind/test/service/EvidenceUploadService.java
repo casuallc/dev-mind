@@ -1,6 +1,9 @@
 package com.devmind.test.service;
 
 import com.devmind.common.audit.AuditService;
+import com.devmind.common.authz.AuthorizationService;
+import com.devmind.common.authz.ExecutionContextHolder;
+import com.devmind.common.authz.ResourceTarget;
 import com.devmind.common.exception.DevMindException;
 import com.devmind.common.exception.ErrorCode;
 import com.devmind.test.config.TestEvidenceProperties;
@@ -48,21 +51,41 @@ public class EvidenceUploadService {
     private final TestCaseResultRepository resultRepo;
     private final TestEvidenceProperties props;
     private final AuditService auditService;
+    private final AuthorizationService authz;
     private final Map<Long, AtomicInteger> uploads = new ConcurrentHashMap<>();
 
     public EvidenceUploadService(EvidenceUploadTokenService tokenService, EvidenceService evidenceService,
                                  TestRunRepository runRepo, TestCaseResultRepository resultRepo,
-                                 TestEvidenceProperties props, AuditService auditService) {
+                                 TestEvidenceProperties props, AuditService auditService,
+                                 AuthorizationService authz) {
         this.tokenService = tokenService;
         this.evidenceService = evidenceService;
         this.runRepo = runRepo;
         this.resultRepo = resultRepo;
         this.props = props;
         this.auditService = auditService;
+        this.authz = authz;
+    }
+
+    /** CAP-108 M2 软边界：有上下文 → require；无上下文（token 免登录上传等）→ 跳过。 */
+    private void requireIfContext(String operationId, ResourceTarget target) {
+        if (authz != null && ExecutionContextHolder.current().isPresent()) {
+            authz.require(operationId, target);
+        }
+    }
+
+    /** 证据写操作：经运行反查真实归属项目（不信前端传入）。 */
+    private void requireRunWrite(TestRunEntity run) {
+        if (run.getProjectId() == null || run.getProjectId().isBlank()) {
+            return;
+        }
+        requireIfContext("test.evidence.export",
+                ResourceTarget.inProject("TEST_RUN", String.valueOf(run.getId()), run.getProjectId()));
     }
 
     public EvidenceTokenView issue(Long runId, EvidenceTokenRequest req) {
         TestRunEntity run = requireRun(runId);
+        requireRunWrite(run);
         Long resultId = req == null ? null : req.resultId();
         if (resultId != null) {
             TestCaseResultEntity result = resultRepo.findById(resultId)
@@ -88,6 +111,7 @@ public class EvidenceUploadService {
                                    String requestNodeId, Long requestResultId) {
         TestRunEntity run = requireRun(runId);
         EvidenceUploadTokenService.TokenInfo info = tokenService.consume(token, runId);
+        requireRunWrite(run);
         if (file == null || file.isEmpty()) {
             throw new DevMindException(ErrorCode.BAD_REQUEST, "证据文件为空");
         }

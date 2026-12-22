@@ -64,7 +64,7 @@ class TestAssetImportTest {
             return e;
         });
         service = new TestAssetService(repo, suiteRepo, caseRepo, projectService, identityService, props,
-                mock(AuditService.class));
+                mock(AuditService.class), null);
     }
 
     private byte[] zip(String... entries) throws IOException {

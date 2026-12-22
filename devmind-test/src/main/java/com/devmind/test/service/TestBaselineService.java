@@ -2,6 +2,9 @@ package com.devmind.test.service;
 
 import com.devmind.auth.IdentityService;
 import com.devmind.common.audit.AuditService;
+import com.devmind.common.authz.AuthorizationService;
+import com.devmind.common.authz.ExecutionContextHolder;
+import com.devmind.common.authz.ResourceTarget;
 import com.devmind.common.exception.DevMindException;
 import com.devmind.common.exception.ErrorCode;
 import com.devmind.project.ProjectService;
@@ -34,19 +37,38 @@ public class TestBaselineService {
     private final IdentityService identityService;
     private final AuditService auditService;
     private final ObjectMapper mapper;
+    private final AuthorizationService authz;
 
     public TestBaselineService(TestBaselineRepository repo, TestPlanRunService planRunService,
                                ProjectService projectService, IdentityService identityService,
-                               AuditService auditService, ObjectMapper mapper) {
+                               AuditService auditService, ObjectMapper mapper, AuthorizationService authz) {
         this.repo = repo;
         this.planRunService = planRunService;
         this.projectService = projectService;
         this.identityService = identityService;
         this.auditService = auditService;
         this.mapper = mapper;
+        this.authz = authz;
+    }
+
+    /** CAP-108 M2 软边界：有上下文 → require；无上下文（内部异步/机器人）→ 跳过。 */
+    private void requireIfContext(String operationId, ResourceTarget target) {
+        if (authz != null && ExecutionContextHolder.current().isPresent()) {
+            authz.require(operationId, target);
+        }
+    }
+
+    /** 实例级操作：按基线真实归属项目反查。 */
+    private void requireBaselineOp(String operationId, TestBaselineEntity b) {
+        if (b.getProjectId() == null || b.getProjectId().isBlank()) {
+            return;
+        }
+        requireIfContext(operationId,
+                ResourceTarget.inProject("TEST_BASELINE", String.valueOf(b.getId()), b.getProjectId()));
     }
 
     public List<TestBaselineView> list(String projectId, Long planId) {
+        requireIfContext("test.read", ResourceTarget.project(projectId));
         projectService.requireProject(projectId);
         return repo.findByProjectIdOrderByCreatedAtDesc(projectId).stream()
                 .filter(b -> planId == null || planId.equals(b.getPlanId()))
@@ -54,7 +76,9 @@ public class TestBaselineService {
     }
 
     public TestBaselineView get(Long id) {
-        return toView(require(id));
+        TestBaselineEntity b = require(id);
+        requireBaselineOp("test.read", b);
+        return toView(b);
     }
 
     public TestBaselineEntity require(Long id) {
@@ -65,6 +89,10 @@ public class TestBaselineService {
     @Transactional
     public TestBaselineView create(Long planRunId, String name, String productVersion) {
         TestPlanRunEntity pr = planRunService.require(planRunId);
+        if (pr.getProjectId() != null && !pr.getProjectId().isBlank()) {
+            requireIfContext("test.baseline.manage",
+                    ResourceTarget.inProject("TEST_PLAN_RUN", String.valueOf(planRunId), pr.getProjectId()));
+        }
         if (TestPlanRunEntity.RUNNING.equals(pr.getStatus()) || TestPlanRunEntity.QUEUED.equals(pr.getStatus())) {
             throw new DevMindException(ErrorCode.CONFLICT, "方案运行未结束，不能创建基线");
         }
@@ -94,6 +122,7 @@ public class TestBaselineService {
     @Transactional
     public void delete(Long id) {
         TestBaselineEntity b = require(id);
+        requireBaselineOp("test.baseline.manage", b);
         repo.delete(b);
         auditService.record("test", "baseline.delete", identityService.currentActor(), b.getProjectId(), true,
                 "基线 #" + id + " " + b.getName());
@@ -102,6 +131,7 @@ public class TestBaselineService {
     /** 基线 vs 指定方案运行：新增失败/已修复/持续失败/新增/移除用例 + 通过率与耗时变化。 */
     public BaselineComparison compare(Long baselineId, Long planRunId) {
         TestBaselineEntity b = require(baselineId);
+        requireBaselineOp("test.read", b);
         TestPlanRunEntity pr = planRunService.require(planRunId);
         if (!b.getProjectId().equals(pr.getProjectId())) {
             throw new DevMindException(ErrorCode.BAD_REQUEST, "基线与方案运行不属于同一项目");

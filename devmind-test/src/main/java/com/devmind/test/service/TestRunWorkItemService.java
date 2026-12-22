@@ -2,6 +2,9 @@ package com.devmind.test.service;
 
 import com.devmind.auth.IdentityService;
 import com.devmind.common.audit.AuditService;
+import com.devmind.common.authz.AuthorizationService;
+import com.devmind.common.authz.ExecutionContextHolder;
+import com.devmind.common.authz.ResourceTarget;
 import com.devmind.common.exception.DevMindException;
 import com.devmind.common.exception.ErrorCode;
 import com.devmind.project.ProjectService;
@@ -33,11 +36,12 @@ public class TestRunWorkItemService {
     private final ProjectService projectService;
     private final IdentityService identityService;
     private final AuditService auditService;
+    private final AuthorizationService authz;
 
     public TestRunWorkItemService(TestRunRepository runRepo, TestCaseResultRepository resultRepo,
                                   TestEvidenceRepository evidenceRepo, WorkItemService workItemService,
                                   ProjectService projectService, IdentityService identityService,
-                                  AuditService auditService) {
+                                  AuditService auditService, AuthorizationService authz) {
         this.runRepo = runRepo;
         this.resultRepo = resultRepo;
         this.evidenceRepo = evidenceRepo;
@@ -45,12 +49,24 @@ public class TestRunWorkItemService {
         this.projectService = projectService;
         this.identityService = identityService;
         this.auditService = auditService;
+        this.authz = authz;
+    }
+
+    /** CAP-108 M2 软边界：有上下文 → require；无上下文（内部异步/机器人）→ 跳过。 */
+    private void requireIfContext(String operationId, ResourceTarget target) {
+        if (authz != null && ExecutionContextHolder.current().isPresent()) {
+            authz.require(operationId, target);
+        }
     }
 
     @Transactional
     public WorkItemView create(Long runId, TestRunWorkItemRequest req) {
         TestRunEntity run = runRepo.findById(runId)
                 .orElseThrow(() -> new DevMindException(ErrorCode.NOT_FOUND, "测试运行不存在: " + runId));
+        if (run.getProjectId() != null && !run.getProjectId().isBlank()) {
+            requireIfContext("test.run.manage",
+                    ResourceTarget.inProject("TEST_RUN", String.valueOf(runId), run.getProjectId()));
+        }
         projectService.requireProject(run.getProjectId());
         if (req == null || req.resultId() == null) {
             throw new DevMindException(ErrorCode.BAD_REQUEST, "resultId 必填");

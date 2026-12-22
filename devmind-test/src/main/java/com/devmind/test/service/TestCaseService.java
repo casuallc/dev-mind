@@ -2,6 +2,9 @@ package com.devmind.test.service;
 
 import com.devmind.auth.IdentityService;
 import com.devmind.common.audit.AuditService;
+import com.devmind.common.authz.AuthorizationService;
+import com.devmind.common.authz.ExecutionContextHolder;
+import com.devmind.common.authz.ResourceTarget;
 import com.devmind.common.exception.DevMindException;
 import com.devmind.common.exception.ErrorCode;
 import com.devmind.common.program.ProgramContract;
@@ -55,11 +58,12 @@ public class TestCaseService {
     private final IdentityService identityService;
     private final ObjectMapper mapper;
     private final AuditService auditService;
+    private final AuthorizationService authz;
 
     public TestCaseService(TestCaseRepository caseRepo, TestCaseVersionRepository versionRepo,
                            TestSuiteRepository suiteRepo, TestAssetRepository assetRepo,
                            ProjectService projectService, IdentityService identityService,
-                           ObjectMapper mapper, AuditService auditService) {
+                           ObjectMapper mapper, AuditService auditService, AuthorizationService authz) {
         this.caseRepo = caseRepo;
         this.versionRepo = versionRepo;
         this.suiteRepo = suiteRepo;
@@ -68,10 +72,29 @@ public class TestCaseService {
         this.identityService = identityService;
         this.mapper = mapper;
         this.auditService = auditService;
+        this.authz = authz;
+    }
+
+    /** CAP-108 M2 软边界：有上下文 → require；无上下文（内部异步/机器人）→ 跳过。 */
+    private void requireIfContext(String operationId, ResourceTarget target) {
+        if (authz != null && ExecutionContextHolder.current().isPresent()) {
+            authz.require(operationId, target);
+        }
+    }
+
+    /** 实例级操作：经套件反查真实归属项目（不信前端传入）。 */
+    private void requireCaseOp(String operationId, TestCaseEntity e) {
+        String projectId = projectIdOf(e);
+        if (projectId == null || projectId.isBlank()) {
+            return;
+        }
+        requireIfContext(operationId,
+                ResourceTarget.inProject("TEST_CASE", String.valueOf(e.getId()), projectId));
     }
 
     public List<TestCaseView> search(String projectId, Long suiteId, Long moduleId, String type,
                                      String reviewStatus, String keyword, String tags) {
+        requireIfContext("test.read", ResourceTarget.project(projectId));
         projectService.requireProject(projectId);
         return caseRepo.search(projectId.trim(), suiteId, moduleId, normalizeOrNull(type),
                         normalizeOrNull(reviewStatus), blankToNull(keyword), blankToNull(tags))
@@ -79,7 +102,9 @@ public class TestCaseService {
     }
 
     public TestCaseView get(Long id) {
-        return toView(require(id));
+        TestCaseEntity e = require(id);
+        requireCaseOp("test.read", e);
+        return toView(e);
     }
 
     @Transactional
@@ -89,6 +114,8 @@ public class TestCaseService {
         if (projectId == null || projectId.isBlank()) {
             throw new DevMindException(ErrorCode.BAD_REQUEST, "脚本套件不支持用例编排");
         }
+        requireIfContext("test.case.manage",
+                ResourceTarget.inProject("TEST_SUITE", String.valueOf(suiteId), projectId));
         CaseSpec spec = requireSpec(req);
         String caseKey = blankToNull(spec.caseKey());
         if (caseKey == null) {
@@ -118,6 +145,7 @@ public class TestCaseService {
     @Transactional
     public CaseSaveResult update(Long id, TestCaseSaveRequest req) {
         TestCaseEntity e = require(id);
+        requireCaseOp("test.case.manage", e);
         TestSuiteEntity suite = requireSuite(e.getSuiteId());
         String projectId = suite.getProjectId();
         CaseSpec spec = requireSpec(req);
@@ -161,6 +189,7 @@ public class TestCaseService {
     @Transactional
     public TestCaseView review(Long id, CaseReviewRequest req) {
         TestCaseEntity e = require(id);
+        requireCaseOp("test.case.review", e);
         String status = normalizeOrNull(req == null ? null : req.reviewStatus());
         if (!REVIEW_APPROVED.equals(status) && !REVIEW_DEPRECATED.equals(status)) {
             throw new DevMindException(ErrorCode.BAD_REQUEST, "评审状态只能是 APPROVED / DEPRECATED");
@@ -185,7 +214,7 @@ public class TestCaseService {
     }
 
     public List<TestCaseVersionView> versions(Long caseId) {
-        require(caseId);
+        requireCaseOp("test.read", require(caseId));
         return versionRepo.findByCaseIdOrderByVersionNoDesc(caseId).stream().map(v ->
                 new TestCaseVersionView(v.getId(), v.getCaseId(), v.getVersionNo(), v.getReviewStatus(),
                         v.getChangeNote(), v.getCreatedBy(), v.getCreatedAt(), v.getReviewedBy(),
@@ -195,6 +224,7 @@ public class TestCaseService {
     @Transactional
     public void delete(Long id) {
         TestCaseEntity e = require(id);
+        requireCaseOp("test.case.manage", e);
         String projectId = projectIdOf(e);
         String caseKey = e.getCaseKey();
         versionRepo.deleteByCaseId(id);

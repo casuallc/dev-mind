@@ -2,6 +2,9 @@ package com.devmind.test.service;
 
 import com.devmind.common.agent.AgentNodeConnector;
 import com.devmind.common.agent.AgentProtocol;
+import com.devmind.common.authz.AuthorizationService;
+import com.devmind.common.authz.ExecutionContextHolder;
+import com.devmind.common.authz.ResourceTarget;
 import com.devmind.execution.model.StepSpec;
 import com.devmind.execution.runner.AgentNodeStepRunner;
 import com.devmind.project.EnvironmentService;
@@ -40,18 +43,28 @@ public class EnvironmentPrecheckService {
     private final ObjectProvider<AgentNodeConnector> connectorProvider;
     private final AgentNodeStepRunner stepRunner;
     private final ObjectMapper mapper;
+    private final AuthorizationService authz;
 
     public EnvironmentPrecheckService(EnvironmentService environmentService,
                                       ObjectProvider<AgentNodeConnector> connectorProvider,
                                       AgentNodeStepRunner stepRunner,
-                                      ObjectMapper mapper) {
+                                      ObjectMapper mapper, AuthorizationService authz) {
         this.environmentService = environmentService;
         this.connectorProvider = connectorProvider;
         this.stepRunner = stepRunner;
         this.mapper = mapper;
+        this.authz = authz;
+    }
+
+    /** CAP-108 M2 软边界：有上下文 → require；无上下文（内部编排）→ 跳过。 */
+    private void requireIfContext(String operationId, ResourceTarget target) {
+        if (authz != null && ExecutionContextHolder.current().isPresent()) {
+            authz.require(operationId, target);
+        }
     }
 
     public PrecheckReport run(String projectId, Long envId, String explicitNodeId) {
+        requireIfContext("test.run", ResourceTarget.project(projectId));
         EnvironmentEntity env = environmentService.requireEnvironment(projectId, envId);
         List<String> nodes = new ArrayList<>(environmentService.nodeIdsOf(env));
         if (explicitNodeId != null && !explicitNodeId.isBlank() && !nodes.contains(explicitNodeId.strip())) {

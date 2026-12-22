@@ -1,12 +1,17 @@
 package com.devmind.test.service;
 
+import com.devmind.common.authz.AuthorizationService;
+import com.devmind.common.authz.ExecutionContextHolder;
+import com.devmind.common.authz.ResourceTarget;
 import com.devmind.common.exception.DevMindException;
 import com.devmind.common.exception.ErrorCode;
 import com.devmind.test.config.TestEvidenceProperties;
 import com.devmind.test.dto.EvidenceChainVerification;
 import com.devmind.test.dto.TestEvidenceView;
 import com.devmind.test.model.TestEvidenceEntity;
+import com.devmind.test.model.TestRunEntity;
 import com.devmind.test.repo.TestEvidenceRepository;
+import com.devmind.test.repo.TestRunRepository;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
@@ -32,11 +37,36 @@ public class EvidenceService {
 
     private final TestEvidenceRepository repo;
     private final TestEvidenceProperties props;
+    private final TestRunRepository runRepo;
+    private final AuthorizationService authz;
     private final ConcurrentHashMap<Long, Object> runLocks = new ConcurrentHashMap<>();
 
-    public EvidenceService(TestEvidenceRepository repo, TestEvidenceProperties props) {
+    public EvidenceService(TestEvidenceRepository repo, TestEvidenceProperties props,
+                           TestRunRepository runRepo, AuthorizationService authz) {
         this.repo = repo;
         this.props = props;
+        this.runRepo = runRepo;
+        this.authz = authz;
+    }
+
+    /** CAP-108 M2 软边界：有上下文 → require；无上下文（内部异步/机器人）→ 跳过。 */
+    private void requireIfContext(String operationId, ResourceTarget target) {
+        if (authz != null && ExecutionContextHolder.current().isPresent()) {
+            authz.require(operationId, target);
+        }
+    }
+
+    /** 证据读操作：经运行反查真实归属项目（不信前端传入）；运行缺失/无归属时跳过。 */
+    private void requireEvidenceRead(Long runId, String resourceId) {
+        if (runRepo == null) {
+            return;
+        }
+        TestRunEntity run = runRepo.findById(runId).orElse(null);
+        if (run == null || run.getProjectId() == null || run.getProjectId().isBlank()) {
+            return;
+        }
+        requireIfContext("test.read",
+                ResourceTarget.inProject("TEST_RUN", resourceId, run.getProjectId()));
     }
 
     public TestEvidenceEntity appendText(Long runId, Long resultId, String nodeId, String kind,
@@ -107,6 +137,7 @@ public class EvidenceService {
     }
 
     public List<TestEvidenceView> list(Long runId) {
+        requireEvidenceRead(runId, String.valueOf(runId));
         return repo.findByRunIdOrderBySeqNoAsc(runId).stream().map(this::toView).toList();
     }
 
@@ -117,6 +148,7 @@ public class EvidenceService {
 
     public EvidenceFile read(Long id) {
         TestEvidenceEntity e = require(id);
+        requireEvidenceRead(e.getRunId(), String.valueOf(id));
         Path file = root().resolve(e.getStorageRef());
         try {
             byte[] bytes = Files.readAllBytes(file);
@@ -132,6 +164,7 @@ public class EvidenceService {
 
     /** 运行级哈希链校验：seq 连续、prev_hash 指向前一条 sha256。 */
     public EvidenceChainVerification verifyChain(Long runId) {
+        requireEvidenceRead(runId, String.valueOf(runId));
         List<TestEvidenceEntity> list = repo.findByRunIdOrderBySeqNoAsc(runId);
         String prev = GENESIS;
         int expectedSeq = 1;

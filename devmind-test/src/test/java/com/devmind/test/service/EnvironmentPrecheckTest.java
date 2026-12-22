@@ -49,7 +49,7 @@ class EnvironmentPrecheckTest {
         stepRunner = mock(AgentNodeStepRunner.class);
         ObjectProvider<AgentNodeConnector> provider = mock(ObjectProvider.class);
         when(provider.getIfAvailable()).thenReturn(connector);
-        service = new EnvironmentPrecheckService(environmentService, provider, stepRunner, new ObjectMapper());
+        service = new EnvironmentPrecheckService(environmentService, provider, stepRunner, new ObjectMapper(), null);
         env = new EnvironmentEntity();
         env.setId(3L);
         when(environmentService.requireEnvironment("p1", 3L)).thenReturn(env);

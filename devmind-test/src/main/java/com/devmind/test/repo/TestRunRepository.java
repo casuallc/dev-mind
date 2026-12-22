@@ -17,6 +17,13 @@ public interface TestRunRepository extends JpaRepository<TestRunEntity, Long> {
     List<TestRunEntity> findByProjectIdAndStatusAndPlanRunIdIsNullOrderByCreatedAtDesc(String projectId,
                                                                                        String status);
 
+    /** CAP-108 M2 全局运行历史：按可读项目集合下推过滤（不含方案子运行） */
+    List<TestRunEntity> findByProjectIdInAndPlanRunIdIsNullOrderByCreatedAtDesc(
+            java.util.Collection<String> projectIds);
+
+    List<TestRunEntity> findByProjectIdInAndStatusAndPlanRunIdIsNullOrderByCreatedAtDesc(
+            java.util.Collection<String> projectIds, String status);
+
     List<TestRunEntity> findByPlanRunIdOrderByIdAsc(Long planRunId);
 
     List<TestRunEntity> findByPlanRunIdInOrderByIdAsc(java.util.Collection<Long> planRunIds);

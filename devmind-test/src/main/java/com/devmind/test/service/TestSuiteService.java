@@ -1,5 +1,8 @@
 package com.devmind.test.service;
 
+import com.devmind.common.authz.AuthorizationService;
+import com.devmind.common.authz.ExecutionContextHolder;
+import com.devmind.common.authz.ResourceTarget;
 import com.devmind.common.exception.DevMindException;
 import com.devmind.common.exception.ErrorCode;
 import com.devmind.docs.DocumentService;
@@ -68,6 +71,7 @@ public class TestSuiteService {
     private final ProjectService projectService;
     private final DocumentService documentService;
     private final ObjectMapper mapper;
+    private final AuthorizationService authz;
 
     public TestSuiteService(TestSuiteRepository suiteRepo,
                             TestCaseRepository caseRepo,
@@ -76,7 +80,8 @@ public class TestSuiteService {
                             TestAssetRepository assetRepo,
                             ProjectService projectService,
                             DocumentService documentService,
-                            ObjectMapper mapper) {
+                            ObjectMapper mapper,
+                            AuthorizationService authz) {
         this.suiteRepo = suiteRepo;
         this.caseRepo = caseRepo;
         this.versionRepo = versionRepo;
@@ -85,11 +90,28 @@ public class TestSuiteService {
         this.projectService = projectService;
         this.documentService = documentService;
         this.mapper = mapper;
+        this.authz = authz;
+    }
+
+    /** CAP-108 M2 软边界：有上下文 → require；无上下文（内部异步/机器人）→ 跳过。 */
+    private void requireIfContext(String operationId, ResourceTarget target) {
+        if (authz != null && ExecutionContextHolder.current().isPresent()) {
+            authz.require(operationId, target);
+        }
+    }
+
+    /** 实例级判定：按套件实体反查的真实 projectId 委托。 */
+    private void requireSuiteOp(String operationId, TestSuiteEntity s) {
+        if (s.getProjectId() != null && !s.getProjectId().isBlank()) {
+            requireIfContext(operationId,
+                    ResourceTarget.inProject("TEST_SUITE", String.valueOf(s.getId()), s.getProjectId()));
+        }
     }
 
     // ---------------- 套件 CRUD ----------------
 
     public List<TestSuiteView> list(String projectId) {
+        requireIfContext("test.read", ResourceTarget.project(projectId));
         return suiteRepo.findByProjectIdOrderByCreatedAtDesc(projectId).stream()
                 .map(s -> new TestSuiteView(s.getId(), s.getProjectId(), s.getName(), s.getKind(), s.getSource(),
                         s.getDocId(), (int) caseRepo.countBySuiteId(s.getId()), List.of(), s.getCreatedAt(),
@@ -100,6 +122,7 @@ public class TestSuiteService {
 
     public TestSuiteView getSuite(Long id) {
         TestSuiteEntity s = require(id);
+        requireSuiteOp("test.read", s);
         List<TestCaseView> cases = caseRepo.findBySuiteIdOrderBySortAsc(id).stream().map(this::toCaseView).toList();
         return new TestSuiteView(s.getId(), s.getProjectId(), s.getName(), s.getKind(), s.getSource(),
                 s.getDocId(), cases.size(), cases, s.getCreatedAt(),
@@ -108,6 +131,7 @@ public class TestSuiteService {
     }
 
     public TestSuiteView create(String projectId, TestSuiteCreateRequest req) {
+        requireIfContext("test.suite.manage", ResourceTarget.project(projectId));
         projectService.requireProject(projectId);
         if (req.name() == null || req.name().isBlank()) {
             throw new DevMindException(ErrorCode.BAD_REQUEST, "套件名称必填");
@@ -133,6 +157,7 @@ public class TestSuiteService {
     /** CAP-104 套件资产属性：模块/负责人/标签/固定 commit/来源资产（来源资产须已评审通过）。 */
     public TestSuiteView updateMeta(Long id, SuiteMetaRequest req) {
         TestSuiteEntity s = require(id);
+        requireSuiteOp("test.suite.manage", s);
         s.setModuleId(checkModule(s.getProjectId(), req.moduleId()));
         s.setOwner(blankToNull(req.owner()));
         s.setTags(blankToNull(req.tags()));
@@ -158,6 +183,7 @@ public class TestSuiteService {
 
     public TestSuiteView review(Long id, SuiteReviewRequest req) {
         TestSuiteEntity s = require(id);
+        requireSuiteOp("test.case.review", s);
         String status = req == null || req.reviewStatus() == null ? null
                 : req.reviewStatus().strip().toUpperCase(Locale.ROOT);
         if (!TestSuiteEntity.APPROVED.equals(status) && !TestSuiteEntity.DEPRECATED.equals(status)) {
@@ -171,6 +197,7 @@ public class TestSuiteService {
     @Transactional
     public void delete(Long id) {
         TestSuiteEntity s = require(id);
+        requireSuiteOp("test.suite.manage", s);
         List<TestCaseEntity> cases = caseRepo.findBySuiteIdOrderBySortAsc(id);
         for (TestCaseEntity c : cases) {
             versionRepo.deleteByCaseId(c.getId());
@@ -183,7 +210,7 @@ public class TestSuiteService {
 
     @Transactional
     public TestSuiteView saveCases(Long suiteId, List<TestCaseInput> inputs) {
-        require(suiteId);
+        requireSuiteOp("test.suite.manage", require(suiteId));
         List<TestCaseEntity> existing = caseRepo.findBySuiteIdOrderBySortAsc(suiteId);
         Set<Long> keep = new HashSet<>();
         int sort = 1;
@@ -244,6 +271,7 @@ public class TestSuiteService {
 
     /** 从项目 apiDocSource 读取 OpenAPI 生成 API 套件；返回生成结果。 */
     public TestSuiteView generate(String projectId) {
+        requireIfContext("test.suite.manage", ResourceTarget.project(projectId));
         ProjectView p = projectService.get(projectId);
         String source = p.apiDocSource();
         if (source == null || source.isBlank()) {
@@ -472,6 +500,7 @@ public class TestSuiteService {
 
     public TestSuiteView publishToDocs(Long suiteId) {
         TestSuiteEntity s = require(suiteId);
+        requireSuiteOp("test.suite.publish", s);
         List<TestCaseEntity> cases = caseRepo.findBySuiteIdOrderBySortAsc(suiteId);
         String md = renderMarkdown(s, cases);
         String title = "API 套件: " + s.getName();

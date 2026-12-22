@@ -49,7 +49,7 @@ class ScriptSuiteServiceTest {
             }
             return e;
         });
-        service = new ScriptSuiteService(suiteRepo, projectService, new ObjectMapper());
+        service = new ScriptSuiteService(suiteRepo, projectService, new ObjectMapper(), null);
     }
 
     private ScriptSuiteRequest req(List<ScriptSuiteEnv> env) {

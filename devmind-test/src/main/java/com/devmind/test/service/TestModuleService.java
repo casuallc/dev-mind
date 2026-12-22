@@ -1,5 +1,8 @@
 package com.devmind.test.service;
 
+import com.devmind.common.authz.AuthorizationService;
+import com.devmind.common.authz.ExecutionContextHolder;
+import com.devmind.common.authz.ResourceTarget;
 import com.devmind.common.exception.DevMindException;
 import com.devmind.common.exception.ErrorCode;
 import com.devmind.project.ProjectService;
@@ -22,20 +25,40 @@ public class TestModuleService {
     private final TestModuleRepository repo;
     private final TestSuiteRepository suiteRepo;
     private final ProjectService projectService;
+    private final AuthorizationService authz;
 
     public TestModuleService(TestModuleRepository repo, TestSuiteRepository suiteRepo,
-                             ProjectService projectService) {
+                             ProjectService projectService, AuthorizationService authz) {
         this.repo = repo;
         this.suiteRepo = suiteRepo;
         this.projectService = projectService;
+        this.authz = authz;
+    }
+
+    /** CAP-108 M2 软边界：有上下文 → require；无上下文（内部异步/机器人）→ 跳过。 */
+    private void requireIfContext(String operationId, ResourceTarget target) {
+        if (authz != null && ExecutionContextHolder.current().isPresent()) {
+            authz.require(operationId, target);
+        }
+    }
+
+    /** 实例级操作：按模块真实归属项目反查。 */
+    private void requireModuleOp(String operationId, TestModuleEntity e) {
+        if (e.getProjectId() == null || e.getProjectId().isBlank()) {
+            return;
+        }
+        requireIfContext(operationId,
+                ResourceTarget.inProject("TEST_MODULE", String.valueOf(e.getId()), e.getProjectId()));
     }
 
     public List<TestModuleView> list(String projectId) {
+        requireIfContext("test.read", ResourceTarget.project(projectId));
         projectService.requireProject(projectId);
         return repo.findByProjectIdOrderBySortNoAscNameAsc(projectId).stream().map(this::toView).toList();
     }
 
     public TestModuleView create(String projectId, TestModuleRequest req) {
+        requireIfContext("test.case.manage", ResourceTarget.project(projectId));
         projectService.requireProject(projectId);
         String name = requireName(req);
         if (repo.existsByProjectIdAndName(projectId, name)) {
@@ -52,6 +75,7 @@ public class TestModuleService {
 
     public TestModuleView update(Long id, TestModuleRequest req) {
         TestModuleEntity e = require(id);
+        requireModuleOp("test.case.manage", e);
         String name = requireName(req);
         repo.findByProjectIdAndName(e.getProjectId(), name)
                 .filter(other -> !other.getId().equals(id))
@@ -67,6 +91,7 @@ public class TestModuleService {
     @Transactional
     public void delete(Long id) {
         TestModuleEntity e = require(id);
+        requireModuleOp("test.case.manage", e);
         List<TestSuiteEntity> suites = suiteRepo.findByModuleId(id);
         for (TestSuiteEntity s : suites) {
             s.setModuleId(null);

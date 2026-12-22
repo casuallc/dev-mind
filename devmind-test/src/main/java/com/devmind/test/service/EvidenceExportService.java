@@ -2,6 +2,9 @@ package com.devmind.test.service;
 
 import com.devmind.auth.IdentityService;
 import com.devmind.common.audit.AuditService;
+import com.devmind.common.authz.AuthorizationService;
+import com.devmind.common.authz.ExecutionContextHolder;
+import com.devmind.common.authz.ResourceTarget;
 import com.devmind.common.exception.DevMindException;
 import com.devmind.common.exception.ErrorCode;
 import com.devmind.test.dto.EvidenceChainVerification;
@@ -54,12 +57,14 @@ public class EvidenceExportService {
     private final AuditService auditService;
     private final IdentityService identityService;
     private final ObjectMapper mapper;
+    private final AuthorizationService authz;
 
     public EvidenceExportService(TestRunRepository runRepo, TestPlanRunRepository planRunRepo,
                                  TestCaseResultRepository resultRepo, TestEvidenceRepository evidenceRepo,
                                  EvidenceService evidenceService, TestRunService runService,
                                  TestPlanRunService planRunService, AuditService auditService,
-                                 IdentityService identityService, ObjectMapper mapper) {
+                                 IdentityService identityService, ObjectMapper mapper,
+                                 AuthorizationService authz) {
         this.runRepo = runRepo;
         this.planRunRepo = planRunRepo;
         this.resultRepo = resultRepo;
@@ -70,12 +75,24 @@ public class EvidenceExportService {
         this.auditService = auditService;
         this.identityService = identityService;
         this.mapper = mapper;
+        this.authz = authz;
+    }
+
+    /** CAP-108 M2 软边界：有上下文 → require；无上下文（内部异步/机器人）→ 跳过。 */
+    private void requireIfContext(String operationId, ResourceTarget target) {
+        if (authz != null && ExecutionContextHolder.current().isPresent()) {
+            authz.require(operationId, target);
+        }
     }
 
     /** 导出单次运行（含方案子运行）。 */
     public byte[] exportRun(Long runId) {
         TestRunEntity run = runRepo.findById(runId)
                 .orElseThrow(() -> new DevMindException(ErrorCode.NOT_FOUND, "测试运行不存在: " + runId));
+        if (run.getProjectId() != null && !run.getProjectId().isBlank()) {
+            requireIfContext("test.evidence.export",
+                    ResourceTarget.inProject("TEST_RUN", String.valueOf(runId), run.getProjectId()));
+        }
         Map<String, Object> manifest = new LinkedHashMap<>();
         manifest.put("formatVersion", FORMAT_VERSION);
         manifest.put("scope", "RUN");
@@ -108,6 +125,10 @@ public class EvidenceExportService {
     public byte[] exportPlanRun(Long planRunId) {
         TestPlanRunEntity pr = planRunRepo.findById(planRunId)
                 .orElseThrow(() -> new DevMindException(ErrorCode.NOT_FOUND, "方案运行不存在: " + planRunId));
+        if (pr.getProjectId() != null && !pr.getProjectId().isBlank()) {
+            requireIfContext("test.evidence.export",
+                    ResourceTarget.inProject("TEST_PLAN_RUN", String.valueOf(planRunId), pr.getProjectId()));
+        }
         TestPlanRunView view = planRunService.get(planRunId);
         List<TestRunEntity> children = runRepo.findByPlanRunIdOrderByIdAsc(planRunId);
         Map<String, Object> manifest = new LinkedHashMap<>();

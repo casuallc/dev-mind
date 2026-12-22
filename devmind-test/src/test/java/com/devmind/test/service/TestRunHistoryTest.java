@@ -57,7 +57,7 @@ class TestRunHistoryTest {
                 mock(IdentityService.class), mock(DomainEventPublisher.class),
                 mock(com.devmind.test.executor.CaseExecutionService.class),
                 mock(EvidenceService.class), mock(EnvironmentPrecheckService.class),
-                mock(AuditService.class), Duration.ofHours(2));
+                mock(AuditService.class), Duration.ofHours(2), null, null);
     }
 
     private TestRunEntity run(Long id, String workItemId) {

@@ -2,6 +2,9 @@ package com.devmind.test.service;
 
 import com.devmind.auth.IdentityService;
 import com.devmind.common.audit.AuditService;
+import com.devmind.common.authz.AuthorizationService;
+import com.devmind.common.authz.ExecutionContextHolder;
+import com.devmind.common.authz.ResourceTarget;
 import com.devmind.common.exception.DevMindException;
 import com.devmind.common.exception.ErrorCode;
 import com.devmind.common.program.ProgramContract;
@@ -53,11 +56,12 @@ public class TestAssetService implements TestProgramBundleProvider {
     private final IdentityService identityService;
     private final TestAssetProperties props;
     private final AuditService auditService;
+    private final AuthorizationService authz;
 
     public TestAssetService(TestAssetRepository repo, TestSuiteRepository suiteRepo,
                             TestCaseRepository caseRepo, ProjectService projectService,
                             IdentityService identityService, TestAssetProperties props,
-                            AuditService auditService) {
+                            AuditService auditService, AuthorizationService authz) {
         this.repo = repo;
         this.suiteRepo = suiteRepo;
         this.caseRepo = caseRepo;
@@ -65,9 +69,27 @@ public class TestAssetService implements TestProgramBundleProvider {
         this.identityService = identityService;
         this.props = props;
         this.auditService = auditService;
+        this.authz = authz;
+    }
+
+    /** CAP-108 M2 软边界：有上下文 → require；无上下文（内部异步/机器人）→ 跳过。 */
+    private void requireIfContext(String operationId, ResourceTarget target) {
+        if (authz != null && ExecutionContextHolder.current().isPresent()) {
+            authz.require(operationId, target);
+        }
+    }
+
+    /** 实例级操作：按资产真实归属项目反查。 */
+    private void requireAssetOp(String operationId, TestAssetEntity e) {
+        if (e.getProjectId() == null || e.getProjectId().isBlank()) {
+            return;
+        }
+        requireIfContext(operationId,
+                ResourceTarget.inProject("TEST_ASSET", String.valueOf(e.getId()), e.getProjectId()));
     }
 
     public List<TestAssetView> list(String projectId, String reviewStatus) {
+        requireIfContext("test.read", ResourceTarget.project(projectId));
         projectService.requireProject(projectId);
         List<TestAssetEntity> list = reviewStatus == null || reviewStatus.isBlank()
                 ? repo.findByProjectIdOrderByCreatedAtDesc(projectId)
@@ -82,10 +104,13 @@ public class TestAssetService implements TestProgramBundleProvider {
     }
 
     public TestAssetView get(Long id) {
-        return toView(require(id));
+        TestAssetEntity e = require(id);
+        requireAssetOp("test.read", e);
+        return toView(e);
     }
 
     public TestAssetView createGit(String projectId, TestAssetGitRequest req) {
+        requireIfContext("test.asset.manage", ResourceTarget.project(projectId));
         projectService.requireProject(projectId);
         if (req == null) {
             throw new DevMindException(ErrorCode.BAD_REQUEST, "请求体为空");
@@ -125,6 +150,7 @@ public class TestAssetService implements TestProgramBundleProvider {
      */
     public TestAssetView upload(String projectId, MultipartFile file, String name, String note,
                                 String assetRole) {
+        requireIfContext("test.asset.manage", ResourceTarget.project(projectId));
         projectService.requireProject(projectId);
         if (file == null || file.isEmpty()) {
             throw new DevMindException(ErrorCode.BAD_REQUEST, "上传文件为空");
@@ -204,6 +230,7 @@ public class TestAssetService implements TestProgramBundleProvider {
 
     public TestAssetView review(Long id, TestAssetReviewRequest req) {
         TestAssetEntity e = require(id);
+        requireAssetOp("test.case.review", e);
         String status = req == null || req.reviewStatus() == null ? null
                 : req.reviewStatus().strip().toUpperCase(Locale.ROOT);
         if (!TestAssetEntity.APPROVED.equals(status) && !TestAssetEntity.REJECTED.equals(status)) {
@@ -225,6 +252,7 @@ public class TestAssetService implements TestProgramBundleProvider {
     @Transactional
     public void delete(Long id) {
         TestAssetEntity e = require(id);
+        requireAssetOp("test.asset.manage", e);
         long suites = suiteRepo.countBySourceAssetId(id);
         long cases = caseRepo.countBySourceAssetId(id);
         if (suites > 0 || cases > 0) {
@@ -261,6 +289,7 @@ public class TestAssetService implements TestProgramBundleProvider {
     /** 程序包清单原文（未解析）；非程序资产返回 404。 */
     public String manifestJson(Long id) {
         TestAssetEntity e = require(id);
+        requireAssetOp("test.read", e);
         if (!TestAssetEntity.ROLE_PROGRAM.equals(e.getAssetRole())
                 || e.getManifestJson() == null || e.getManifestJson().isBlank()) {
             throw new DevMindException(ErrorCode.NOT_FOUND, "资产不是程序包或缺少清单: " + id);

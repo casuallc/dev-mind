@@ -9,6 +9,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.function.Consumer;
@@ -33,6 +34,9 @@ import tools.jackson.databind.ObjectMapper;
 
 import com.devmind.common.agent.AgentExecCommand;
 import com.devmind.common.audit.AuditService;
+import com.devmind.common.authz.AuthorizationService;
+import com.devmind.common.authz.ExecutionContextHolder;
+import com.devmind.common.authz.ResourceTarget;
 import com.devmind.common.event.DomainEventPublisher;
 import com.devmind.common.program.ProgramContract;
 import com.devmind.common.program.ProgramManifest;
@@ -55,6 +59,7 @@ import com.devmind.notification.service.NotificationService;
 import com.devmind.project.ProjectService;
 import com.devmind.project.EnvironmentService;
 import com.devmind.project.WorkItemService;
+import com.devmind.project.authz.ProjectQueryScope;
 import com.devmind.project.dto.ProjectView;
 import com.devmind.project.dto.WorkItemBrief;
 import com.devmind.project.model.EnvironmentEntity;
@@ -127,6 +132,8 @@ public class TestRunService {
     private final AuditService auditService;
     /** 僵尸运行阈值（devmind.test.stale-timeout）：QUEUED/RUNNING 超此时长无终态 → 收割置 FAILED */
     private final Duration staleTimeout;
+    private final AuthorizationService authz;
+    private final ProjectQueryScope queryScope;
 
     public TestRunService(TestRunRepository repo,
                           TestCaseResultRepository resultRepo,
@@ -148,7 +155,9 @@ public class TestRunService {
                            EvidenceService evidenceService,
                            EnvironmentPrecheckService precheckService,
                            AuditService auditService,
-                           @Value("${devmind.test.stale-timeout:PT2H}") Duration staleTimeout) {
+                           @Value("${devmind.test.stale-timeout:PT2H}") Duration staleTimeout,
+                           AuthorizationService authz,
+                           ProjectQueryScope queryScope) {
         this.identityService = identityService;
         this.repo = repo;
         this.resultRepo = resultRepo;
@@ -170,6 +179,28 @@ public class TestRunService {
         this.precheckService = precheckService;
         this.auditService = auditService;
         this.staleTimeout = staleTimeout;
+        this.authz = authz;
+        this.queryScope = queryScope;
+    }
+
+    /** CAP-108 M2 软边界：有上下文 → require；无上下文（内部异步/机器人）→ 跳过。 */
+    private void requireIfContext(String operationId, ResourceTarget target) {
+        if (authz != null && ExecutionContextHolder.current().isPresent()) {
+            authz.require(operationId, target);
+        }
+    }
+
+    /** 实例级判定：按运行实体反查的真实 projectId 委托（历史脚本运行 projectId 可空 → 跳过）。 */
+    private void requireRunOp(String operationId, TestRunEntity r) {
+        if (r.getProjectId() != null && !r.getProjectId().isBlank()) {
+            requireIfContext(operationId,
+                    ResourceTarget.inProject("TEST_RUN", String.valueOf(r.getId()), r.getProjectId()));
+        }
+    }
+
+    /** 当前主体可读项目集合：null = 无上下文（不过滤）；空集 = 主体不可解析（宁可空列表，不回退全量）。 */
+    private Set<String> readableScopeOrNull() {
+        return queryScope == null ? null : queryScope.readableProjectIdsForCurrent();
     }
 
     @PreDestroy
@@ -196,6 +227,8 @@ public class TestRunService {
     private TestRunView createInternal(String projectId, String workItemId, List<Long> suiteIds,
                                        Long deploymentId, String agentNodeId, Long environmentId,
                                        String baseUrl, String triggeredBy) {
+        // projectId 为请求入参，套件归属校验（suite.projectId == projectId）在下方兜底，二者不一致即 400
+        requireIfContext("test.run", ResourceTarget.project(projectId));
         projectService.requireProject(projectId);
         if (workItemId != null && !workItemId.isBlank()) {
             // P0-6 关联约定：任务须属于该项目
@@ -274,6 +307,7 @@ public class TestRunService {
                 && !request.projectId().strip().equals(projectId)) {
             throw new DevMindException(ErrorCode.BAD_REQUEST, "用例不属于项目 " + request.projectId());
         }
+        requireIfContext("test.run", ResourceTarget.project(projectId));
         projectService.requireProject(projectId);
         if (request.workItemId() != null && !request.workItemId().isBlank()) {
             workItemService.requireEntity(projectId, request.workItemId());
@@ -390,6 +424,10 @@ public class TestRunService {
         if (!"script".equals(s.getKind())) {
             throw new DevMindException(ErrorCode.BAD_REQUEST,
                     "套件 " + suiteId + " 不是脚本套件（kind=" + s.getKind() + "）");
+        }
+        if (s.getProjectId() != null && !s.getProjectId().isBlank()) {
+            requireIfContext("test.run",
+                    ResourceTarget.inProject("TEST_SUITE", String.valueOf(s.getId()), s.getProjectId()));
         }
         ensureRunnable(s);
         String explicit = req != null && req.agentNodeId() != null && !req.agentNodeId().isBlank()
@@ -1295,16 +1333,39 @@ public class TestRunService {
 
     public TestRunView get(Long id) {
         TestRunEntity r = require(id);
+        requireRunOp("test.read", r);
         return toView(r, brief(r.getWorkItemId()));
     }
 
     public List<TestRunView> history(String projectId, String status) {
-        List<TestRunEntity> list = (status == null || status.isBlank())
+        List<TestRunEntity> list;
+        if (projectId != null && !projectId.isBlank()) {
+            requireIfContext("test.read", ResourceTarget.project(projectId));
+            list = queryHistory(projectId, status);
+        } else {
+            // 全局列表：按当前主体可读项目集合下推过滤；无上下文保持历史行为（仅 projectId IS NULL 的行）
+            Set<String> scope = readableScopeOrNull();
+            if (scope != null && scope.isEmpty()) {
+                return List.of();
+            }
+            list = scope == null ? queryHistory(null, status) : queryHistoryIn(scope, status);
+        }
+        Map<String, WorkItemBrief> briefs = briefsOf(list.stream().map(TestRunEntity::getWorkItemId).toList());
+        return list.stream().map(r -> toView(r, briefs.get(r.getWorkItemId()))).toList();
+    }
+
+    private List<TestRunEntity> queryHistory(String projectId, String status) {
+        return (status == null || status.isBlank())
                 ? repo.findByProjectIdAndPlanRunIdIsNullOrderByCreatedAtDesc(projectId)
                 : repo.findByProjectIdAndStatusAndPlanRunIdIsNullOrderByCreatedAtDesc(
                         projectId, status.trim().toUpperCase());
-        Map<String, WorkItemBrief> briefs = briefsOf(list.stream().map(TestRunEntity::getWorkItemId).toList());
-        return list.stream().map(r -> toView(r, briefs.get(r.getWorkItemId()))).toList();
+    }
+
+    private List<TestRunEntity> queryHistoryIn(Set<String> projectIds, String status) {
+        return (status == null || status.isBlank())
+                ? repo.findByProjectIdInAndPlanRunIdIsNullOrderByCreatedAtDesc(projectIds)
+                : repo.findByProjectIdInAndStatusAndPlanRunIdIsNullOrderByCreatedAtDesc(
+                        projectIds, status.trim().toUpperCase());
     }
 
     /** CAP-104 M2 父方案运行下的子运行（下钻用，按 id 升序 = 创建顺序）。 */
@@ -1314,12 +1375,14 @@ public class TestRunService {
 
     public String report(Long id) {
         TestRunEntity r = require(id);
+        requireRunOp("test.read", r);
         return renderReport(r, resultRepo.findByRunIdOrderBySortAsc(id));
     }
 
     /** CAP-104 结构化报告（稳定契约，供基线与统计复用）。 */
     public Map<String, Object> reportJson(Long id) {
         TestRunEntity r = require(id);
+        requireRunOp("test.read", r);
         Map<String, Object> m = new LinkedHashMap<>();
         m.put("run", runSummary(r));
         m.put("runScope", r.getRunScope());
@@ -1339,6 +1402,7 @@ public class TestRunService {
     @Transactional
     public CaseResultView manualReview(Long runId, Long resultId, ManualReviewRequest req) {
         TestRunEntity r = require(runId);
+        requireRunOp("test.run.manage", r);
         TestCaseResultEntity re = resultRepo.findById(resultId)
                 .orElseThrow(() -> new DevMindException(ErrorCode.NOT_FOUND, "用例结果不存在: " + resultId));
         if (!runId.equals(re.getRunId())) {
@@ -1393,12 +1457,13 @@ public class TestRunService {
 
     public String logs(Long id) {
         TestRunEntity r = require(id);
+        requireRunOp("test.read", r);
         return r.getLogsText() == null ? "" : r.getLogsText();
     }
 
     /** FR-06 失败转缺陷线索。 */
     public List<IssueDraftView> issues(Long id) {
-        require(id);
+        requireRunOp("test.run.manage", require(id));
         List<IssueDraftView> out = new ArrayList<>();
         for (TestCaseResultEntity re : resultRepo.findByRunIdOrderBySortAsc(id)) {
             if (!"fail".equals(re.getStatus())) {
@@ -1422,6 +1487,7 @@ public class TestRunService {
     @Transactional
     public void delete(Long id) {
         TestRunEntity r = require(id);
+        requireRunOp("test.run.manage", r);
         if (TestRunEntity.RUNNING.equals(r.getStatus()) || TestRunEntity.QUEUED.equals(r.getStatus())) {
             throw new DevMindException(ErrorCode.CONFLICT, "测试运行中不可删除");
         }

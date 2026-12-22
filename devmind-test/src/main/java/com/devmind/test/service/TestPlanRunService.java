@@ -3,6 +3,9 @@ package com.devmind.test.service;
 import com.devmind.auth.IdentityService;
 import com.devmind.common.agent.AgentNodeConnector;
 import com.devmind.common.audit.AuditService;
+import com.devmind.common.authz.AuthorizationService;
+import com.devmind.common.authz.ExecutionContextHolder;
+import com.devmind.common.authz.ResourceTarget;
 import com.devmind.common.event.DomainEventPublisher;
 import com.devmind.common.event.SimpleDomainEvent;
 import com.devmind.common.exception.DevMindException;
@@ -98,6 +101,7 @@ public class TestPlanRunService {
     private final ExecutionLogHub hub;
     private final ObjectMapper mapper;
     private final Duration staleTimeout;
+    private final AuthorizationService authz;
     private final ExecutorService orchestrator = Executors.newVirtualThreadPerTaskExecutor();
 
     public TestPlanRunService(TestPlanRunRepository repo, TestPlanRepository planRepo,
@@ -110,7 +114,8 @@ public class TestPlanRunService {
                               NotificationService notificationService, DocumentService documentService,
                               AuditService auditService, IdentityService identityService,
                               DomainEventPublisher eventPublisher, ExecutionLogHub hub, ObjectMapper mapper,
-                              @Value("${devmind.test.stale-timeout:PT2H}") Duration staleTimeout) {
+                              @Value("${devmind.test.stale-timeout:PT2H}") Duration staleTimeout,
+                              AuthorizationService authz) {
         this.repo = repo;
         this.planRepo = planRepo;
         this.itemRepo = itemRepo;
@@ -131,6 +136,22 @@ public class TestPlanRunService {
         this.hub = hub;
         this.mapper = mapper;
         this.staleTimeout = staleTimeout;
+        this.authz = authz;
+    }
+
+    /** CAP-108 M2 软边界：有上下文 → require；无上下文（内部异步/机器人）→ 跳过。 */
+    private void requireIfContext(String operationId, ResourceTarget target) {
+        if (authz != null && ExecutionContextHolder.current().isPresent()) {
+            authz.require(operationId, target);
+        }
+    }
+
+    /** 实例级判定：按方案运行实体反查的真实 projectId 委托。 */
+    private void requirePlanRunOp(String operationId, TestPlanRunEntity pr) {
+        if (pr.getProjectId() != null && !pr.getProjectId().isBlank()) {
+            requireIfContext(operationId,
+                    ResourceTarget.inProject("TEST_PLAN_RUN", String.valueOf(pr.getId()), pr.getProjectId()));
+        }
     }
 
     @PreDestroy
@@ -147,6 +168,7 @@ public class TestPlanRunService {
             throw new DevMindException(ErrorCode.CONFLICT, "模板方案不可直接运行，请先复制为新方案");
         }
         String projectId = plan.getProjectId();
+        requireIfContext("test.plan.run", ResourceTarget.project(projectId));
         projectService.requireProject(projectId);
         CreatePlanRunRequest request = req == null
                 ? new CreatePlanRunRequest(null, null, null, null, null, null, null, null, null, null,
@@ -203,6 +225,7 @@ public class TestPlanRunService {
     /** 按原方案运行快照重跑（方案被改/删也不影响）；支持只重跑失败项/分片。 */
     public TestPlanRunView rerun(Long planRunId, CreatePlanRunRequest req) {
         TestPlanRunEntity src = require(planRunId);
+        requirePlanRunOp("test.plan.run", src);
         PlanSnapshot snap = parseSnapshot(src.getPlanSnapshotJson());
         CreatePlanRunRequest request = req == null
                 ? new CreatePlanRunRequest(null, null, null, null, null, null, null, null, null, null,
@@ -768,6 +791,7 @@ public class TestPlanRunService {
 
     public TestPlanRunView cancel(Long id) {
         TestPlanRunEntity pr = require(id);
+        requirePlanRunOp("test.plan.run", pr);
         if (!TestPlanRunEntity.RUNNING.equals(pr.getStatus())
                 && !TestPlanRunEntity.QUEUED.equals(pr.getStatus())) {
             throw new DevMindException(ErrorCode.CONFLICT, "方案运行已结束，不能取消");
@@ -792,13 +816,16 @@ public class TestPlanRunService {
     }
 
     public TestPlanRunView get(Long id) {
-        return toView(require(id), null);
+        TestPlanRunEntity pr = require(id);
+        requirePlanRunOp("test.read", pr);
+        return toView(pr, null);
     }
 
     public List<TestPlanRunView> list(String projectId, Long planId, String status, String conclusion) {
         if (projectId == null || projectId.isBlank()) {
             throw new DevMindException(ErrorCode.BAD_REQUEST, "projectId 必填");
         }
+        requireIfContext("test.read", ResourceTarget.project(projectId));
         projectService.requireProject(projectId);
         List<TestPlanRunEntity> list = planId == null
                 ? repo.findByProjectIdOrderByCreatedAtDesc(projectId)
@@ -812,12 +839,13 @@ public class TestPlanRunService {
     }
 
     public List<TestRunView> children(Long id) {
-        require(id);
+        requirePlanRunOp("test.read", require(id));
         return runService.childrenOfPlanRun(id);
     }
 
     /** 方案运行的最终用例结果（重试取最后一次；按「方案项 + 分片」去重，矩阵/分片各节点结果均保留）。 */
     public List<PlanCaseResult> caseResults(Long id) {
+        requirePlanRunOp("test.read", require(id));
         List<TestRunEntity> children = runRepo.findByPlanRunIdOrderByIdAsc(id);
         Map<String, TestRunEntity> finalAttempts = new LinkedHashMap<>();
         for (TestRunEntity child : children) {
@@ -848,6 +876,7 @@ public class TestPlanRunService {
 
     public String report(Long id) {
         TestPlanRunEntity pr = require(id);
+        requirePlanRunOp("test.read", pr);
         StringBuilder md = new StringBuilder();
         md.append("# 方案运行报告 #").append(pr.getId()).append("\n\n");
         md.append("- 方案: ").append(pr.getPlanName()).append(" · v").append(pr.getPlanVersion()).append("\n");
@@ -922,6 +951,7 @@ public class TestPlanRunService {
 
     public Map<String, Object> reportJson(Long id) {
         TestPlanRunEntity pr = require(id);
+        requirePlanRunOp("test.read", pr);
         Map<String, Object> m = new LinkedHashMap<>();
         m.put("planRun", toView(pr, null));
         m.put("cases", caseResults(id));

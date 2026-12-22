@@ -62,7 +62,7 @@ class TestPlanNodeResolutionTest {
                 mock(NotificationService.class), mock(DocumentService.class),
                 mock(AuditService.class), mock(IdentityService.class),
                 mock(DomainEventPublisher.class), mock(ExecutionLogHub.class),
-                new ObjectMapper(), Duration.ofHours(2));
+                new ObjectMapper(), Duration.ofHours(2), null);
     }
 
     @Test

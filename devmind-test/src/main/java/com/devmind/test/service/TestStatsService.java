@@ -1,5 +1,8 @@
 package com.devmind.test.service;
 
+import com.devmind.common.authz.AuthorizationService;
+import com.devmind.common.authz.ExecutionContextHolder;
+import com.devmind.common.authz.ResourceTarget;
 import com.devmind.common.exception.DevMindException;
 import com.devmind.common.exception.ErrorCode;
 import com.devmind.project.EnvironmentService;
@@ -48,20 +51,31 @@ public class TestStatsService {
     private final TestPlanRunRepository planRunRepo;
     private final TestCaseResultRepository resultRepo;
     private final TestCaseRepository caseRepo;
+    private final AuthorizationService authz;
 
     public TestStatsService(ProjectService projectService, EnvironmentService environmentService,
                             TestRunRepository runRepo, TestPlanRunRepository planRunRepo,
-                            TestCaseResultRepository resultRepo, TestCaseRepository caseRepo) {
+                            TestCaseResultRepository resultRepo, TestCaseRepository caseRepo,
+                            AuthorizationService authz) {
         this.projectService = projectService;
         this.environmentService = environmentService;
         this.runRepo = runRepo;
         this.planRunRepo = planRunRepo;
         this.resultRepo = resultRepo;
         this.caseRepo = caseRepo;
+        this.authz = authz;
+    }
+
+    /** CAP-108 M2 软边界：有上下文 → require；无上下文（内部异步/机器人）→ 跳过。 */
+    private void requireIfContext(String operationId, ResourceTarget target) {
+        if (authz != null && ExecutionContextHolder.current().isPresent()) {
+            authz.require(operationId, target);
+        }
     }
 
     public TestStatsView stats(String projectId, Integer days, String granularity, Integer minSamples,
                                Long planId, Long environmentId, Integer topLimit) {
+        requireIfContext("test.read", ResourceTarget.project(projectId));
         projectService.requireProject(projectId);
         int windowDays = days == null ? 30 : Math.max(1, Math.min(365, days));
         String gran = granularity == null || granularity.isBlank()
