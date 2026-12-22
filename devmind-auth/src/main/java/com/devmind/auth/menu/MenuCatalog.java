@@ -167,6 +167,9 @@ public final class MenuCatalog {
             menu("admin.vuln-intel", "漏洞情报", "/admin/security/intel", MenuItemEntity.ZONE_ADMIN, "项目与资源", "bug", 65),
             // CAP-119：知识收集与分析底座（M0 手工提交/解析/审核发布/检索/授权）
             menu("admin.knowledge", "知识收集", "/admin/knowledge", MenuItemEntity.ZONE_ADMIN, "知识库", "read", 70),
+            // CAP-123：查询（知识问答 + 检索）从知识收集抽出为独立菜单，默认授权 seed 自知识收集
+            menu("admin.query", "查询", "/admin/query", MenuItemEntity.ZONE_ADMIN, "知识库", "search", 71,
+                    List.of("admin.knowledge")),
             menu("admin.bot", "机器人运维", "/admin/bot", MenuItemEntity.ZONE_ADMIN, "智能体", "comment", 100),
             menu("admin.copilot", "智能体运维", "/admin/copilot", MenuItemEntity.ZONE_ADMIN, "智能体", "interaction", 110),
             menu("admin.laya-instances", "服务实例", "/admin/laya/instances", MenuItemEntity.ZONE_ADMIN, "智能决策", "partition", 120),
@@ -229,10 +232,13 @@ public final class MenuCatalog {
             tab("admin.knowledge", "materials", "资料与提交", 20),
             tab("admin.knowledge", "analysis", "分析任务", 30),
             tab("admin.knowledge", "review", "审核发布", 40),
-            tab("admin.knowledge", "search", "检索与阅读", 50),
-            // CAP-122：知识问答（多轮会话 + 总结回流）
-            tab("admin.knowledge", "qa", "知识问答", 55),
             tab("admin.knowledge", "grants", "授权管理", 60),
+            // CAP-123：问答/检索页签迁至「查询」菜单，原 admin.knowledge.tab.qa/search 下架（retired），
+            // 新页签默认授权从原节点复制，存量角色零迁移
+            tab("admin.query", "qa", "知识问答", 10,
+                    List.of("admin.knowledge.tab.qa")),
+            tab("admin.query", "search", "检索与阅读", 20,
+                    List.of("admin.knowledge.tab.search")),
             action("admin.knowledge", "manage-source", "管理来源实例/接收异常", 10, true),
             action("admin.knowledge", "contribute", "提交资料/重试解析", 20, true),
             action("admin.knowledge", "manage-analysis", "管理分析模板与任务", 30, true),
@@ -299,6 +305,13 @@ public final class MenuCatalog {
                              String groupName, String icon, int sortNo) {
         return new Item(key, title, path, zone, groupName, icon, sortNo,
                 MenuItemEntity.TYPE_MENU, null, false, List.of());
+    }
+
+    /** CAP-123：默认授权从指定兄弟节点并集派生的 MENU（如拆分出的新菜单沿用原菜单授权）。 */
+    private static Item menu(String key, String title, String path, String zone,
+                             String groupName, String icon, int sortNo, List<String> seedFromKeys) {
+        return new Item(key, title, path, zone, groupName, icon, sortNo,
+                MenuItemEntity.TYPE_MENU, null, false, seedFromKeys);
     }
 
     private static Item tab(String parent, String name, String title, int sortNo) {
