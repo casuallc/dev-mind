@@ -11,6 +11,22 @@
 
 <!-- 可选：在此人工起草下一版公告，打包时优先转正并清空；留空则按提交记录自动生成。 -->
 
+## [0.1.0-20261222+d45345b] - 2026-12-22
+
+- 提交：d45345b
+
+### 新增
+
+- **integration**：连接测试追加 git ls-remote 探测——API（/user）仅需 read_api，PAT 缺 read_repository 时 API 全绿而 clone/push 全 401（194 amdc-console 实踩）；API 通过后对关联仓库探 git 鉴权，失败判整体失败并点名 scope，无可探仓库时文案明示未探测（d45345b）
+- **frontend**：查询页 /admin/query（问答+检索两页签，问答默认）——复用 QaView/SearchView；知识收集移除检索/问答页签回归生产动线；补 search 图标映射（1872659）
+- **auth**：菜单目录新增「查询」菜单与 tab.qa/tab.search 页签——默认授权 seed 自原 knowledge 对应节点（存量角色零迁移），原 admin.knowledge.tab.qa/search 下架 retired（789cb6d）
+
+### 修复
+
+- **integration**：withToken 支持 BASIC 凭据——"username\npassword" 原样内嵌 URL 含换行必炸，转写为 user:pass userInfo（抽出 userInfoFor）（9b3734f）
+- **frontend**：编辑项目回显远端仓库地址——ProjectView 不含 remoteUrl，表单此前恒为空；现编辑 CLONE 项目时拉取主库记录回显 remoteUrl/integrationId（后端 null=保持，原样保存无副作用）（032fd4a）
+- **scripts**：build-dist.sh 增加 go 常见安装路径回退探测——本机 go 解压装在 ~/go/go1.26.4 不在 PATH，deploy-194 全量构建直接失败；与 deploy-common.sh 的 JDK 21 回退同思路，取最新版本目录（08135e9）
+
 ## [0.1.0-20261218+3b06718] - 2026-12-18
 
 - 提交：3b06718
