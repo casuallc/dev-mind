@@ -10,6 +10,7 @@ import type {
   ProjectEnvironment,
   ProjectInput,
   ProjectLock,
+  ProjectMember,
   ProjectRepo,
   ProjectRepoInput,
   WorktreeInfo,
@@ -165,4 +166,26 @@ export function releaseWrite(id: string): Promise<ProjectLock> {
 
 export function listWorktrees(id: string): Promise<WorktreeInfo[]> {
   return api.get<WorktreeInfo[]>(`/projects/${id}/worktrees`)
+}
+
+// ---------------- CAP-62 项目成员与可见性 ----------------
+
+export function listMembers(id: string): Promise<ProjectMember[]> {
+  return api.get<ProjectMember[]>(`/projects/${id}/members`)
+}
+
+export function addMember(id: string, username: string): Promise<ProjectMember> {
+  return api.post<ProjectMember>(`/projects/${id}/members`, { username })
+}
+
+export function removeMember(id: string, username: string): Promise<void> {
+  return api.del(`/projects/${id}/members/${encodeURIComponent(username)}`)
+}
+
+export function transferOwner(id: string, username: string): Promise<ProjectMember> {
+  return api.post<ProjectMember>(`/projects/${id}/transfer-owner`, { username })
+}
+
+export function updateVisibility(id: string, visibility: string): Promise<Project> {
+  return api.put<Project>(`/projects/${id}/visibility`, { visibility })
 }

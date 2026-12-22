@@ -55,6 +55,12 @@ export interface VisibleMenus {
   knownPaths: string[]
 }
 
+/** CAP-62 成员选择器轻量用户视图（GET /api/auth/user-lookup，已认证即可） */
+export interface UserLookup {
+  username: string
+  displayName?: string
+}
+
 /** CAP-35 我的第三方账号视图：一行 = 一个 ENABLED 平台实例 + 我的绑定状态（不含 secret 明文） */
 export interface PlatformAccount {
   integrationId: number

@@ -30,6 +30,8 @@ export interface Project {
   contextSummary?: string
   summaryGeneratedAt?: string
   ownerId?: string
+  /** CAP-62：项目可见性（PUBLIC / PRIVATE；空 = PUBLIC） */
+  visibility?: string
   /** CAP-41：项目种类（NORMAL / WORKLOG——工作日志空间，runner 持久工作区，无仓库语义） */
   kind?: string
   createdAt: string
@@ -184,4 +186,13 @@ export interface WorktreeInfo {
   path: string
   branch: string
   sessionId: string
+}
+
+// CAP-62 项目成员（对应后端 ProjectMemberView）
+export interface ProjectMember {
+  username: string
+  displayName?: string
+  role: string // OWNER / MEMBER
+  createdAt?: string
+  createdBy?: string
 }

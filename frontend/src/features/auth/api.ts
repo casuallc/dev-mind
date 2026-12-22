@@ -1,5 +1,5 @@
 import { api } from '../../shared/api/client'
-import type { AuthUser, LoginResponse, MenuItem, RoleView, VisibleMenus } from './types'
+import type { AuthUser, LoginResponse, MenuItem, RoleView, UserLookup, VisibleMenus } from './types'
 import type { PlatformAccount } from './types'
 
 export function login(username: string, password: string) {
@@ -19,6 +19,11 @@ export function changePassword(oldPassword: string, newPassword: string) {
 }
 
 // ---- 用户管理（ADMIN） ----
+
+/** CAP-62：成员选择器用户检索（仅 username/displayName，已认证即可，封顶 20 条） */
+export function lookupUsers(kw: string) {
+  return api.get<UserLookup[]>(`/auth/user-lookup${kw ? `?kw=${encodeURIComponent(kw)}` : ''}`)
+}
 
 export function listUsers() {
   return api.get<AuthUser[]>('/auth/users')

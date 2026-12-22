@@ -3,6 +3,7 @@ import { useCallback, useEffect, useState } from 'react'
 import { Button, Card, Descriptions, Empty, Space, Spin, Tag, Typography } from 'antd'
 import { ReloadOutlined } from '@ant-design/icons'
 import WorktreesTab from '../components/WorktreesTab'
+import ProjectMembersCard from '../components/ProjectMembersCard'
 import { listWorktrees } from '../api'
 import { useCurrentProject } from '../../../app/useCurrentProject'
 import type { WorktreeInfo } from '../types'
@@ -69,6 +70,10 @@ export default function ProjectOverviewPage() {
       <Card size="small" title={`活跃 Worktree（${worktrees.length}）`}>
         <WorktreesTab worktrees={worktrees} onRefresh={loadWorktrees} />
       </Card>
+
+      {project.kind !== 'WORKLOG' && (
+        <ProjectMembersCard project={project} onProjectReload={reload} />
+      )}
     </Space>
   )
 }
