@@ -109,6 +109,8 @@ agent-runner 节点（Go 单二进制，可 Windows 服务/systemd/launchd 托�
 
 **194 真机验收（2026-12-18）**：RabbitMQ 官网 34 篇文档（部署/运维/使用，link 来源 `rabbitmq-official-docs`）全链跑通——采集 34/34 → RUNNER 路由 ai-summary 全部 SUCCEEDED → 回流发布 **454 条已发布知识**（覆盖 38 个分析运行）→ 问答首轮带引用（5 条注入全部 `[n]` 命中落 citations_json）、多轮追问、总结草稿回流为资料（PARSED）。真机逼出并修复三个缺陷：Go runner `result` 事件 8192 截断致结构化产出解析失败（5b97d9e4，协议约定仅 assistant 截断）；回流适用性残缺行（RANGE 缺起止/EQ 缺值）400 整批（9a7d31f9，降级丢弃+强制人工确认）；ai-summary 提示词未约束分类编码，AI 自由发挥中文名称被 FR-15 字典校验全量静默丢弃（3b067184，提示词注入启用编码清单，promptVersion 升 2026-12-18）。
 
+**CAP-123 查询独立菜单已交付（2026-12-22）**：检索/问答从「知识收集」抽出为「知识库」分组下的独立菜单「查询」（`/admin/query`，页签 问答在前、检索在后）；新增 `admin.query` 菜单与 `admin.query.tab.qa`/`tab.search` 节点，默认授权 seedFromKeys 复制原 `admin.knowledge.tab.*`（存量角色零迁移），原两页签节点下架 retired；知识收集页收敛为 资料→AI 分析→知识库→来源→授权 生产动线。
+
 M1.1 首个业务增量来源按 CAP-119 规划推进；场景的知识注入尚未恢复。
 
 ### 3.5 工作日志
