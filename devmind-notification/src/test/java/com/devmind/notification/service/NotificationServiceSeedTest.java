@@ -29,7 +29,7 @@ class NotificationServiceSeedTest {
 
     private NotificationService service() {
         return new NotificationService(mock(NotificationRepository.class), channelRepo, prefsRepo,
-                null, new ObjectMapper(), List.of(), null);
+                null, new ObjectMapper(), List.of(), null, null);
     }
 
     @Test

@@ -1,7 +1,9 @@
 package com.devmind.notification.service;
 
+import com.devmind.common.authz.AuthorizationService;
 import com.devmind.common.authz.ExecutionContext;
 import com.devmind.common.authz.ExecutionContextHolder;
+import com.devmind.common.authz.ResourceTarget;
 import com.devmind.common.exception.DevMindException;
 import com.devmind.common.exception.ErrorCode;
 import com.devmind.common.notification.NotificationEvent;
@@ -63,6 +65,8 @@ public class NotificationService implements NotificationPublisher {
     private final List<NotificationChannel> channels;
     /** 动作处理器用 ObjectProvider 延迟解析，避免与 session 模块形成启动期循环依赖。 */
     private final ObjectProvider<NotificationActionHandler> actionHandlers;
+    /** CAP-108 M2：授权引擎（测试桩传 null 时靠 visibleToCurrent 兜底）。 */
+    private final AuthorizationService authz;
 
     public NotificationService(NotificationRepository repo,
                                NotificationChannelRepository channelRepo,
@@ -70,7 +74,8 @@ public class NotificationService implements NotificationPublisher {
                                NotificationProperties props,
                                ObjectMapper mapper,
                                List<NotificationChannel> channels,
-                               ObjectProvider<NotificationActionHandler> actionHandlers) {
+                               ObjectProvider<NotificationActionHandler> actionHandlers,
+                               AuthorizationService authz) {
         this.repo = repo;
         this.channelRepo = channelRepo;
         this.prefsRepo = prefsRepo;
@@ -78,6 +83,7 @@ public class NotificationService implements NotificationPublisher {
         this.mapper = mapper;
         this.channels = channels;
         this.actionHandlers = actionHandlers;
+        this.authz = authz;
     }
 
     @PostConstruct
@@ -225,6 +231,21 @@ public class NotificationService implements NotificationPublisher {
         return e.getRecipient() == null || e.getRecipient().equals(currentUser());
     }
 
+    /**
+     * CAP-108 M2：实例操作先经引擎 OWNER_ONLY 判定（有执行上下文时）。
+     * 广播（recipient==null）按当前用户自归属处理——任何人可标己读广播的语义不变；
+     * 无上下文（内部/异步路径）跳过引擎，由 visibleToCurrent 兜底（fail-closed）。
+     */
+    private void requireWriteIfContext(NotificationEntity e) {
+        if (authz == null || ExecutionContextHolder.current().isEmpty()) {
+            return;
+        }
+        String owner = e.getRecipient() != null && !e.getRecipient().isBlank()
+                ? e.getRecipient() : currentUser();
+        authz.require("notification.write",
+                ResourceTarget.owned("NOTIFICATION", String.valueOf(e.getId()), owner));
+    }
+
     public List<NotificationView> list(String level, boolean unreadOnly, int limit) {
         String user = currentUser();
         NotificationLevel lv = parseLevel(level);
@@ -258,8 +279,11 @@ public class NotificationService implements NotificationPublisher {
     @Transactional
     public void markRead(Long id) {
         NotificationEntity e = repo.findById(id)
-                .filter(this::visibleToCurrent)
                 .orElseThrow(() -> new DevMindException(ErrorCode.NOT_FOUND, "通知不存在: " + id));
+        requireWriteIfContext(e);
+        if (!visibleToCurrent(e)) {
+            throw new DevMindException(ErrorCode.NOT_FOUND, "通知不存在: " + id);
+        }
         e.setReadAt(Instant.now());
         repo.save(e);
     }
@@ -280,8 +304,11 @@ public class NotificationService implements NotificationPublisher {
     @Transactional
     public NotificationView action(Long id, String action) {
         NotificationEntity ent = repo.findById(id)
-                .filter(this::visibleToCurrent)
                 .orElseThrow(() -> new DevMindException(ErrorCode.NOT_FOUND, "通知不存在: " + id));
+        requireWriteIfContext(ent);
+        if (!visibleToCurrent(ent)) {
+            throw new DevMindException(ErrorCode.NOT_FOUND, "通知不存在: " + id);
+        }
         if (action == null || action.isBlank()) {
             throw new DevMindException(ErrorCode.BAD_REQUEST, "缺少动作");
         }

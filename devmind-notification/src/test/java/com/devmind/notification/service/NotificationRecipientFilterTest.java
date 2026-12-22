@@ -35,7 +35,7 @@ class NotificationRecipientFilterTest {
 
     private NotificationService service() {
         return new NotificationService(repo, mock(NotificationChannelRepository.class),
-                mock(NotificationPrefsRepository.class), null, new ObjectMapper(), List.of(), null);
+                mock(NotificationPrefsRepository.class), null, new ObjectMapper(), List.of(), null, null);
     }
 
     private void loginAs(String username) {
@@ -138,7 +138,7 @@ class NotificationRecipientFilterTest {
                 mock(com.devmind.notification.config.NotificationProperties.class);
         when(props.dedupMinutes()).thenReturn(30);
         NotificationService svc = new NotificationService(repo, mock(NotificationChannelRepository.class),
-                mock(NotificationPrefsRepository.class), props, new ObjectMapper(), List.of(), null);
+                mock(NotificationPrefsRepository.class), props, new ObjectMapper(), List.of(), null, null);
         when(repo.save(any())).thenAnswer(inv -> inv.getArgument(0));
 
         svc.emit(new com.devmind.notification.dto.NotificationDraft(NotificationLevel.P1,
