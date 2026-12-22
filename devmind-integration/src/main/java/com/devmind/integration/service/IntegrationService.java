@@ -198,14 +198,79 @@ public class IntegrationService implements PlatformIntegrationHook {
         IntegrationEntity e = require(id);
         IntegrationConnector connector = connectorFor(e);
         IntegrationConnector.TestResult result;
+        String token = null;
         try {
-            result = connector.testConnection(e, tokenOf(e));
+            token = tokenOf(e);
+            result = connector.testConnection(e, token);
         } catch (Exception ex) {
             result = new IntegrationConnector.TestResult(false, "连接异常：" + ex.getMessage(), e.getBaseUrl());
+        }
+        // API 连通后再探 git 鉴权：GitLab PAT 只有 read_api 时 /user 能过、clone/push 全 401
+        // （2026-12-22 194 环境 amdc-console 实踩，"凭证没问题"假象），必须把 scope 缺失暴露在测试时
+        if (result.ok() && token != null
+                && (IntegrationEntity.TYPE_GITLAB.equals(e.getType())
+                        || IntegrationEntity.TYPE_GITHUB.equals(e.getType()))) {
+            result = probeGitAccess(e, token, result);
         }
         recordCall(e.getId(), "test", null, null, result.ok(), result.ok() ? null : result.message());
         audit("test", id, null, result.ok(), result.message());
         return result;
+    }
+
+    /**
+     * git 访问探测：对任一关联仓库做 ls-remote（只读）。无可探仓库（未关联/file://）时跳过
+     * 并在文案明示——探不了不代表凭证有 git 权限。API 成功而 git 失败 → 整体判失败并点名 scope。
+     */
+    /** package-private 供单测直驱 */
+    IntegrationConnector.TestResult probeGitAccess(IntegrationEntity e, String token,
+                                                   IntegrationConnector.TestResult apiResult) {
+        String repoUrl = firstProbeRepoUrl(e);
+        if (repoUrl == null) {
+            return new IntegrationConnector.TestResult(true,
+                    apiResult.message() + "（无关联仓库，git 访问未探测）", apiResult.detail());
+        }
+        GitRemoteOps.GitResult git;
+        try {
+            git = gitOps.lsRemote(repoUrl, token);
+        } catch (Exception ex) {
+            git = new GitRemoteOps.GitResult(false, ex.getMessage());
+        }
+        if (git.ok()) {
+            return new IntegrationConnector.TestResult(true,
+                    apiResult.message() + "；git 访问正常", apiResult.detail());
+        }
+        return new IntegrationConnector.TestResult(false,
+                apiResult.message() + "；但 git 访问失败（API 正常而 git 401 多为 PAT 缺 read_repository scope）："
+                        + tail(git.output()),
+                apiResult.detail());
+    }
+
+    /** 探测用仓库 URL：优先用本集成作克隆凭据的 project_repos 行，其次 ENABLED 绑定指向的仓库 */
+    private String firstProbeRepoUrl(IntegrationEntity e) {
+        for (ProjectRepoEntity r : projectRepoRepo.findByIntegrationId(e.getId())) {
+            if (probeableUrl(r.getRemoteUrl())) {
+                return r.getRemoteUrl();
+            }
+        }
+        for (IntegrationBindingEntity b : bindingRepo.findByIntegrationId(e.getId())) {
+            if (!IntegrationBindingEntity.STATUS_ENABLED.equals(b.getStatus())) {
+                continue;
+            }
+            ProjectRepoEntity r = projectRepoRepo.findById(b.getRepoId()).orElse(null);
+            if (r != null && probeableUrl(r.getRemoteUrl())) {
+                return r.getRemoteUrl();
+            }
+        }
+        return null;
+    }
+
+    /** http/https 远端才可 ls-remote 探测（file:// 本地验证通道无鉴权可探） */
+    private static boolean probeableUrl(String remoteUrl) {
+        if (remoteUrl == null || remoteUrl.isBlank()) {
+            return false;
+        }
+        String u = remoteUrl.trim();
+        return u.startsWith("http://") || u.startsWith("https://");
     }
 
     /** FR-02 未保存配置的连接测试（新建/编辑表单内预检）：凭据只在内存使用，不落库、不写调用日志 */
