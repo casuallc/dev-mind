@@ -512,33 +512,51 @@ func (r Repository) networkGitOutput(ctx context.Context, timeout time.Duration,
 }
 
 func (r Repository) runNetworkGit(ctx context.Context, timeout time.Duration, dir string, diagnostics bool, args ...string) (string, error) {
+	secrets := []string{r.Token}
 	if proxy, _ := ctx.Value(gitProxyKey{}).(string); proxy != "" {
 		args = append([]string{"-c", "http.proxy=" + proxy}, args...)
+		secrets = append(secrets, proxy)
+		if parsed, err := url.Parse(proxy); err == nil && parsed.User != nil {
+			username := parsed.User.Username()
+			password, hasPassword := parsed.User.Password()
+			if username != "" {
+				secrets = append(secrets, username)
+			}
+			if hasPassword && password != "" {
+				secrets = append(secrets, password)
+			}
+			if username != "" {
+				// net/http and curl may expose Proxy-Authorization as Basic
+				// base64(username:password), which does not contain either raw secret.
+				secrets = append(secrets, base64.StdEncoding.EncodeToString([]byte(username+":"+password)))
+			}
+		}
 	}
 	var env []string
 	if r.Token != "" {
 		auth := base64.StdEncoding.EncodeToString([]byte("oauth2:" + r.Token))
+		secrets = append(secrets, auth)
 		env = []string{"GIT_CONFIG_COUNT=2", "GIT_CONFIG_KEY_0=http." + r.RemoteURL + ".extraHeader",
 			"GIT_CONFIG_VALUE_0=Authorization: Basic " + auth,
 			"GIT_CONFIG_KEY_1=http.followRedirects", "GIT_CONFIG_VALUE_1=false"}
 	}
-	return runGitMode(ctx, timeout, dir, env, diagnostics, args...)
+	return runGitMode(ctx, timeout, dir, env, diagnostics, secrets, args...)
 }
 
 func runGit(ctx context.Context, timeout time.Duration, dir string, env []string, args ...string) (string, error) {
-	return runGitMode(ctx, timeout, dir, env, false, args...)
+	return runGitMode(ctx, timeout, dir, env, false, nil, args...)
 }
 
-func runGitMode(ctx context.Context, timeout time.Duration, dir string, env []string, diagnostics bool, args ...string) (string, error) {
-	output, err := readGitMode(ctx, timeout, dir, env, diagnostics, args...)
+func runGitMode(ctx context.Context, timeout time.Duration, dir string, env []string, diagnostics bool, secrets []string, args ...string) (string, error) {
+	output, err := readGitMode(ctx, timeout, dir, env, diagnostics, secrets, args...)
 	return strings.TrimSpace(output), err
 }
 
 func readGit(ctx context.Context, timeout time.Duration, dir string, env []string, args ...string) (string, error) {
-	return readGitMode(ctx, timeout, dir, env, false, args...)
+	return readGitMode(ctx, timeout, dir, env, false, nil, args...)
 }
 
-func readGitMode(ctx context.Context, timeout time.Duration, dir string, env []string, diagnostics bool, args ...string) (string, error) {
+func readGitMode(ctx context.Context, timeout time.Duration, dir string, env []string, diagnostics bool, secrets []string, args ...string) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "git", append([]string{"-c", "core.longpaths=true"}, args...)...)
@@ -551,8 +569,11 @@ func readGitMode(ctx context.Context, timeout time.Duration, dir string, env []s
 		return "", errors.New("could not contain Git process")
 	}
 	defer release()
-	var output gitOutput
+	var output, diagnostic gitOutput
 	cmd.Stdout = &output
+	// All failures need stderr for an actionable session event. verify_push also
+	// needs successful stdout/stderr output, retaining its existing behavior.
+	cmd.Stderr = &diagnostic
 	if diagnostics {
 		cmd.Stderr = &output
 	}
@@ -565,7 +586,7 @@ func readGitMode(ctx context.Context, timeout time.Duration, dir string, env []s
 		return "", errors.New("could not contain Git process")
 	}
 	if err := cmd.Wait(); err != nil {
-		return "", fmt.Errorf("git %s failed", args[0])
+		return "", gitFailure(args, output.body.String(), diagnostic.body.String(), secrets)
 	}
 	if output.truncated {
 		return "", errors.New("git output exceeds 2 MiB")
@@ -584,4 +605,60 @@ func (out *gitOutput) Write(data []byte) (int, error) {
 	out.truncated = out.truncated || n < len(data)
 	_, _ = out.body.Write(data[:n])
 	return len(data), nil
+}
+
+// gitFailure preserves the real subcommand (not injected -c options) and a
+// bounded stderr tail. Secrets are removed before the error crosses into the
+// runner event stream; arguments and exit errors are deliberately not echoed.
+func gitFailure(args []string, output, stderr string, secrets []string) error {
+	command := "unknown"
+	for i := 0; i < len(args); i++ {
+		if args[i] == "-c" {
+			i++ // skip the configuration value as well as the option
+			continue
+		}
+		if args[i] != "" && !strings.HasPrefix(args[i], "-") {
+			command = args[i]
+			break
+		}
+	}
+	detail := redactGitDiagnostic(strings.TrimSpace(stderr), secrets)
+	if detail == "" {
+		detail = redactGitDiagnostic(strings.TrimSpace(output), secrets)
+	}
+	const detailLimit = 2048
+	runes := []rune(detail)
+	if len(runes) > detailLimit {
+		detail = "..." + string(runes[len(runes)-detailLimit:])
+	}
+	if detail != "" {
+		return fmt.Errorf("git %s failed: %s", command, detail)
+	}
+	return fmt.Errorf("git %s failed", command)
+}
+
+func redactGitDiagnostic(text string, secrets []string) string {
+	for _, secret := range secrets {
+		if secret == "" {
+			continue
+		}
+		text = strings.ReplaceAll(text, secret, "[REDACTED]")
+		// URL diagnostics variously use query (+ for space) or userinfo/path
+		// (%20 for space) escaping; redact both representations.
+		text = strings.ReplaceAll(text, url.QueryEscape(secret), "[REDACTED]")
+		text = strings.ReplaceAll(text, url.PathEscape(secret), "[REDACTED]")
+		if parsed, err := url.Parse(secret); err == nil && parsed.User != nil {
+			if username := parsed.User.Username(); username != "" {
+				text = strings.ReplaceAll(text, username, "[REDACTED]")
+				text = strings.ReplaceAll(text, url.QueryEscape(username), "[REDACTED]")
+				text = strings.ReplaceAll(text, url.PathEscape(username), "[REDACTED]")
+			}
+			if password, ok := parsed.User.Password(); ok && password != "" {
+				text = strings.ReplaceAll(text, password, "[REDACTED]")
+				text = strings.ReplaceAll(text, url.QueryEscape(password), "[REDACTED]")
+				text = strings.ReplaceAll(text, url.PathEscape(password), "[REDACTED]")
+			}
+		}
+	}
+	return text
 }
