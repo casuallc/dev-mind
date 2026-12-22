@@ -161,6 +161,8 @@ public class SessionManagerService {
 
     /** 运行中会话注册表（本地/远程统一句柄）。 */
     private final Map<String, SessionHandle> runtimes = new ConcurrentHashMap<>();
+    /** 服务端重启后、runner hello 对账前建立的 WS 订阅；键 = 会话，值 = 待挂接消费者。 */
+    private final Map<String, Set<Consumer<SessionEvent>>> pendingRemoteSubs = new ConcurrentHashMap<>();
 
     public SessionManagerService(IdentityService identityService,
                                  ProjectService projectService,
@@ -1292,13 +1294,84 @@ public class SessionManagerService {
         }
     }
 
-    /** 订阅实时事件流，返回回放（环形缓冲快照）。 */
+    /**
+     * 订阅实时事件流，返回回放（环形缓冲快照）。服务端刚重启而 runner 尚未 hello 时，
+     * 活动远程会话先回放 DB 历史并暂存订阅；对账存活后挂到重建的 runtime，清单外判 FAILED
+     * 后直接通知订阅者。此处不能阻塞 WS 建连线程等最长 30 秒的 runner 重连。
+     */
     public List<SessionEvent> subscribe(String id, Consumer<SessionEvent> consumer) {
-        SessionHandle rt = requireRuntime(id);
-        return rt.subscribe(consumer);
+        SessionHandle rt = runtimes.get(id);
+        if (rt != null) {
+            return rt.subscribe(consumer);
+        }
+        SessionEntity ent = requireEntity(id);
+        requireSessionRead(ent);
+        if (ent.getAgentNodeId() == null || ent.getAgentNodeId().isBlank()
+                || !SessionState.valueOf(ent.getStatus()).isActive()) {
+            throw new DevMindException(ErrorCode.NOT_FOUND, "会话不在运行中: " + id);
+        }
+        List<SessionEvent> history = events(id, -1, props.toRuntimeSettings().ringBuffer());
+        Set<Consumer<SessionEvent>> pending = pendingRemoteSubs.computeIfAbsent(id,
+                k -> ConcurrentHashMap.newKeySet());
+        pending.add(consumer);
+        // hello 可能发生在暂存前后：只接管当前 consumer，pending.add 本身可被 reattach 并发挂接，
+        // 不能 drain 整组订阅后只给当前调用者 replay（会让同组其他订阅丢回放）。
+        rt = runtimes.get(id);
+        if (rt != null && pending.remove(consumer)) {
+            if (pending.isEmpty()) {
+                pendingRemoteSubs.remove(id, pending);
+            }
+            rt.subscribe(consumer);
+            return rt.replay();
+        }
+        // 对账可能在订阅暂存前刚好判死：补读状态，避免留下永不再触发的孤儿订阅。
+        SessionEntity latest = sessionRepo.findById(id).orElse(ent);
+        if (rt == null && !SessionState.valueOf(latest.getStatus()).isActive()) {
+            pending.remove(consumer);
+            if (pending.isEmpty()) {
+                pendingRemoteSubs.remove(id, pending);
+            }
+            throw new DevMindException(ErrorCode.NOT_FOUND, "会话不在运行中: " + id);
+        }
+        return history;
+    }
+
+    /** 暂存订阅转挂到 reattach 的 runtime（replay 已由 subscribe 从 DB 返回，不重复回放）。 */
+    private void attachPendingRemoteSubs(String id, SessionHandle rt) {
+        Set<Consumer<SessionEvent>> pending = pendingRemoteSubs.remove(id);
+        if (pending != null) {
+            pending.forEach(rt::subscribe);
+        }
+    }
+
+    /** hello 清单外的会话通知等待窗口内的订阅；此时无 runtime 可用，状态由对账统一落库。 */
+    private void notifyPendingRemoteExit(String id, String reason) {
+        Set<Consumer<SessionEvent>> pending = pendingRemoteSubs.remove(id);
+        if (pending == null || pending.isEmpty()) {
+            return;
+        }
+        List<SessionEvent> history = events(id, -1, props.toRuntimeSettings().ringBuffer());
+        long seq = history.isEmpty() ? 0 : history.get(history.size() - 1).seq();
+        SessionEvent event = SessionEvent.of(seq + 1, "state", reason, "system",
+                Instant.now().toEpochMilli(),
+                Map.of("state", SessionState.FAILED.name(), "reason", reason));
+        for (Consumer<SessionEvent> consumer : pending) {
+            try {
+                consumer.accept(event);
+            } catch (Exception e) {
+                log.debug("对账失败事件推送失败: session={} err={}", id, e.getMessage());
+            }
+        }
     }
 
     public void unsubscribe(String id, Consumer<SessionEvent> consumer) {
+        Set<Consumer<SessionEvent>> pending = pendingRemoteSubs.get(id);
+        if (pending != null) {
+            pending.remove(consumer);
+            if (pending.isEmpty()) {
+                pendingRemoteSubs.remove(id, pending);
+            }
+        }
         SessionHandle rt = runtimes.get(id);
         if (rt != null) {
             rt.unsubscribe(consumer);
@@ -1603,6 +1676,7 @@ public class SessionManagerService {
         SessionEntity ent = requireEntity(id);
         requireSessionWrite(ent);
         SessionHandle rt = runtimes.remove(id);
+        pendingRemoteSubs.remove(id);
         if (rt != null) {
             rt.unsubscribeAll();
             rt.kill();
@@ -2469,6 +2543,7 @@ public class SessionManagerService {
                         eventSaver, listener, runtimeSettingsFor(resumeScenario(ent)));
                 restoreRuntimeHistory(ent.getId(), rt);
                 runtimes.put(ent.getId(), rt);
+                attachPendingRemoteSubs(ent.getId(), rt);
                 rt.noteReconnected();
                 log.info("服务端重启后对账：会话 {} reattach 到节点 {}", ent.getId(), nodeId);
             } else {
@@ -2478,6 +2553,7 @@ public class SessionManagerService {
                 ent.setFinishedAt(Instant.now());
                 ent.setUpdatedAt(Instant.now());
                 sessionRepo.save(ent);
+                notifyPendingRemoteExit(ent.getId(), reason);
                 eventPublisher.publish(SimpleDomainEvent.of("session.completed", ent.getProjectId(),
                         ent.getWorkItemId(), ent.getCreatedBy(),
                         "会话 " + ent.getId() + " 失败（" + reason + "）",

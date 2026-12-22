@@ -123,7 +123,25 @@ def isolated_app(folder):
     if not mvn:
         raise RuntimeError("Maven missing; build first: mvn -q install -DskipTests")
     command = [mvn, "-q", "-pl", "devmind-app", "spring-boot:run", "-Dspring-boot.run.profiles=e2e"]
-    with (folder / "app.log").open("w", encoding="utf-8") as log:
+    proc = None
+    log = None
+    starts = 0
+
+    def stop():
+        nonlocal proc, log
+        current, current_log = proc, log
+        proc = log = None
+        if current is not None:
+            try:
+                stop_tree(current)
+            finally:
+                current_log.close()
+
+    def start():
+        nonlocal proc, log, starts
+        starts += 1
+        log = (folder / ("app.log" if starts == 1 else f"app-restart-{starts - 1}.log")).open(
+            "a", encoding="utf-8")
         proc = subprocess.Popen(command, cwd=ROOT, env=env, stdout=log, stderr=subprocess.STDOUT,
                                 start_new_session=os.name != "nt")
         try:
@@ -131,18 +149,31 @@ def isolated_app(folder):
             deadline = time.monotonic() + 180
             while True:
                 if proc.poll() is not None:
-                    raise RuntimeError("App exited; see app.log")
+                    raise RuntimeError("App exited; see app log")
                 try:
                     api.request("GET", "/health")
                     break
                 except (OSError, AssertionError):
                     if time.monotonic() > deadline:
-                        raise RuntimeError("App startup timeout; see app.log")
+                        raise RuntimeError("App startup timeout; see app log")
                     time.sleep(1)
             api.login("admin", config["devmind.auth.admin-password"])
-            yield api
-        finally:
-            stop_tree(proc)
+            return api
+        except Exception:
+            stop()
+            raise
+
+    def restart():
+        stop()
+        return start()
+
+    try:
+        api = start()
+        # Only this context's private H2 process can be restarted; tests never receive a generic app killer.
+        api.restart = restart
+        yield api
+    finally:
+        stop()
 
 
 class Result(unittest.TextTestResult):

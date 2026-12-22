@@ -236,6 +236,13 @@
       "cap": "CAP-51"
     },
     {
+      "id": "regression.session-recovery-waits-for-runner-hello",
+      "test": "Regression.test_session_recovery_waits_for_runner_hello",
+      "suite": "regression",
+      "owner": "session",
+      "cap": "CAP-34"
+    },
+    {
       "id": "regression.session-create-attachments-in-view",
       "test": "Regression.test_session_create_attachments_in_view",
       "suite": "regression",

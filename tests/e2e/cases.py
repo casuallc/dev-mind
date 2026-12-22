@@ -6,6 +6,7 @@ import os
 import shutil
 import signal
 import socket
+import struct
 import sys
 import unittest
 import urllib.parse
@@ -13,6 +14,7 @@ import uuid
 import subprocess
 import json
 import re
+import select
 import tarfile
 import threading
 import time
@@ -78,6 +80,258 @@ def _socks5_connect(socks_port, host, target_port, timeout=15):
     while len(rest) < 6:
         rest += s.recv(6 - len(rest))
     return 0, s
+
+
+class _TcpGate:
+    """隔离用例的 runner 控制连接闸门；pause 保留进程与 Claude，仅阻断 hello 到达后端。"""
+
+    def __init__(self, upstream):
+        self.upstream = upstream
+        self.lock = threading.Lock()
+        self.paused = False
+        self.closed = False
+        self.pairs = set()
+        self.held = set()
+        self.listener = socket.socket()
+        self.listener.bind(("127.0.0.1", 0))
+        self.listener.listen(16)
+        self.port = self.listener.getsockname()[1]
+        self.thread = threading.Thread(target=self._accept, name="e2e-tcp-gate", daemon=True)
+        self.thread.start()
+
+    def _accept(self):
+        while True:
+            try:
+                client, _ = self.listener.accept()
+            except OSError:
+                return
+            upstream = None
+            with self.lock:
+                if self.closed:
+                    client.close()
+                    continue
+                if self.paused:
+                    self.held.add(client)
+                    continue
+                try:
+                    upstream = socket.create_connection(self.upstream, timeout=15)
+                except OSError:
+                    client.close()
+                    continue
+                pair = (client, upstream)
+                self.pairs.add(pair)
+            self._start_relay(pair)
+
+    def _start_relay(self, pair):
+        for source, target in (pair, pair[::-1]):
+            threading.Thread(target=self._relay, args=(source, target, pair),
+                             name="e2e-tcp-relay", daemon=True).start()
+
+    def _relay(self, source, target, pair):
+        try:
+            while True:
+                data = source.recv(64 * 1024)
+                if not data:
+                    break
+                target.sendall(data)
+        except OSError:
+            pass
+        finally:
+            with self.lock:
+                self.pairs.discard(pair)
+                closed = self.closed
+            for sock in pair:
+                try:
+                    sock.shutdown(socket.SHUT_RDWR)
+                except OSError:
+                    pass
+                sock.close()
+            if closed:
+                return
+
+    def pause(self):
+        with self.lock:
+            self.paused = True
+            pairs = list(self.pairs)
+            self.pairs.clear()
+        for pair in pairs:
+            for sock in pair:
+                try:
+                    sock.shutdown(socket.SHUT_RDWR)
+                except OSError:
+                    pass
+                sock.close()
+
+    def resume(self):
+        with self.lock:
+            self.paused = False
+            held = list(self.held)
+            self.held.clear()
+            pairs = []
+            for client in held:
+                try:
+                    upstream = socket.create_connection(self.upstream, timeout=15)
+                    pair = (client, upstream)
+                    self.pairs.add(pair)
+                    pairs.append(pair)
+                except OSError:
+                    client.close()
+        for pair in pairs:
+            self._start_relay(pair)
+
+    def wait_held(self, timeout=40):
+        deadline = time.monotonic() + timeout
+        while True:
+            with self.lock:
+                if self.held:
+                    return
+            if time.monotonic() >= deadline:
+                raise AssertionError("runner 重连未到达暂停闸门")
+            time.sleep(0.1)
+
+    def close(self):
+        with self.lock:
+            if self.closed:
+                return
+            self.closed = True
+            pairs, held = list(self.pairs), list(self.held)
+            self.pairs.clear()
+            self.held.clear()
+            listener = self.listener
+        listener.close()
+        for sock in held + [sock for pair in pairs for sock in pair]:
+            try:
+                sock.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+            sock.close()
+        self.thread.join(timeout=5)
+
+
+class _SessionWebSocket:
+    """标准库最小 RFC 6455 客户端：Bearer 握手、masked text、分片与控制帧。"""
+
+    def __init__(self, base, token, session_id):
+        parsed = urllib.parse.urlsplit(base)
+        if parsed.scheme != "http":
+            raise AssertionError("隔离会话 WS 只支持 http")
+        self.sock = socket.create_connection((parsed.hostname, parsed.port or 80), timeout=15)
+        self.buffer = b""
+        self.fragments = []
+        key = base64.b64encode(os.urandom(16)).decode("ascii")
+        request = (f"GET /ws/sessions/{session_id} HTTP/1.1\r\n"
+                   f"Host: {parsed.netloc}\r\n"
+                   "Upgrade: websocket\r\nConnection: Upgrade\r\n"
+                   f"Sec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\n"
+                   f"Authorization: Bearer {token}\r\n\r\n")
+        self.sock.sendall(request.encode("ascii"))
+        response = b""
+        while b"\r\n\r\n" not in response:
+            chunk = self.sock.recv(4096)
+            if not chunk:
+                raise AssertionError("会话 WS 握手提前断开")
+            response += chunk
+            if len(response) > 64 * 1024:
+                raise AssertionError("会话 WS 握手响应过大")
+        head, self.buffer = response.split(b"\r\n\r\n", 1)
+        lines = head.decode("iso-8859-1").split("\r\n")
+        if not lines[0].startswith("HTTP/1.1 101"):
+            raise AssertionError("会话 WS 握手失败: " + lines[0])
+        headers = {}
+        for line in lines[1:]:
+            name, value = line.split(":", 1)
+            headers[name.strip().lower()] = value.strip()
+        expected = base64.b64encode(hashlib.sha1(
+            (key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").encode("ascii")).digest()).decode("ascii")
+        if headers.get("sec-websocket-accept") != expected:
+            raise AssertionError("会话 WS 握手校验失败")
+
+    def _read(self, count):
+        while len(self.buffer) < count:
+            chunk = self.sock.recv(64 * 1024)
+            if not chunk:
+                raise AssertionError("会话 WS 在读取帧时断开")
+            self.buffer += chunk
+        data, self.buffer = self.buffer[:count], self.buffer[count:]
+        return data
+
+    def _frame(self):
+        head = self._read(2)
+        while True:
+            fin, opcode, masked, length = bool(head[0] & 0x80), head[0] & 0x0f, bool(head[1] & 0x80), head[1] & 0x7f
+            if masked:
+                raise AssertionError("服务端 WS 帧不应带 mask")
+            if length == 126:
+                length = struct.unpack(">H", self._read(2))[0]
+            elif length == 127:
+                length = struct.unpack(">Q", self._read(8))[0]
+            if length > 16 * 1024 * 1024:
+                raise AssertionError("会话 WS 帧超过测试上限")
+            payload = self._read(length)
+            if opcode == 0x8:
+                raise AssertionError("会话 WS 被服务端关闭")
+            if opcode == 0x9:
+                self._send(0xA, payload)
+                continue
+            if opcode == 0xA:
+                continue
+            if opcode == 0x0:
+                if not self.fragments:
+                    raise AssertionError("会话 WS 出现无起始分片")
+                self.fragments.append(payload)
+            elif not self.fragments:
+                if not fin:
+                    self.fragments = [payload]
+                    continue
+                return json.loads(payload.decode("utf-8"))
+            else:
+                raise AssertionError("会话 WS 在分片消息中插入新数据帧")
+            if fin:
+                data = b"".join(self.fragments)
+                self.fragments.clear()
+                return json.loads(data.decode("utf-8"))
+
+    def _send(self, opcode, payload):
+        mask = os.urandom(4)
+        length = len(payload)
+        header = bytes([0x80 | opcode])
+        if length < 126:
+            header += bytes([0x80 | length])
+        elif length <= 0xffff:
+            header += bytes([0x80 | 126]) + struct.pack(">H", length)
+        else:
+            header += bytes([0x80 | 127]) + struct.pack(">Q", length)
+        masked = bytes(value ^ mask[index % 4] for index, value in enumerate(payload))
+        self.sock.sendall(header + mask + masked)
+
+    def send_json(self, value):
+        self._send(0x1, json.dumps(value).encode("utf-8"))
+
+    def next_frame(self, timeout=30):
+        deadline = time.monotonic() + timeout
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise AssertionError("等待会话 WS 帧超时")
+            ready, _, _ = select.select([self.sock], [], [], remaining)
+            if not ready:
+                continue
+            self.sock.settimeout(max(1.0, deadline - time.monotonic()))
+            return self._frame()
+
+    def wait_event(self, predicate, timeout=45):
+        deadline = time.monotonic() + timeout
+        while True:
+            frame = self.next_frame(max(0.1, deadline - time.monotonic()))
+            if frame.get("type") == "event" and predicate(frame.get("event") or {}):
+                return frame["event"]
+
+    def close(self):
+        try:
+            self._send(0x8, struct.pack(">H", 1000))
+        except OSError:
+            pass
+        self.sock.close()
 
 
 class Smoke(unittest.TestCase):
@@ -423,7 +677,8 @@ class Regression(unittest.TestCase):
         return node_id
 
     def _cap104_start_runner(self, name, *, go_chat=False, project_paths=None, workspace_seed=None,
-                             shell_exec=False, exec_allowlist=("bash",), terminal_allowlist=None):
+                             shell_exec=False, exec_allowlist=("bash",), terminal_allowlist=None,
+                             control_endpoint=None):
         node_id, token = self._cap104_issue_node(name)
         folder = self.workspace / ("runner-" + uuid.uuid4().hex[:8])
         folder.mkdir()
@@ -441,6 +696,11 @@ class Regression(unittest.TestCase):
         parsed = urllib.parse.urlsplit(self.api.base)
         ws_scheme = "wss" if parsed.scheme == "https" else "ws"
         server_url = urllib.parse.urlunsplit((ws_scheme, parsed.netloc, "/ws/agent", "", ""))
+        if control_endpoint is not None:
+            self.assertTrue(go_chat, "控制连接闸门只支持 Go runner")
+            gate = urllib.parse.urlsplit(control_endpoint)
+            self.assertEqual("ws", gate.scheme)
+            server_url = urllib.parse.urlunsplit((gate.scheme, gate.netloc, "/ws/agent", "", ""))
         if go_chat:
             runner = Path(os.environ["E2E_GO_RUNNER"]).resolve()
             claude = os.environ.get("E2E_GO_CLAUDE_FIXTURE")
@@ -2259,6 +2519,56 @@ time.sleep(90)
         self.assertEqual(b"updated", git(origin, "show", f"{branch}:message.txt"))
         self.assertEqual("FINALIZED", self.api.request("GET", cleanup_route)["workspaceState"])
         self.assertTrue(self.api.request("DELETE", cleanup_route + "/workspace")["ok"])
+
+    def test_session_recovery_waits_for_runner_hello(self):
+        """CAP-34 FR-04：后端重启后的 hello 前窗口，已打开 WS 回放 DB 并续接同一订阅。"""
+        parsed = urllib.parse.urlsplit(self.api.base)
+        gate = _TcpGate((parsed.hostname, parsed.port or 80))
+        self.addCleanup(gate.close)
+        project_id = self._cap109_project("recovery")
+        node_id = self._cap104_start_runner("e2e-recovery-" + uuid.uuid4().hex[:8], go_chat=True,
+                                           control_endpoint=f"ws://127.0.0.1:{gate.port}")
+        session = self.api.request("POST", "/sessions", {
+            "taskSpec": "before-backend-restart", "projectId": project_id,
+            "agentNodeId": str(node_id)})
+        sid = session["id"]
+        route = f"/sessions/{sid}"
+        state = {"deleted": False}
+
+        def cleanup_session():
+            if not state["deleted"]:
+                self.api.request("DELETE", route)
+                state["deleted"] = True
+
+        self.addCleanup(cleanup_session)
+        deadline = time.monotonic() + 45
+        while True:
+            events = self.api.request("GET", route + "/events?afterSeq=-1")
+            if any(ev["type"] == "assistant" and "before-backend-restart" in (ev.get("content") or "")
+                   for ev in events):
+                break
+            self.assertLess(time.monotonic(), deadline, "重启前 Claude fixture 未产生历史")
+            time.sleep(0.2)
+
+        # 关闭控制连接但保留 runner/Claude 子进程；新连接被闸门挂起，不能向后端发 hello。
+        gate.pause()
+        api = self.api.restart()
+        gate.wait_held()
+        ws = _SessionWebSocket(api.base, api.token, sid)
+        self.addCleanup(ws.close)
+        snapshot = ws.next_frame()
+        self.assertEqual("snapshot", snapshot["type"])
+        self.assertTrue(any(ev.get("type") == "assistant"
+                            and "before-backend-restart" in (ev.get("content") or "")
+                            for ev in snapshot["events"]), "hello 前 WS 未回放 DB 历史")
+
+        gate.resume()
+        ws.wait_event(lambda ev: ev.get("content") == "节点已重连，会话继续")
+        marker = "after-backend-restart-" + uuid.uuid4().hex[:8]
+        ws.send_json({"type": "input", "text": marker})
+        ws.wait_event(lambda ev: ev.get("type") == "assistant" and marker in (ev.get("content") or ""))
+        api.request("POST", route + "/finish")
+        self._cap109_wait_status(sid, ("DONE",), timeout=30)
 
     def test_session_create_attachments_in_view(self):
         # CAP-68 FR-07 补充：创建附带附件要随 SessionView 回显（开场任务气泡的数据源），

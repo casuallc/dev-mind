@@ -47,8 +47,9 @@ runner 不反向查服务端业务库。
   （启动扫描 `sessions/` 目录 + hello 上报全量会话清单：会话目录 `.runner-pid` 记录的孤儿
   claude 进程整树回收——startInstant 比对防 PID 复用误杀；无主目录登记待 GC 不直接删；
   服务端重启后 hello 对账覆盖存量远程会话——清单内 reattach 挂回 RemoteSessionRuntime、
-  清单外判 FAILED）；同 projectId clone 缓存的 fetch/worktree 操作互斥锁（并发会话同库
-  不再踩同一缓存）。
+  清单外判 FAILED；服务端启动至 runner hello 的窗口内，WS 订阅先回放 DB 历史并暂存，
+  reattach 后自动挂实时流，清单外判 FAILED 时向该订阅推送失败状态）；同 projectId clone
+  缓存的 fetch/worktree 操作互斥锁（并发会话同库不再踩同一缓存）。
 - **FR-05 工作区 GC（已落地 2026-09-08）**：会话目录生命周期治理——结束收口（已有）之外，新增超龄目录清理
   （`gcDays` 天未活动才删，默认 14；删除判定保守：活跃会话/存活 pid/未超龄一律跳过，
   仓库会话须分支已推送——`git ls-remote` 无 token 判定，失败即保留，宁跳不错删）与磁盘占用上报
@@ -121,7 +122,8 @@ WS     /ws/agent                        帧扩展见上（向下兼容）
   且这些平台路径不进 `git status`（CAP-42 FR-10）；
 - runner 进程被强杀后重启：孤儿 claude 进程被回收，节点页会话状态对账正确；
 - 服务端进程重启后：runner 侧存活会话在 hello 对账中 reattach 挂回（exit 帧照常路由收口），
-  已消亡的存量会话判 FAILED；
+  已消亡的存量会话判 FAILED；hello 前已打开的会话 WS 不再报「会话不在运行中」，先回放
+  DB 历史，reattach 后接收实时事件，清单外收到失败状态；
 - 同项目两个并发会话不再因 clone 缓存竞争失败；
 - 超龄会话目录 GC：分支已推送的删除、未推送的保留，节点页可见工作区磁盘占用；
 - 会话创建带「标签要求」：仅标签全覆盖节点可调度，无命中 409；节点页可编辑标签、查看工具链；
