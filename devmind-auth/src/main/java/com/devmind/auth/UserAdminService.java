@@ -9,6 +9,10 @@ import com.devmind.auth.repo.RefreshTokenRepository;
 import com.devmind.auth.repo.UserRepository;
 import com.devmind.common.exception.DevMindException;
 import com.devmind.common.exception.ErrorCode;
+import com.devmind.common.project.ProjectMembershipAdmin;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.data.domain.Sort;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
@@ -36,20 +40,25 @@ public class UserAdminService {
             Set.of("main", "sessions", "builds", "_chat", "work", "worktrees");
     private static final SecureRandom RANDOM = new SecureRandom();
 
+    private static final Logger log = LoggerFactory.getLogger(UserAdminService.class);
+
     private final UserRepository userRepo;
     private final RefreshTokenRepository refreshTokenRepo;
     private final PasswordEncoder passwordEncoder;
     private final AuthService authService;
     private final RoleService roleService;
+    /** CAP-62 FR-02：项目成员/归属清理钩子（project 模块实现，ObjectProvider 探测防反向依赖） */
+    private final ObjectProvider<ProjectMembershipAdmin> membershipAdmin;
 
     public UserAdminService(UserRepository userRepo, RefreshTokenRepository refreshTokenRepo,
                             PasswordEncoder passwordEncoder, AuthService authService,
-                            RoleService roleService) {
+                            RoleService roleService, ObjectProvider<ProjectMembershipAdmin> membershipAdmin) {
         this.userRepo = userRepo;
         this.refreshTokenRepo = refreshTokenRepo;
         this.passwordEncoder = passwordEncoder;
         this.authService = authService;
         this.roleService = roleService;
+        this.membershipAdmin = membershipAdmin;
     }
 
     public List<UserView> list() {
@@ -148,6 +157,13 @@ public class UserAdminService {
         }
         refreshTokenRepo.deleteByUserId(u.getId());
         userRepo.delete(u);
+        // CAP-62 FR-02：清成员行 + 其名下 NORMAL 项目转让给删除操作人（同事务，失败随删除回滚）；
+        // 模块缺席（无 project 实现）时跳过
+        ProjectMembershipAdmin hook = membershipAdmin == null ? null : membershipAdmin.getIfAvailable();
+        if (hook != null) {
+            hook.onUserDeleted(u.getUsername(), operator);
+            log.info("用户删除联动完成: user={} 项目归属兜底 -> {}", u.getUsername(), operator);
+        }
     }
 
     private UserEntity require(String id) {

@@ -35,6 +35,13 @@ public class ProjectOperationCatalog implements OperationSpecProvider {
                 new OperationSpec("project.read", "project", 1, OperationEffect.READ,
                         READ_TYPES, READ_ROLES, GrantRule.none(),
                         ResourcePolicies.PROJECT_READ, "PROJECT", List.of()),
+                // CAP-62 FR-02：成员管理闭环。manage 的 OWNER 限定在 ProjectMemberService 内细化
+                // （策略只能判「项目可写」），此处仍挂 PROJECT_WRITE 把非成员挡在 403/404
+                OperationSpec.of("project.members.read", "project", OperationEffect.READ,
+                        READ_ROLES, GrantRule.none(), ResourcePolicies.PROJECT_READ, "PROJECT"),
+                OperationSpec.of("project.members.manage", "project", OperationEffect.WRITE,
+                        WRITE_ROLES, GrantRule.anyOf("project.overview.action.manage-members"),
+                        ResourcePolicies.PROJECT_WRITE, "PROJECT"),
                 OperationSpec.of("requirement.read", "project", OperationEffect.READ,
                         READ_ROLES, GrantRule.none(), ResourcePolicies.PROJECT_READ, "REQUIREMENT"),
                 OperationSpec.of("requirement.draft.generate", "project", OperationEffect.GENERATE,

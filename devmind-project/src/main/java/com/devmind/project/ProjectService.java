@@ -1075,7 +1075,7 @@ public class ProjectService {
                 e.getApiDocSource(),
                 e.getAutoRegressionOnDeploy(), e.isAutoBuildOnWiDone(), e.isAutoDeployTestOnBuild(),
                 e.getAgentNodeId(), e.getContextSummary(), e.getSummaryGeneratedAt(),
-                e.getOwnerId(), e.getKind(), e.isVerifyInDevEnabled(), e.getVerifyDailyQuota(),
+                e.getOwnerId(), e.getVisibility(), e.getKind(), e.isVerifyInDevEnabled(), e.getVerifyDailyQuota(),
                 e.isAutoDoneWiOnDev(),
                 e.getCreatedAt(), e.getUpdatedAt());
     }

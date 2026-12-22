@@ -7,9 +7,11 @@ import com.devmind.auth.model.UserEntity;
 import com.devmind.auth.repo.RefreshTokenRepository;
 import com.devmind.auth.repo.UserRepository;
 import com.devmind.common.exception.DevMindException;
+import com.devmind.common.project.ProjectMembershipAdmin;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
 import org.springframework.security.crypto.password.PasswordEncoder;
 
@@ -33,6 +35,9 @@ class UserAdminServiceTest {
     private final PasswordEncoder encoder = new BCryptPasswordEncoder();
     private final AuthService authService = mock(AuthService.class);
     private final RoleService roleService = mock(RoleService.class);
+    @SuppressWarnings("unchecked")
+    private final ObjectProvider<ProjectMembershipAdmin> membershipAdmin = mock(ObjectProvider.class);
+    private final ProjectMembershipAdmin membershipHook = mock(ProjectMembershipAdmin.class);
     private UserAdminService service;
 
     private UserEntity user(String id, String username, String role) {
@@ -57,7 +62,30 @@ class UserAdminServiceTest {
 
     @BeforeEach
     void setUp() {
-        service = new UserAdminService(userRepo, refreshRepo, encoder, authService, roleService);
+        service = new UserAdminService(userRepo, refreshRepo, encoder, authService, roleService,
+                membershipAdmin);
+    }
+
+    @Test
+    void 删除用户联动项目成员与归属清理() {
+        UserEntity target = user("u2", "bob", UserEntity.ROLE_DEVELOPER);
+        when(userRepo.findById("u2")).thenReturn(Optional.of(target));
+        when(membershipAdmin.getIfAvailable()).thenReturn(membershipHook);
+
+        service.delete("u2", "admin");
+
+        verify(membershipHook).onUserDeleted("bob", "admin");
+    }
+
+    @Test
+    void 删除用户时无project模块实现则跳过联动() {
+        UserEntity target = user("u2", "bob", UserEntity.ROLE_DEVELOPER);
+        when(userRepo.findById("u2")).thenReturn(Optional.of(target));
+        when(membershipAdmin.getIfAvailable()).thenReturn(null);
+
+        service.delete("u2", "admin");
+
+        verify(userRepo).delete(target);
     }
 
     @Test

@@ -76,6 +76,9 @@ public final class MenuCatalog {
 
             // ---------- 项目二级页签 ----------
             menu("project.overview", "概览", "/overview", MenuItemEntity.ZONE_PROJECT, null, null, 10),
+            // CAP-62 FR-02：成员管理页签 + 管理动作（默认授权随项目区全员，引擎 WRITE 角色底线收口）
+            tab("project.overview", "members", "成员", 10),
+            action("project.overview", "manage-members", "管理成员/可见性/负责人", 10, true),
             menu("project.sessions", "会话", "/sessions", MenuItemEntity.ZONE_PROJECT, null, null, 20),
             menu("project.requirements", "需求", "/requirements", MenuItemEntity.ZONE_PROJECT, null, null, 30),
             menu("project.context", "知识", "/context", MenuItemEntity.ZONE_PROJECT, null, null, 40),

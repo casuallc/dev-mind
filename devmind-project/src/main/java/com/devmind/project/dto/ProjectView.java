@@ -27,6 +27,8 @@ public record ProjectView(
         String contextSummary,
         Instant summaryGeneratedAt,
         String ownerId,
+        /** CAP-62：可见性（PUBLIC/PRIVATE；getter 兜底 null→PUBLIC） */
+        String visibility,
         /** CAP-41：项目种类（NORMAL/WORKLOG） */
         String kind,
         /** CAP-73：需求开发中验证总开关 */

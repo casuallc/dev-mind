@@ -27,6 +27,12 @@ public final class ApiPermissionCatalog {
             rule("DELETE", "/api/projects/*", "admin.projects.action.delete-project"),
             rule("POST", "/api/projects/*/summary/refresh", "admin.projects.action.edit-project"),
             rule("PUT", "/api/projects/*/summary", "admin.projects.action.edit-project"),
+            // CAP-62 FR-02 成员管理：项目级动作（OWNER 或 ADMIN，Service 层再细化）
+            rule("POST", "/api/projects/*/members", "project.overview.action.manage-members"),
+            rule("PUT", "/api/projects/*/members/*", "project.overview.action.manage-members"),
+            rule("DELETE", "/api/projects/*/members/*", "project.overview.action.manage-members"),
+            rule("POST", "/api/projects/*/transfer-owner", "project.overview.action.manage-members"),
+            rule("PUT", "/api/projects/*/visibility", "project.overview.action.manage-members"),
             rule("POST", "/api/projects/*/repos", "admin.projects.action.manage-repo"),
             rule("PUT", "/api/projects/*/repos/*", "admin.projects.action.manage-repo"),
             rule("DELETE", "/api/projects/*/repos/*", "admin.projects.action.manage-repo"),

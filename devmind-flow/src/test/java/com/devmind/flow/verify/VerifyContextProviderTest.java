@@ -145,7 +145,7 @@ class VerifyContextProviderTest {
         @Override
         public ProjectView get(String id) {
             return new ProjectView(id, "项目", null, null, List.of(), null, "ACTIVE", null, null,
-                    null, null, false, false, null, null, null, null, "NORMAL",
+                    null, null, false, false, null, null, null, null, "PUBLIC", "NORMAL",
                     projectEnabled, 20, false, null, null);
         }
     }

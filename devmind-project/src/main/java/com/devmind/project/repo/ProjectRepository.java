@@ -32,4 +32,7 @@ public interface ProjectRepository extends JpaRepository<ProjectEntity, String> 
 
     /** CAP-41：按种类 + 归属用户查（WORKLOG 项目每用户至多一个） */
     java.util.Optional<ProjectEntity> findByKindAndOwnerId(String kind, String ownerId);
+
+    /** CAP-62 FR-02：用户删除联动——查其作为 OWNER 的全部项目（转让给删除操作人） */
+    List<ProjectEntity> findByOwnerId(String ownerId);
 }

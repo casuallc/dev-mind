@@ -77,6 +77,26 @@ public class AuthController {
         userAdminService.changePassword(principal.username(), req.oldPassword(), req.newPassword());
     }
 
+    /**
+     * CAP-62 FR-02 成员选择器用户检索（已认证即可，非 ADMIN 可用；路径异于 /users/**，
+     * 不命中过滤器链的 ADMIN 限定）。仅返回 username/displayName，排除系统身份 local 与停用账号，
+     * 用户量级小，内存过滤 + 封顶 20。
+     */
+    @GetMapping("/user-lookup")
+    public java.util.List<com.devmind.auth.dto.UserLookupView> userLookup(
+            @org.springframework.web.bind.annotation.RequestParam(required = false) String kw) {
+        String k = kw == null ? "" : kw.trim().toLowerCase(java.util.Locale.ROOT);
+        return userRepo.findAll().stream()
+                .filter(u -> !"local".equals(u.getUsername()) && u.isActive())
+                .filter(u -> k.isEmpty()
+                        || u.getUsername().toLowerCase(java.util.Locale.ROOT).contains(k)
+                        || (u.getDisplayName() != null
+                        && u.getDisplayName().toLowerCase(java.util.Locale.ROOT).contains(k)))
+                .limit(20)
+                .map(u -> new com.devmind.auth.dto.UserLookupView(u.getUsername(), u.getDisplayName()))
+                .toList();
+    }
+
     // ---------------- 用户管理（仅 ADMIN，过滤器链控制） ----------------
 
     @GetMapping("/users")
