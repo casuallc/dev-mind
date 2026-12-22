@@ -78,7 +78,7 @@ class PipelineOrchestratorSwitchTest {
 
         FakeBuildService() {
             super(null, null, null, null, null, null, null, null,
-                    null, null, null, null, null, null, null, Duration.ofHours(2));
+                    null, null, null, null, null, null, null, Duration.ofHours(2), null);
         }
 
         @Override
@@ -95,7 +95,7 @@ class PipelineOrchestratorSwitchTest {
 
         FakeDeploymentService() {
             super(null, null, null, null, null, null, null, null,
-                    null, null, null, null, null, null, null, Duration.ofHours(2));
+                    null, null, null, null, null, null, null, Duration.ofHours(2), null);
         }
 
         @Override

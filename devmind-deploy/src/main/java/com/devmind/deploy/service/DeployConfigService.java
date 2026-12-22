@@ -2,6 +2,9 @@ package com.devmind.deploy.service;
 
 import com.devmind.common.exception.DevMindException;
 import com.devmind.common.exception.ErrorCode;
+import com.devmind.common.authz.AuthorizationService;
+import com.devmind.common.authz.ExecutionContextHolder;
+import com.devmind.common.authz.ResourceTarget;
 import com.devmind.deploy.dto.DeployConfigRequest;
 import com.devmind.deploy.dto.DeployConfigView;
 import com.devmind.deploy.dto.DeployStepRequest;
@@ -27,13 +30,24 @@ public class DeployConfigService {
 
     private final DeployConfigRepository repo;
     private final ObjectMapper mapper;
+    /** CAP-108 M2 授权入口（可空：单测以 null 桩构造） */
+    private final AuthorizationService authz;
 
-    public DeployConfigService(DeployConfigRepository repo, ObjectMapper mapper) {
+    public DeployConfigService(DeployConfigRepository repo, ObjectMapper mapper,
+                               AuthorizationService authz) {
         this.repo = repo;
         this.mapper = mapper;
+        this.authz = authz;
+    }
+
+    private void requireIfContext(String operationId, String projectId) {
+        if (authz != null && ExecutionContextHolder.current().isPresent()) {
+            authz.require(operationId, ResourceTarget.project(projectId));
+        }
     }
 
     public DeployConfigView get(String projectId) {
+        requireIfContext("deploy.read", projectId);
         DeployConfigEntity e = repo.findByProjectId(projectId);
         if (e == null) {
             return new DeployConfigView(projectId, List.of(), List.of(), null);
@@ -42,6 +56,7 @@ public class DeployConfigService {
     }
 
     public DeployConfigView update(String projectId, DeployConfigRequest req) {
+        requireIfContext("deploy.config", projectId);
         if (req == null || req.steps() == null || req.steps().isEmpty()) {
             throw new DevMindException(ErrorCode.BAD_REQUEST, "部署步骤不能为空");
         }
@@ -65,6 +80,7 @@ public class DeployConfigService {
 
     /** 删除配置（测试清理用；不存在则忽略） */
     public void delete(String projectId) {
+        requireIfContext("deploy.config", projectId);
         DeployConfigEntity e = repo.findByProjectId(projectId);
         if (e != null) {
             repo.delete(e);

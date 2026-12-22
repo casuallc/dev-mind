@@ -29,6 +29,9 @@ import tools.jackson.databind.ObjectMapper;
 
 import com.devmind.common.exception.DevMindException;
 import com.devmind.common.exception.ErrorCode;
+import com.devmind.common.authz.AuthorizationService;
+import com.devmind.common.authz.ExecutionContextHolder;
+import com.devmind.common.authz.ResourceTarget;
 import com.devmind.build.model.BuildEntity;
 import com.devmind.build.service.BuildService;
 import com.devmind.deploy.dto.CreateDeploymentRequest;
@@ -95,6 +98,8 @@ public class DeploymentService {
     private final WorkItemService workItemService;
     /** 僵尸运行阈值（devmind.deploy.stale-timeout）：RUNNING 超此时长无终态 → 收割置 FAILED */
     private final Duration staleTimeout;
+    /** CAP-108 M2 授权入口（可空：单测以 null 桩构造） */
+    private final AuthorizationService authz;
 
     public DeploymentService(DeploymentRepository repo,
                              DeploymentStepRepository stepRepo,
@@ -111,7 +116,8 @@ public class DeploymentService {
                              EnvironmentService environmentService,
                              WorkItemService workItemService,
                            IdentityService identityService,
-                           @Value("${devmind.deploy.stale-timeout:PT2H}") Duration staleTimeout) {
+                           @Value("${devmind.deploy.stale-timeout:PT2H}") Duration staleTimeout,
+                           AuthorizationService authz) {
         this.identityService = identityService;
         this.repo = repo;
         this.stepRepo = stepRepo;
@@ -128,6 +134,19 @@ public class DeploymentService {
         this.environmentService = environmentService;
         this.workItemService = workItemService;
         this.staleTimeout = staleTimeout;
+        this.authz = authz;
+    }
+
+    /** CAP-108 M2 软边界：有可信上下文（HTTP 入口）即 require；无上下文（内部异步）按系统语义放行 */
+    private void requireIfContext(String operationId, ResourceTarget target) {
+        if (authz != null && ExecutionContextHolder.current().isPresent()) {
+            authz.require(operationId, target);
+        }
+    }
+
+    /** 实例级目标：projectId 由服务端从实体反查，禁采用客户端传入值 */
+    private static ResourceTarget deployTarget(DeploymentEntity d) {
+        return ResourceTarget.inProject("DEPLOYMENT", String.valueOf(d.getId()), d.getProjectId());
     }
 
     @PreDestroy
@@ -138,6 +157,7 @@ public class DeploymentService {
     // ---------------- 创建（FR-01/04） ----------------
 
     public DeploymentView create(CreateDeploymentRequest req) {
+        requireIfContext("deploy.create", ResourceTarget.project(req.projectId()));
         projectService.requireProject(req.projectId());
         String projectId = req.projectId();
         boolean confirmRequired = req.confirmRequired() != null && req.confirmRequired();
@@ -271,6 +291,7 @@ public class DeploymentService {
     /** FR-07 确认门：confirmRequired 的部署需先确认才能执行 */
     public DeploymentView confirm(Long id) {
         DeploymentEntity d = require(id);
+        requireIfContext("deploy.execute", deployTarget(d));
         if (!DeploymentEntity.PLANNED.equals(d.getStatus())) {
             throw new DevMindException(ErrorCode.CONFLICT, "只有待执行（PLANNED）的部署可确认");
         }
@@ -282,6 +303,7 @@ public class DeploymentService {
     /** 执行：不用 @Transactional（同构建），save 自身事务即时提交后异步 run() */
     public DeploymentView execute(Long id) {
         DeploymentEntity d = require(id);
+        requireIfContext("deploy.execute", deployTarget(d));
         if (!DeploymentEntity.PLANNED.equals(d.getStatus())) {
             throw new DevMindException(ErrorCode.CONFLICT, "只有待执行（PLANNED）的部署可执行");
         }
@@ -315,6 +337,7 @@ public class DeploymentService {
     /** 手动回滚（FR-03）：生成 rollback_of 指向原部署的新部署单（计划=配置的回滚步骤），并立即执行 */
     public DeploymentView rollback(Long id) {
         DeploymentEntity d = require(id);
+        requireIfContext("deploy.rollback", deployTarget(d));
         if (DeploymentEntity.PLANNED.equals(d.getStatus()) || DeploymentEntity.RUNNING.equals(d.getStatus())) {
             throw new DevMindException(ErrorCode.CONFLICT, "进行中的部署不可回滚");
         }
@@ -582,6 +605,7 @@ public class DeploymentService {
 
     public DeploymentView get(Long id) {
         DeploymentEntity d = require(id);
+        requireIfContext("deploy.read", deployTarget(d));
         return toView(d, brief(d.getWorkItemId()));
     }
 
@@ -590,6 +614,7 @@ public class DeploymentService {
      * page 从 0 起，size 限制 [1, 200]（与需求列表同一约定，防全量拉取）。
      */
     public PageView<DeploymentView> history(String projectId, String status, int page, int size) {
+        requireIfContext("deploy.read", ResourceTarget.project(projectId));
         int p = Math.max(0, page);
         int s = Math.min(Math.max(1, size), 200);
         PageRequest pageable = PageRequest.of(p, s, Sort.by(Sort.Direction.DESC, "createdAt"));
@@ -604,11 +629,14 @@ public class DeploymentService {
     }
 
     public String logs(Long id) {
-        return require(id).getLogsText();
+        DeploymentEntity d = require(id);
+        requireIfContext("deploy.read", deployTarget(d));
+        return d.getLogsText();
     }
 
     public void delete(Long id) {
         DeploymentEntity d = require(id);
+        requireIfContext("deploy.delete", deployTarget(d));
         if (DeploymentEntity.RUNNING.equals(d.getStatus())) {
             throw new DevMindException(ErrorCode.CONFLICT, "部署运行中不可删除");
         }
