@@ -1,12 +1,5 @@
-package com.devmind.worklog.authz;
+package com.devmind.common.authz;
 
-import com.devmind.common.authz.AuthorizationDecision;
-import com.devmind.common.authz.OperationSpec;
-import com.devmind.common.authz.ReasonCodes;
-import com.devmind.common.authz.ResolvedSubject;
-import com.devmind.common.authz.ResourcePolicies;
-import com.devmind.common.authz.ResourcePolicy;
-import com.devmind.common.authz.ResourceTarget;
 import org.springframework.stereotype.Component;
 
 /**
@@ -14,6 +7,8 @@ import org.springframework.stereotype.Component;
  * 不因 ADMIN 扩展写入对象（CAP-108 §4.2.2：代办须另有具名管理操作）；
  * SYSTEM 受信任务放行（如调度器按 username 显式归属写入）。
  * 非归属对象一律 RESOURCE_HIDDEN（对外 404，不暴露存在性，沿用条目 CRUD 语义）。
+ *
+ * <p>M2 起自 devmind-worklog 上移 common，供 chat/notification 等个人域复用。</p>
  */
 @Component
 public class OwnerOnlyPolicy implements ResourcePolicy {

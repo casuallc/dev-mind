@@ -1,10 +1,5 @@
-package com.devmind.worklog.authz;
+package com.devmind.common.authz;
 
-import com.devmind.common.authz.AuthorizationDecision;
-import com.devmind.common.authz.ReasonCodes;
-import com.devmind.common.authz.ResolvedSubject;
-import com.devmind.common.authz.ResourceTarget;
-import com.devmind.common.authz.SubjectType;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
