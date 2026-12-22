@@ -52,8 +52,7 @@ Guidance for Claude Code when working in this repository.
 | devmind-agent / agent-runner-go | CAP-21 节点注册/指令下发（WS）/ CAP-34 上下文包端点 ｜ **现役 Go runner 执行体**（跨平台，拉包物化 + 起 claude） |
 | devmind-agent-runner | **历史 Java runner，2026-12-11 起停止维护**；仅供回滚与兼容参考，禁新增功能或协议适配 |
 | devmind-notification | CAP-06 通知中心（WS 站内/bark/企微） |
-| devmind-server-adapter | CAP-07 服务器适配（SSH/HTTP + 命令模板白名单 + 凭证加密） |
-| devmind-execution | CAP-12 统一执行底座（StepRunner/日志 Hub/WS，**无统一 Job 表**） |
+| devmind-execution | CAP-12 统一执行底座（StepRunner/日志 Hub/WS，**无统一 Job 表**；原 CAP-07 服务器适配自 CAP-36 起由本底座承接，独立模块已删） |
 | devmind-build / deploy / test / release | CAP-08~11 执行器（各自实体与状态机，共用执行底座） |
 | devmind-decision | CAP-55 决策引擎等（`DecisionEngine` SPI 实现、`decision_records` 记录与训练集导出；闸门经 `ObjectProvider<DecisionGate>` 探测） |
 | devmind-decision-lab | CAP-56 决策实验室（评测集/评测运行/微调任务/checkpoint 登记 + `DecisionGate` 实现 + 执行包端点内容；依赖 common+execution，**禁依赖 agent**） |

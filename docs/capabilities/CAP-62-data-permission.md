@@ -1,6 +1,6 @@
 # CAP-62 数据权限：项目成员体系与个人数据归属
 
-> 能力 ID：CAP-62 ｜ 分类：管理 ｜ 状态：已实现（2026-11-04，随 CAP-108 M1 交付）。
+> 能力 ID：CAP-62 ｜ 分类：管理 ｜ 状态：已实现（FR-01/03/06 数据模型与判定底座随 CAP-108 M1 交付 2026-11-04；FR-02 成员管理、FR-03 全站查询过滤、FR-04 个人归属强制、FR-05 前端只读体验 2026-12-22 随 CAP-108 M2 全站接线交付）。
 
 ## 1. 目的
 
@@ -133,6 +133,25 @@ PUT    /api/projects/{id}/visibility      {visibility}（OWNER/ADMIN）
 ```
 
 ## 7. 验收标准
+
+> **2026-12-22 全站接线验收记录**（CAP-108 M2 同批交付）：
+> - 零配置回归 ✅：`tests/e2e` regression 两轮全量重跑（64 例），3 条数据权限新用例与
+>   core-authorization-boundaries 两轮全 PASS；仅 4 例失败且全部实锤为预存在问题
+>   （repo CRLF 环境依赖、jira 用例自身缺陷、worklog 套件顺序交互、global sessions
+>   flaky），与 CAP-62/CAP-108 改动无关（2026-12-22，commit `2e0afd81`）；
+> - PRIVATE 项目闭环 E2E ✅：非成员列表不可见、详情 404 → 加成员立即可见可写 →
+>   移除成员 404；PUBLIC 非成员读 200 / 写 403（文案引导「联系项目 OWNER 加成员」）✅；
+> - 个人数据越权：通知实例端点跨用户访问 404 ✅（E2E 实跑）；问答 owner-only 由
+>   `ChatAuthzBoundaryTest` 边界测试覆盖（隔离 E2E 环境无 runner 无法建会话，未实跑）；
+> - 逐域边界测试：session/build/deploy/release/test/docs/flow/chat/notification 各模块
+>   `XxxAuthzBoundaryTest`（无上下文不过滤 / 非成员 404 / PUBLIC 非成员写 403）随各批
+>   `mvn test` 全绿；
+> - **口径更正**：本文 FR-04 与下方「ADMIN 可读（排障语义）」已被 CAP-108 §4.2.2 取代——
+>   OWNER_ONLY 策略不因 ADMIN 扩展，问答/通知等个人数据对 ADMIN 同样 404；排障走
+>   数据层（DB 直查）而非 API 越权。FR-01 的「ADMIN 全局绕过」仅指项目读写策略
+>   （PROJECT_READ/PROJECT_WRITE），不受影响。
+
+以下为原始验收条目（实施口径以 CAP-108 为准）：
 
 - 零配置回归：全量现有 E2E 在默认 PUBLIC 下通过（成员体系对存量透明）；
 - PRIVATE 项目：非成员列表不可见、详情 404、聚合统计不含；加入成员后立即可见；

@@ -1,6 +1,6 @@
 # CAP-108 核心授权收敛
 
-> 能力 ID：CAP-108 ｜ 分类：底座/管理 ｜ 状态：M1 已交付（2026-11-04），M2/M3 定稿未实施 ｜ 日期：2026-11-03
+> 能力 ID：CAP-108 ｜ 分类：底座/管理 ｜ 状态：M1 已交付（2026-11-04），M2 已交付（2026-12-22，全站业务域接线 + 个人归属 OWNER_ONLY 强制 + 逐域边界测试），M3 定稿未实施 ｜ 日期：2026-11-03
 > 依赖：CAP-01/102/103（身份、角色与 ACTION 授权）、CAP-62（资源权限模型）、CAP-20（开放接口）；首批消费方为 [CAP-107 统一 AI 助手](CAP-107-unified-ai-assistant.md)，确认链复用 CAP-76。CAP-62 尚未实施，其项目可见性与成员模型作为本能力 M1 的交付项落地（见第 5 节与 R1），不等待 CAP-62 独立排期。
 > 决策记录：
 > 1. **核心授权独立立项**：服务人工 `/api`、内置工具、Open API 与受委托异步操作，拥有独立需求、迁移里程碑和验收；CAP-107 消费本能力，不承担全平台授权底座建设。
@@ -258,7 +258,7 @@ AND 凭证 scope 与资源范围允许（有凭证约束时）
 | 里程碑 | FR 范围 | 实施与退出条件 |
 |---|---|---|
 | M1 | FR-01～08 | 完成现状盘点、核心引擎、首批资源策略与 Service 强制检查、确认绑定和审计；与 CAP-107 M1 联合验收后才开放助手写工具 |
-| M2 | FR-09～11 | 会话/构建/部署/流程等逐域迁移，异步身份和每步重验就绪；证明应用边界覆盖后再移除该域重复 HTTP 条件 |
+| M2 | FR-09～11 | 会话/构建/部署/流程等逐域迁移，异步身份和每步重验就绪；证明应用边界覆盖后再移除该域重复 HTTP 条件。**已交付（2026-12-22）**：session/dashboard、build/deploy/release、test、docs/flow 逐域接线（操作目录 + Service 用例入口 require + 列表范围过滤 + 实例端点反查真实 projectId），个人域 chat/notification 接 OWNER_ONLY（`OwnerOnlyPolicy` 上移 devmind-common），ProjectView 补 `writable` 支撑前端只读体验；各域 `XxxAuthzBoundaryTest` + 数据权限 E2E 回归随批全绿。**已知边界**：WS 通道无 ExecutionContext（`/ws/**` permitAll 且无握手拦截器），软边界 requireIfContext 在 WS 线程跳过——chat 以手工 fail-closed 兜底，session 域 WS 订阅路径待复核 |
 | M3 | FR-12～13 | 用户委托/服务主体、scope 与 legacy key 切换就绪；外部已接入操作与人工/工具业务权限等价，附加凭证约束仅收紧 |
 
 CAP-107 不等待全站 M2/M3 完成，但它的每个开放工具必须先满足本 CAP 对应操作的 M1 门禁。授权底座可以独立推进；助手会话、卡片、入口迁移及模型成本交互归 CAP-107。
@@ -305,7 +305,7 @@ FR-01～08 已落地，范围与定稿一致（引擎、首批六操作 + `proje
 - 拟增单测：`CoreAuthorizationServiceTest`、`SubjectResolverTest`、`OperationRegistryTest`、`ResourcePolicyTest`、`ApplicationAuthorizationBoundaryTest`、`CopilotConfirmationBindingTest`、`OpenApiDelegatedAuthorizationTest`。
 - 模块集成测试直接调用真实 Spring 应用用例，证明绕开 Controller/Tool 仍受保护；同时覆盖内部调用、跨模块和异步恢复，不能只模拟授权接口返回 false。
 - 正式 E2E 按 [统一规范](../core/e2e-testing-standard.md)与 [tests/README](../../tests/README.md)登记 `tests/e2e/catalog.json`，拟增 `regression.authorization-parity` 和 `regression.assistant-confirmation`。写入使用入口自起隔离实例；共享实例只跑 smoke；全部证据落 `tmp/`，不直接纳入未审核历史脚本。
-- M1 对应检查（引擎/策略/确认绑定单测与 `regression.core-authorization-boundaries` E2E）已随交付运行通过；M2/M3 场景仍为实施验收要求，未运行、未宣称通过。
+- M1 对应检查（引擎/策略/确认绑定单测与 `regression.core-authorization-boundaries` E2E）已随交付运行通过；M2 已随 2026-12-22 全站接线交付（逐域 `XxxAuthzBoundaryTest` 边界测试 + 数据权限 E2E：私有项目闭环/PUBLIC 非成员只读/通知越权 404，登记于 `tests/e2e/catalog.json`）；M3 场景仍为实施验收要求，未运行、未宣称通过。
 
 ## 10. 风险与开放问题
 

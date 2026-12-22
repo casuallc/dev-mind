@@ -130,7 +130,7 @@ M1.1 首个业务增量来源按 CAP-119 规划推进；场景的知识注入尚
 
 ### 3.7 平台治理
 
-认证/RBAC（CAP-01）、角色管理（CAP-102）、菜单管理与角色菜单权限（CAP-61）、数据权限（项目成员+个人归属，CAP-62）、用量统计（CAP-67）、收藏夹（CAP-64）、控制台更新日志（CAP-87）、通用异步任务框架（CAP-80）、通知中心（CAP-06）、全局仓库登记（CAP-29）、附件管理（CAP-32/68；项目会话与 AI 问答的四个网页上传入口自动标记 `session-upload`/`chat-upload` 来源标签，仅用于来源提示与筛选，非审计事实）。**多租户（CAP-63）定稿未实施。**
+认证/RBAC（CAP-01）、角色管理（CAP-102）、菜单管理与角色菜单权限（CAP-61）、数据权限（项目成员/可见性 + 个人归属 owner 强制，CAP-62；2026-12-22 随 CAP-108 M2 全站接线：项目作用域模块 session/build/deploy/test/release/docs/flow 列表范围过滤 + 实例端点反查 404/403，个人域 chat/notification OWNER_ONLY 且不因 ADMIN 扩展，ProjectView.writable 支撑前端只读体验；**已知边界：WS 通道无 ExecutionContext，软边界在 WS 线程跳过，chat 手工兜底、session 域订阅路径待复核**）、用量统计（CAP-67）、收藏夹（CAP-64）、控制台更新日志（CAP-87）、通用异步任务框架（CAP-80）、通知中心（CAP-06）、全局仓库登记（CAP-29）、附件管理（CAP-32/68；项目会话与 AI 问答的四个网页上传入口自动标记 `session-upload`/`chat-upload` 来源标签，仅用于来源提示与筛选，非审计事实）。**多租户（CAP-63）定稿未实施。**
 
 ### 3.8 已定稿未实施清单
 
