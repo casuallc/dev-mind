@@ -30,6 +30,8 @@ public final class MenuCatalog {
             menu("top.chats", "AI 问答", "/chats", MenuItemEntity.ZONE_TOP, null, "comment", 30),
             menu("top.bookmarks", "收藏夹", "/bookmarks", MenuItemEntity.ZONE_TOP, null, "star", 40),
             menu("top.worklog", "工作日志", "/worklog", MenuItemEntity.ZONE_TOP, null, "field-time", 50),
+            // CAP-124 个人待办（个人级页面，介于工作日志与设置之间）
+            menu("top.todo", "待办", "/todos", MenuItemEntity.ZONE_TOP, null, "check-square", 55),
             menu("top.settings", "设置", "/settings", MenuItemEntity.ZONE_TOP, null, "setting", 60),
             tab("top.home", "overview", "概览", 10),
             tab("top.home", "usage", "用量", 20),
@@ -52,6 +54,7 @@ public final class MenuCatalog {
             tab("top.worklog", "weekly", "周报", 50),
             tab("top.worklog", "chat", "对话", 60),
             tab("top.worklog", "list", "对话列表", 70),
+            action("top.todo", "manage", "管理待办", 10, true),
             action("top.worklog", "manage-entry", "管理工作条目", 10, true),
             action("top.worklog", "manage-plan", "管理计划", 20, true),
             action("top.worklog", "manage-goal", "管理目标与 OKR", 30, true),
