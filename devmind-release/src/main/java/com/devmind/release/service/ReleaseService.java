@@ -29,6 +29,9 @@ import com.devmind.build.service.BuildService;
 import com.devmind.common.agent.AgentExecCommand;
 import com.devmind.common.exception.DevMindException;
 import com.devmind.common.exception.ErrorCode;
+import com.devmind.common.authz.AuthorizationService;
+import com.devmind.common.authz.ExecutionContextHolder;
+import com.devmind.common.authz.ResourceTarget;
 import com.devmind.common.integration.PlatformIntegrationHook;
 import com.devmind.common.integration.RepoGitGateway;
 import com.devmind.execution.model.StepResult;
@@ -90,6 +93,8 @@ public class ReleaseService {
 
     /** 僵尸运行阈值（devmind.release.stale-timeout）：RUNNING 超此时长无终态 → 收割置 FAILED */
     private final Duration staleTimeout;
+    /** CAP-108 M2 授权入口（可空：单测以 null 桩构造） */
+    private final AuthorizationService authz;
 
     public ReleaseService(ReleaseRepository repo,
                           ReleaseConfigRepository releaseConfigRepo,
@@ -106,7 +111,8 @@ public class ReleaseService {
                            RequirementService requirementService,
                            org.springframework.beans.factory.ObjectProvider<PlatformIntegrationHook> integrationHook,
                            org.springframework.beans.factory.ObjectProvider<RepoGitGateway> repoGitGateway,
-                           @Value("${devmind.release.stale-timeout:PT2H}") Duration staleTimeout) {
+                           @Value("${devmind.release.stale-timeout:PT2H}") Duration staleTimeout,
+                           AuthorizationService authz) {
         this.integrationHook = integrationHook;
         this.repoGitGateway = repoGitGateway;
         this.identityService = identityService;
@@ -123,6 +129,19 @@ public class ReleaseService {
         this.workItemService = workItemService;
         this.requirementService = requirementService;
         this.staleTimeout = staleTimeout;
+        this.authz = authz;
+    }
+
+    /** CAP-108 M2 软边界：有可信上下文（HTTP 入口）即 require；无上下文（内部异步）按系统语义放行 */
+    private void requireIfContext(String operationId, ResourceTarget target) {
+        if (authz != null && ExecutionContextHolder.current().isPresent()) {
+            authz.require(operationId, target);
+        }
+    }
+
+    /** 实例级目标：projectId 由服务端从实体反查，禁采用客户端传入值 */
+    private static ResourceTarget releaseTarget(ReleaseEntity r) {
+        return ResourceTarget.inProject("RELEASE", String.valueOf(r.getId()), r.getProjectId());
     }
 
     @PreDestroy
@@ -136,6 +155,7 @@ public class ReleaseService {
         if (req.projectId() == null || req.projectId().isBlank()) {
             throw new DevMindException(ErrorCode.BAD_REQUEST, "projectId 不能为空");
         }
+        requireIfContext("release.create", ResourceTarget.project(req.projectId()));
         projectService.requireProject(req.projectId());
         ReleaseConfigEntity cfg = releaseConfigRepo.findByProjectId(req.projectId())
                 .orElseThrow(() -> new DevMindException(ErrorCode.BAD_REQUEST,
@@ -202,6 +222,7 @@ public class ReleaseService {
     /** 执行：不用 @Transactional（同构建/部署），save 自身事务即时提交后异步 run() */
     public ReleaseView execute(Long id) {
         ReleaseEntity r = require(id);
+        requireIfContext("release.execute", releaseTarget(r));
         if (!ReleaseEntity.PLANNED.equals(r.getStatus())) {
             throw new DevMindException(ErrorCode.CONFLICT, "只有待执行（PLANNED）的发版可执行");
         }
@@ -215,6 +236,7 @@ public class ReleaseService {
     /** 回滚（FR-06）：删 git tag + 移除 Nexus 制品引用（MVP：置空 nexusRef），同步完成 */
     public ReleaseView rollback(Long id) {
         ReleaseEntity r = require(id);
+        requireIfContext("release.rollback", releaseTarget(r));
         if (ReleaseEntity.RUNNING.equals(r.getStatus())) {
             throw new DevMindException(ErrorCode.CONFLICT, "发版运行中不可回滚");
         }
@@ -384,10 +406,12 @@ public class ReleaseService {
 
     public ReleaseView get(Long id) {
         ReleaseEntity r = require(id);
+        requireIfContext("release.read", releaseTarget(r));
         return toView(r, brief(r.getWorkItemId()));
     }
 
     public List<ReleaseView> history(String projectId, String status) {
+        requireIfContext("release.read", ResourceTarget.project(projectId));
         List<ReleaseEntity> list = status == null || status.isBlank()
                 ? repo.findByProjectIdOrderByCreatedAtDesc(projectId)
                 : repo.findByProjectIdAndStatusOrderByCreatedAtDesc(projectId, status.trim().toUpperCase());
@@ -396,11 +420,14 @@ public class ReleaseService {
     }
 
     public String logs(Long id) {
-        return require(id).getLogsText();
+        ReleaseEntity r = require(id);
+        requireIfContext("release.read", releaseTarget(r));
+        return r.getLogsText();
     }
 
     public void delete(Long id) {
         ReleaseEntity r = require(id);
+        requireIfContext("release.delete", releaseTarget(r));
         if (ReleaseEntity.RUNNING.equals(r.getStatus())) {
             throw new DevMindException(ErrorCode.CONFLICT, "发版运行中不可删除");
         }
