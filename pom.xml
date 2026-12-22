@@ -52,6 +52,7 @@
         <module>devmind-agent</module>
         <module>devmind-agent-runner</module>
         <module>devmind-worklog</module>
+        <module>devmind-todo</module>
         <module>devmind-bookmark</module>
         <module>devmind-usage</module>
         <module>devmind-knowledge</module>
@@ -228,6 +229,11 @@
             <dependency>
                 <groupId>com.devmind</groupId>
                 <artifactId>devmind-worklog</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>com.devmind</groupId>
+                <artifactId>devmind-todo</artifactId>
                 <version>${project.version}</version>
             </dependency>
             <dependency>
