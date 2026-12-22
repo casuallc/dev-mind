@@ -11,6 +11,42 @@
 
 <!-- 可选：在此人工起草下一版公告，打包时优先转正并清空；留空则按提交记录自动生成。 -->
 
+## [0.1.0-20261222+20f6d5a] - 2026-12-22
+
+- 提交：20f6d5a
+- 关联：CAP-62, CAP-108, CAP-121
+
+### 新增
+
+- **agent**：安装脚本自动内置平台 CA，免手工准备 PEM（CAP-121 FR-11）（ec5684e）
+- **frontend**：非项目成员只读体验——写操作禁用与引导提示（CAP-62 FR-05）（dcc337b）
+- **project**：项目视图补 writable 标记支撑只读体验（CAP-62 FR-05）（06d50e0）
+- **notification**：通知实例操作接 OWNER_ONLY 授权（CAP-108 M2）（0e3f2b1）
+- **chat**：问答实例端点接 OWNER_ONLY 授权（CAP-108 M2）（c9d0e43）
+- **flow**：流程与验证入口接数据权限（CAP-108 M2）（3432e50）
+- **docs**：文档域接数据权限——项目文档按归属判定/全局文档沿用现状/列表检索范围过滤（CAP-108 M2）（c2ff55d）
+- **test**：测试域数据权限接线——操作目录/实例反查 require/全局列表可读范围过滤（CAP-108 M2）（f815943）
+- **project**：托管端点补数据权限——构建步骤挂 build.read/manage、发版配置挂 release.read/config（CAP-108 M2）（7f845ba）
+- **release**：发版域数据权限接线——操作目录（含 release.config）/实例反查 require（CAP-108 M2）（cb0178f）
+- **deploy**：部署域数据权限接线——操作目录/实例反查 require/确认与执行同权（CAP-108 M2）（2edf4bd）
+- **build**：构建域数据权限接线——操作目录/实例反查 require/历史项目级判定（CAP-108 M2）（520aad0）
+- **dashboard**：仪表盘聚合按可读项目范围过滤（CAP-108 M2）（0d2d6e0）
+- **session**：会话域数据权限接线——操作目录/实例反查 require/全局列表可读范围过滤（CAP-108 M2）（c701a60）
+- **frontend**：项目成员管理界面——概览页成员卡（列表/添加/移除/负责人转让/可见性切换）（370b39b）
+- **project**：项目成员管理闭环——成员增删/角色变更/负责人转让/可见性切换（CAP-62 FR-02）（41320de）
+- **worklog**：工作日志支持个人执行节点设置——设置页可选 agent runner 节点（默认跟随路由）；存 worklog_user_settings.agent_node_id，保存即校验节点存在性，空白串清除；AI 生成会话显式路由到该节点（优先于空间亲和），新建空间亲和也取个人设置；补单测与 E2E（存取/400 校验/显式路由/清除后回落亲和）（ebd527c）
+- **notification**：站内通知引入接收人——targeted 通知仅当事人可见（CAP-62 FR-04 前置）（76cbc41）
+
+### 优化
+
+- **common**：OwnerOnlyPolicy 上移 devmind-common 供个人域复用（CAP-108 M2）（e4f5cc7）
+
+### 修复
+
+- **session**：已清理工作区禁止继续对话（e2babc4）
+- **session**：启动对账前回放历史并续接实时订阅（2f58c71）
+- **agent-runner-go**：保留Git失败子命令及脱敏诊断详情（7b37445）
+
 ## [0.1.0-20261222+d45345b] - 2026-12-22
 
 - 提交：d45345b
