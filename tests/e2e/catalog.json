@@ -9,6 +9,13 @@
       "cap": "CAP-39"
     },
     {
+      "id": "regression.worklog-settings-agent-node",
+      "test": "Regression.test_worklog_settings_agent_node",
+      "suite": "regression",
+      "owner": "worklog",
+      "cap": "CAP-41"
+    },
+    {
       "id": "regression.node-shell-command",
       "test": "Regression.test_node_shell_command",
       "suite": "regression",

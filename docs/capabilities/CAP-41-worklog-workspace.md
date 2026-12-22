@@ -245,3 +245,17 @@ prompt；内置模板要求在总结首块写「上周计划跟进」，逐条�
 完成 / 未完成」及结果或原因，不能只挑完成的写。上周周报缺失或计划为空时，渲染为明确提示
 「无上周计划：省略该块，不得编造」。只对照紧邻上一周，不回溯更早；上周周报被编辑或重新
 生成后，以其中最新的计划为准。用户自定义周报模板可自行使用 `{{lastWeekPlan}}`。
+
+### 个人执行节点设置（已实现，2026-12-22）
+
+工作日志支持按人选 AI 生成会话的执行节点（设置 → 工作日志 →「执行节点（AI 生成）」）：
+
+- `worklog_user_settings` 增 `agent_node_id` 列（可空，存量行无感）；`PUT /worklog/settings`
+  语义同其他可清除项——字段缺席 = 不变、空白串 = 清除、非空须为已登记节点（`nodeExists`
+  探测，不存在 400，在线性留 launch 时判定）。
+- 路由：**个人设置节点（显式指定）> WORKLOG 项目亲和节点 > 平台默认节点**——`ReportService
+  .launch` 把 `WorklogSettingsService.nodeIdOf(user)` 作为 `CreateSessionRequest.agentNodeId`
+  显式下发，覆盖日报/周报/计划建议/OKR 建议/季度复盘全部生成入口与定时调度。
+- 空间创建亲和同步收窄：`WorklogWorkspaceService.ensureFor` 建项目时优先取个人设置节点，
+  无则平台默认（固化进 `agent_node_id` 后仍不可改）；**存量项目的亲和节点不随设置变更
+  改写**——设置变更只影响后续会话的显式路由，亲和红线（FR-01）不动。

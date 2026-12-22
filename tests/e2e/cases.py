@@ -627,6 +627,50 @@ printf '%s' '{"contractVersion":"1","status":"pass","message":"e2e program pass"
         self.assertEqual(code + "-final", self.api.request("GET", path + "/outputs/e2e-notes.md")["content"])
         self.assertTrue(stale.is_file(), "工作日志目录退出后应保留")
 
+    def test_worklog_settings_agent_node(self):
+        # 个人执行节点（设置 → 工作日志）：存取/校验 + AI 生成会话显式路由到该节点。
+        code = "e2e-wlnode-" + uuid.uuid4().hex[:8]
+        node = self._cap104_start_runner(code, go_chat=bool(os.environ.get("E2E_GO_RUNNER")))
+        self.addCleanup(self.api.request, "PUT", "/worklog/settings", {"agentNodeId": ""})
+
+        settings = self.api.request("GET", "/worklog/settings")
+        self.assertIsNone(settings.get("agentNodeId"), "未设置时应为 null（跟随默认路由）")
+        # 未登记的节点拒绝（在线性留 launch 判定，存在性保存即校验）
+        self.api.request("PUT", "/worklog/settings", {"agentNodeId": "99999999"}, expected=400)
+        updated = self.api.request("PUT", "/worklog/settings", {"agentNodeId": str(node)})
+        self.assertEqual(str(node), updated["agentNodeId"])
+
+        # 不设平台默认节点：空间创建亲和与生成会话都应取个人设置节点（先补素材防预检 400）
+        self.api.request("POST", "/worklog/entries",
+                         {"workDate": "2026-12-22", "title": "e2e 条目 " + code, "hours": 1})
+        ack = self.api.request("POST", "/worklog/daily/generate",
+                               {"date": "2026-12-22", "force": False})
+        self.assertTrue(ack.get("sessionId"), ack)
+        path = "/sessions/" + ack["sessionId"]
+        self.addCleanup(self.api.request, "DELETE", path)
+        detail = self.api.request("GET", path)
+        self.assertEqual(str(node), detail.get("agentNodeId"),
+                         "生成会话须显式路由到个人设置节点")
+        # 同空间同时仅允许一个 RUNNING 会话：先收口再验清除后的回落路由
+        self.api.request("POST", path + "/finish")
+        self._cap109_wait_status(ack["sessionId"], ("DONE", "TERMINATED"), timeout=30)
+
+        # 清除后回落：空间已建、亲和节点 = 个人设置节点，仍路由到同一节点
+        cleared = self.api.request("PUT", "/worklog/settings", {"agentNodeId": ""})
+        self.assertIsNone(cleared.get("agentNodeId"))
+        self.api.request("POST", "/worklog/entries",
+                         {"workDate": "2026-12-21", "title": "e2e 条目回落 " + code, "hours": 1})
+        ack = self.api.request("POST", "/worklog/daily/generate",
+                               {"date": "2026-12-21", "force": False})
+        self.assertTrue(ack.get("sessionId"), ack)
+        path = "/sessions/" + ack["sessionId"]
+        self.addCleanup(self.api.request, "DELETE", path)
+        detail = self.api.request("GET", path)
+        self.assertEqual(str(node), detail.get("agentNodeId"),
+                         "清除个人设置后须回落空间亲和节点")
+        self.api.request("POST", path + "/finish")
+        self._cap109_wait_status(ack["sessionId"], ("DONE", "TERMINATED"), timeout=30)
+
     def test_node_shell_command(self):
         project_id = self._cap104_project()
         _, suite = self._cap104_suite(project_id)

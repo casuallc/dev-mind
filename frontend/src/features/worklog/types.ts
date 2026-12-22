@@ -214,6 +214,8 @@ export interface WorklogSettings {
   weeklyTime?: string | null
   /** 个人 Git 定时导入执行时间 "HH:mm"；null/undefined = 跟随全局 */
   gitImportTime?: string | null
+  /** 个人执行节点 id（AI 生成会话显式路由）；null/undefined = 跟随默认路由（项目亲和节点 → 平台默认节点） */
+  agentNodeId?: string | null
   /** 全局兜底规则中文展示（如 "每天 18:30"），设置页 placeholder/extra 提示用；PUT 时忽略 */
   globalDailyLabel?: string
   globalWeeklyLabel?: string

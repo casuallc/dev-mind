@@ -76,6 +76,10 @@ public class WorklogUserSettingsEntity {
     @Column(name = "weekly_template_md", length = 16_777_216)
     private String weeklyTemplateMd;
 
+    /** 个人执行节点 id（null = 跟随默认路由：WORKLOG 项目亲和节点 → 平台默认节点） */
+    @Column(name = "agent_node_id", length = 64)
+    private String agentNodeId;
+
     // CAP-89：remote_url / remote_branch / active_repo_key 三列随 git 仓链路退役停读写，
     // 实体不再映射（存量列保留不删，同 daily_reports.status 先例）。
 
@@ -107,6 +111,8 @@ public class WorklogUserSettingsEntity {
     public void setDailyTemplateMd(String dailyTemplateMd) { this.dailyTemplateMd = dailyTemplateMd; }
     public String getWeeklyTemplateMd() { return weeklyTemplateMd; }
     public void setWeeklyTemplateMd(String weeklyTemplateMd) { this.weeklyTemplateMd = weeklyTemplateMd; }
+    public String getAgentNodeId() { return agentNodeId; }
+    public void setAgentNodeId(String agentNodeId) { this.agentNodeId = agentNodeId; }
     public Instant getUpdatedAt() { return updatedAt; }
     public void setUpdatedAt(Instant updatedAt) { this.updatedAt = updatedAt; }
 }

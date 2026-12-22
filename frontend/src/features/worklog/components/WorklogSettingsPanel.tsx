@@ -9,6 +9,8 @@ import dayjs, { type Dayjs } from 'dayjs'
 import { useCallback, useEffect, useImperativeHandle, useState, type Ref } from 'react'
 import { getDefaultTemplates, getSettings, updateSettings } from '../api'
 import type { WorklogSettings } from '../types'
+import { listAgentNodes } from '../../agent/api'
+import type { AgentNode } from '../../agent/types'
 import { showError } from '../../../shared/utils/showError'
 
 /** 页面壳（SettingsPage）工具栏在 Card extra，靠该句柄触发刷新 / 保存 */
@@ -31,6 +33,7 @@ interface FormValues {
   dailyHoursTarget?: number
   dailyTemplateMd?: string
   weeklyTemplateMd?: string
+  agentNodeId?: string | null
 }
 
 /** 后端 "HH:mm" → TimePicker 值（ISO 拼接解析，免 customParseFormat 插件） */
@@ -46,6 +49,14 @@ export default function WorklogSettingsPanel({ ref }: { ref?: Ref<WorklogSetting
   const [loading, setLoading] = useState(false)
   // 全局兜底规则文案（"每天 18:30" 等），来自后端 globalXxxLabel
   const [globalLabels, setGlobalLabels] = useState({ daily: '…', weekly: '…', gitImport: '…' })
+  // 执行节点选项（AI 生成会话路由用）
+  const [agentNodes, setAgentNodes] = useState<AgentNode[]>([])
+
+  useEffect(() => {
+    listAgentNodes()
+      .then(setAgentNodes)
+      .catch(() => undefined)
+  }, [])
 
   const reload = useCallback(() => {
     setLoading(true)
@@ -67,6 +78,7 @@ export default function WorklogSettingsPanel({ ref }: { ref?: Ref<WorklogSetting
           dailyHoursTarget: s.dailyMinutesTarget != null ? s.dailyMinutesTarget / 60 : undefined,
           dailyTemplateMd: s.dailyTemplateMd ?? '',
           weeklyTemplateMd: s.weeklyTemplateMd ?? '',
+          agentNodeId: s.agentNodeId ?? null,
         })
       })
       .catch((e) => showError(e, '加载设置失败'))
@@ -105,6 +117,8 @@ export default function WorklogSettingsPanel({ ref }: { ref?: Ref<WorklogSetting
         dailyMinutesTarget: v.dailyHoursTarget != null ? Math.round(v.dailyHoursTarget * 60) : undefined,
         dailyTemplateMd: v.dailyTemplateMd,
         weeklyTemplateMd: v.weeklyTemplateMd,
+        // 执行节点：清空发 ""（后端语义 = 清除个人设置跟随默认路由）
+        agentNodeId: v.agentNodeId ?? '',
       })
       message.success('设置已保存')
     } catch (e) {
@@ -164,6 +178,23 @@ export default function WorklogSettingsPanel({ ref }: { ref?: Ref<WorklogSetting
                 <TimePicker format="HH:mm" allowClear placeholder="跟随全局" changeOnBlur />
               </Form.Item>
             </Space>
+          </Form.Item>
+          <Form.Item
+            name="agentNodeId"
+            label="执行节点（AI 生成）"
+            extra="日报/周报、计划建议、OKR 建议等 AI 生成会话在该节点执行；留空 = 跟随默认路由（工作日志空间亲和节点 → 平台默认节点）"
+          >
+            <Select
+              allowClear
+              placeholder="跟随默认"
+              options={agentNodes
+                .filter((n) => n.status !== 'DISABLED')
+                .map((n) => ({
+                  value: String(n.id),
+                  label: `${n.name}（${n.status === 'ONLINE' ? '在线' : '离线'}${n.os ? ` · ${n.os}` : ''}）`,
+                }))}
+              notFoundContent="暂无节点（后台 → Agent 节点 注册）"
+            />
           </Form.Item>
           <Form.Item name="dailyHoursTarget" label="每日工时目标（小时）">
             <InputNumber min={0} max={24} step={0.5} style={{ width: '100%' }} placeholder="如 8" />

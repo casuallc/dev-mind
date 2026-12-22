@@ -9,8 +9,12 @@ package com.devmind.worklog.dto;
  * 周报覆盖需 weeklyDay 与 weeklyTime 同时有值，任一清除即整体回落全局。</p>
  *
  * <p>CAP-89：remoteUrl/remoteBranch/activeRepoKey 已随 git 仓链路退役移除（传了被 Jackson 忽略）。</p>
+ *
+ * <p>agentNodeId：null = 不变；空白串 = 清除（跟随默认路由：WORKLOG 项目亲和节点 → 平台
+ * 默认节点）；非空须为已登记节点 id（不存在 400）。</p>
  */
 public record SettingsRequest(Boolean autoDaily, Boolean autoWeekly, Boolean autoGitImport,
                               Integer dailyMinutesTarget,
                               String dailyTemplateMd, String weeklyTemplateMd,
-                              String dailyTime, Integer weeklyDay, String weeklyTime, String gitImportTime) {}
+                              String dailyTime, Integer weeklyDay, String weeklyTime, String gitImportTime,
+                              String agentNodeId) {}

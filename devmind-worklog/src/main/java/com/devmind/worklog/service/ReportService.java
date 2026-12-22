@@ -741,8 +741,9 @@ public class ReportService {
     // ---------------- 内部 ----------------
 
     /**
-     * 定位本人 WORKLOG 项目并创建生成会话。节点路由：显式空 → 场景预设空 → 项目亲和节点
-     * （M1 创建即锁定）；节点离线/协议 v5 门控/同空间并发冲突由会话层 409 fail-visible 上抛。
+     * 定位本人 WORKLOG 项目并创建生成会话。节点路由：个人设置的执行节点（worklog_user_settings
+     * .agent_node_id，显式指定）→ 场景预设空 → 项目亲和节点（M1 创建即锁定）→ 平台默认；
+     * 节点离线/协议 v5 门控/同空间并发冲突由会话层 409 fail-visible 上抛。
      */
     private ReportLaunch launch(String username, String scenarioCode, String prompt) {
         String projectId = workspaceService.ensureFor(username).projectId();
@@ -752,7 +753,7 @@ public class ReportService {
         }
         SessionView s = sessionManager.create(new CreateSessionRequest(
                 null, scenarioCode, projectId, null, null, prompt,
-                null, null, null, null, null, null, null, null));
+                null, null, null, settingsService.nodeIdOf(username), null, null, null, null));
         log.info("报告生成会话已创建: user={} scenario={} session={}", username, scenarioCode, s.id());
         return new ReportLaunch(s.id(), false);
     }

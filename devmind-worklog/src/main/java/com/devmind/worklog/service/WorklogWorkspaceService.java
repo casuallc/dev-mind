@@ -15,8 +15,9 @@ import org.springframework.stereotype.Service;
  * 空间 = WORKLOG 项目（仅 AI 生成/对话链路用，无平台默认节点时降级缺位——读/编辑
  * 直接落库不受影响，409 推迟到 launch 时由会话层给出）。
  *
- * <p>每用户一个 WORKLOG 项目（owner 隔离）；亲和节点 = 创建时的平台默认节点，固化进
- * 项目 agent_node_id 后不可改。</p>
+ * <p>每用户一个 WORKLOG 项目（owner 隔离）；亲和节点 = 创建时的个人设置节点（无则平台默认
+ * 节点），固化进项目 agent_node_id 后不可改。生成会话另以个人设置节点为显式路由盖过亲和
+ * （见 ReportService.launch）。</p>
  */
 @Service
 public class WorklogWorkspaceService {
@@ -26,12 +27,15 @@ public class WorklogWorkspaceService {
     private final ProjectService projectService;
     private final IdentityService identity;
     private final ObjectProvider<AgentNodeConnector> connectorProvider;
+    private final WorklogSettingsService settingsService;
 
     public WorklogWorkspaceService(ProjectService projectService, IdentityService identity,
-                                   ObjectProvider<AgentNodeConnector> connectorProvider) {
+                                   ObjectProvider<AgentNodeConnector> connectorProvider,
+                                   WorklogSettingsService settingsService) {
         this.projectService = projectService;
         this.identity = identity;
         this.connectorProvider = connectorProvider;
+        this.settingsService = settingsService;
     }
 
     /** 查询本人空间（未初始化返回 exists=false，不创建）。 */
@@ -60,7 +64,12 @@ public class WorklogWorkspaceService {
             return toView(existing.get());
         }
         AgentNodeConnector connector = connectorProvider.getIfAvailable();
-        String nodeId = connector != null ? connector.defaultNodeId() : null;
+        // 亲和节点：个人设置的执行节点优先，其次平台默认节点（创建后固化不可改；
+        // 个人设置变更不影响存量项目亲和，但生成会话会以显式节点盖过亲和路由）
+        String nodeId = settingsService.nodeIdOf(user);
+        if (nodeId == null || nodeId.isBlank()) {
+            nodeId = connector != null ? connector.defaultNodeId() : null;
+        }
         if (nodeId == null || nodeId.isBlank()) {
             log.warn("无平台默认执行节点，工作日志项目暂不创建（AI 生成不可用）: user={}", user);
             return WorkspaceView.absent();

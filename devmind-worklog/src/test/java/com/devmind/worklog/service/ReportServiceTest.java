@@ -205,7 +205,8 @@ class ReportServiceTest {
         when(created.id()).thenReturn("s-1");
         when(sessionManager.create(reqCap.capture())).thenReturn(created);
 
-        ReportService service = new ReportService(null, null, null, workspaceService, sessionManager,
+        ReportService service = new ReportService(null, null, mock(WorklogSettingsService.class),
+                workspaceService, sessionManager,
                 null, null, planRepo, entryRepo, wipProvider, null, goalRepo, null);
         var launch = service.suggestPlan("alice", LocalDate.of(2026, 11, 3), false, "多排评审");
         assertEquals("s-1", launch.sessionId());
@@ -213,6 +214,7 @@ class ReportServiceTest {
 
         CreateSessionRequest req = reqCap.getValue();
         assertEquals(WorklogScenarios.PLAN_SUGGEST, req.scenarioCode());
+        assertNull(req.agentNodeId(), "未配置个人执行节点时显式节点须为空（跟随默认路由）");
         String prompt = req.taskSpec();
         assertTrue(prompt.contains("2026-11-02 周"), "目标周归一到周一: " + prompt);
         assertTrue(prompt.contains("计划1") && prompt.contains("计划2"), "TODO/CARRIED 须进素材");
@@ -222,6 +224,42 @@ class ReportServiceTest {
                 "当季进行中 KR 须进素材: " + prompt);
         assertFalse(prompt.contains("已盖棺KR"), "DONE 的 KR 不进清单: " + prompt);
         assertTrue(prompt.contains("多排评审"), "hint 未注入");
+    }
+
+    @Test
+    void 配置了个人执行节点时生成会话显式路由到该节点() {
+        WorklogPlanItemRepository planRepo = mock(WorklogPlanItemRepository.class);
+        WorklogEntryRepository entryRepo = mock(WorklogEntryRepository.class);
+        when(planRepo.findByUserIdAndScopeAndPlanDateOrderBySortOrderAscIdAsc(anyString(), any(), any()))
+                .thenReturn(List.of());
+        when(planRepo.findByUserIdAndPlanDateBetweenOrderByPlanDateAscSortOrderAscIdAsc(
+                anyString(), any(), any())).thenReturn(List.of());
+        when(entryRepo.findByPlanItemIdIn(any())).thenReturn(List.of());
+        @SuppressWarnings("unchecked")
+        ObjectProvider<WipRequirementProvider> wipProvider = mock(ObjectProvider.class);
+        when(wipProvider.getIfAvailable()).thenReturn(null);
+        WorklogGoalRepository goalRepo = mock(WorklogGoalRepository.class);
+        when(goalRepo.findByUserIdAndPeriodInOrderBySortOrderAscIdAsc(anyString(), any()))
+                .thenReturn(List.of());
+
+        WorklogWorkspaceService workspaceService = mock(WorklogWorkspaceService.class);
+        when(workspaceService.ensureFor("alice"))
+                .thenReturn(new com.devmind.worklog.dto.WorkspaceView(true, "p-wl", "1", null));
+        SessionManagerService sessionManager = mock(SessionManagerService.class);
+        ArgumentCaptor<CreateSessionRequest> reqCap = ArgumentCaptor.forClass(CreateSessionRequest.class);
+        SessionView created = mock(SessionView.class);
+        when(created.id()).thenReturn("s-node");
+        when(sessionManager.create(reqCap.capture())).thenReturn(created);
+        // 个人设置显式指定节点 7：须盖过项目亲和节点 1（显式指定 > 项目亲和 > 平台默认）
+        WorklogSettingsService settingsService = mock(WorklogSettingsService.class);
+        when(settingsService.nodeIdOf("alice")).thenReturn("7");
+
+        ReportService service = new ReportService(null, null, settingsService,
+                workspaceService, sessionManager,
+                null, null, planRepo, entryRepo, wipProvider, null, goalRepo, null);
+        var launch = service.suggestPlan("alice", LocalDate.of(2026, 11, 3), false, null);
+        assertEquals("s-node", launch.sessionId());
+        assertEquals("7", reqCap.getValue().agentNodeId(), "个人执行节点须作为显式节点随创建请求下发");
     }
 
     // ---------------- CAP-90 M2：素材口径切换 + 下周计划投影 ----------------
@@ -426,7 +464,8 @@ class ReportServiceTest {
         when(created.id()).thenReturn("s-q1");
         when(sessionManager.create(reqCap.capture())).thenReturn(created);
 
-        ReportService service = new ReportService(null, null, null, workspaceService, sessionManager,
+        ReportService service = new ReportService(null, null, mock(WorklogSettingsService.class),
+                workspaceService, sessionManager,
                 null, null, null, entryRepo, null, quarterlyRepo, null, goalService);
         var launch = service.generateQuarterly("alice", "2026-Q4", false, "重点写 KR 风险");
         assertEquals("s-q1", launch.sessionId());
@@ -553,7 +592,8 @@ class ReportServiceTest {
         when(sessionManager.create(reqCap.capture())).thenReturn(created);
 
         // entryRepo/weeklyRepo/quarterlyRepo 全部传 null：textOnly 若误查平台素材会当场 NPE
-        ReportService service = new ReportService(null, null, null, workspaceService, sessionManager,
+        ReportService service = new ReportService(null, null, mock(WorklogSettingsService.class),
+                workspaceService, sessionManager,
                 null, null, null, null, null, null, goalRepo, goalService);
         var launch = service.suggestOkr("alice", "QUARTER", "2027-Q1", false,
                 "下季度主打私有化部署，交付三家头部客户标杆", true);

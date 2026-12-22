@@ -1,10 +1,14 @@
 package com.devmind.worklog.service;
 
 import com.devmind.auth.IdentityService;
+import com.devmind.common.agent.AgentNodeConnector;
+import com.devmind.common.exception.DevMindException;
+import com.devmind.common.exception.ErrorCode;
 import com.devmind.worklog.dto.SettingsRequest;
 import com.devmind.worklog.dto.SettingsView;
 import com.devmind.worklog.model.WorklogUserSettingsEntity;
 import com.devmind.worklog.repo.WorklogUserSettingsRepository;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -12,19 +16,24 @@ import java.time.Instant;
 
 /** CAP-28：个人工时开关设置（无设置行 = 默认全开）；CAP-41 FR-05：日报/周报格式模板；
  *  三个定时项的个人执行时间（null/清除 = 跟随全局 devmind.worklog.*-cron）。
- *  CAP-89：远端绑定/活动仓切换随 git 仓链路退役移除（实体三列停读写留存）。 */
+ *  CAP-89：远端绑定/活动仓切换随 git 仓链路退役移除（实体三列停读写留存）。
+ *  个人执行节点（agentNodeId）：AI 生成会话显式路由节点，null/清除 = 跟随默认路由
+ *  （WORKLOG 项目亲和节点 → 平台默认节点）。 */
 @Service
 public class WorklogSettingsService {
 
     private final WorklogUserSettingsRepository settingsRepo;
     private final IdentityService identity;
     private final com.devmind.worklog.config.WorklogProperties props;
+    private final ObjectProvider<AgentNodeConnector> connectorProvider;
 
     public WorklogSettingsService(WorklogUserSettingsRepository settingsRepo, IdentityService identity,
-                                  com.devmind.worklog.config.WorklogProperties props) {
+                                  com.devmind.worklog.config.WorklogProperties props,
+                                  ObjectProvider<AgentNodeConnector> connectorProvider) {
         this.settingsRepo = settingsRepo;
         this.identity = identity;
         this.props = props;
+        this.connectorProvider = connectorProvider;
     }
 
     public SettingsView get() {
@@ -75,6 +84,10 @@ public class WorklogSettingsService {
         if (req.weeklyTemplateMd() != null) {
             e.setWeeklyTemplateMd(normalizeTemplate(req.weeklyTemplateMd()));
         }
+        // 个人执行节点：null = 不变；空白串 = 清除（跟随默认路由）；否则须为已登记节点
+        if (req.agentNodeId() != null) {
+            e.setAgentNodeId(normalizeNodeId(req.agentNodeId()));
+        }
         e.setUpdatedAt(Instant.now());
         return withGlobalLabels(SettingsView.of(settingsRepo.save(e)));
     }
@@ -102,5 +115,28 @@ public class WorklogSettingsService {
     /** 空白 → null（= 回退内置默认），避免空串与 null 两种语义并存。 */
     private static String normalizeTemplate(String t) {
         return t == null || t.isBlank() ? null : t;
+    }
+
+    /**
+     * 个人执行节点取值（会话路由用）：无设置行或未配置 → null（跟随默认路由）。
+     * 调度线程无 SecurityContext，归属显式传 username。
+     */
+    public String nodeIdOf(String username) {
+        return settingsRepo.findByUserId(username)
+                .map(WorklogUserSettingsEntity::getAgentNodeId)
+                .orElse(null);
+    }
+
+    /** 空白 → null（清除 = 跟随默认路由）；非空校验节点已登记（不查在线性，在线性留 launch 时判定）。 */
+    private String normalizeNodeId(String nodeId) {
+        if (nodeId.isBlank()) {
+            return null;
+        }
+        String id = nodeId.trim();
+        AgentNodeConnector connector = connectorProvider.getIfAvailable();
+        if (connector != null && !connector.nodeExists(id)) {
+            throw new DevMindException(ErrorCode.BAD_REQUEST, "执行节点不存在: " + id);
+        }
+        return id;
     }
 }
