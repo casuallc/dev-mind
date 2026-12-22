@@ -2,7 +2,7 @@
 // CAP-23：仓库来源支持 本地路径 / 从 Git 克隆（GitLab/GitHub，异步克隆到服务端工作区）。
 import { useEffect, useState } from 'react'
 import { Button, Drawer, Form, Input, InputNumber, Radio, Select, Space, Switch, message } from 'antd'
-import { createProject, updateProject } from '../api'
+import { createProject, listRepos, updateProject } from '../api'
 import type { Project, ProjectInput } from '../types'
 import { useGitIntegrations } from '../hooks/useGitIntegrations'
 import CloneAuthHint from './CloneAuthHint'
@@ -69,6 +69,28 @@ export default function ProjectFormDrawer({ open, project, onCancel, onSaved }: 
     )
   }, [open, project, form])
 
+  // 编辑 CLONE 项目时回显主库的远端地址/集成实例（ProjectView 不含 remoteUrl，需从主库记录取）；
+  // 后端对 null 字段一律"保持不变"，回显后原样保存无副作用
+  useEffect(() => {
+    if (!open || project?.sourceType !== 'CLONE') return
+    let cancelled = false
+    listRepos(project.id)
+      .then((repos) => {
+        if (cancelled) return
+        const primary = repos.find((r) => r.primary) ?? repos[0]
+        if (primary) {
+          form.setFieldsValue({
+            remoteUrl: primary.remoteUrl ?? '',
+            integrationId: primary.integrationId ?? undefined,
+          })
+        }
+      })
+      .catch(() => undefined)
+    return () => {
+      cancelled = true
+    }
+  }, [open, project, form])
+
   const onSave = async (values: ProjectInput) => {
     setSaving(true)
     try {
@@ -78,7 +100,7 @@ export default function ProjectFormDrawer({ open, project, onCancel, onSaved }: 
           ? {
               ...values,
               path: undefined,
-              // 编辑时留空 = 保持不变（当前地址到 项目设置-仓库 查看/修改）
+              // 编辑时已回显当前地址；清空 = 保持不变（后端 null 不动）
               remoteUrl: values.remoteUrl || undefined,
             }
           : { ...values, remoteUrl: undefined, integrationId: undefined }),
@@ -145,7 +167,7 @@ export default function ProjectFormDrawer({ open, project, onCancel, onSaved }: 
               rules={[{ required: !editing, message: '请输入 http/https 仓库地址' }]}
               extra={
                 editing
-                  ? '留空保持不变；修改后请到 项目设置-仓库 触发重新克隆'
+                  ? '已回显当前地址；修改后请到 项目设置-仓库 触发重新克隆'
                   : '仅支持 http/https（PAT 注入认证），不支持 ssh'
               }
             >
