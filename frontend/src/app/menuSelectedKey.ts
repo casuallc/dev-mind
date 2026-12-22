@@ -15,6 +15,7 @@ const SELECT_PREFIXES: Array<[string, string]> = [
   ['/active-sessions', '/active-sessions'],
   ['/bookmarks', '/bookmarks'],
   ['/worklog', '/worklog'],
+  ['/todos', '/todos'], // CAP-124 个人待办
   ['/settings', '/settings'], // 一级导航「设置」（旧 /me/settings 已重定向）
   ['/requirements', '/requirements'],
   ['/builds', '/builds'],
@@ -40,6 +41,7 @@ const TOPNAV_PREFIXES: Array<[string, string]> = [
   ['/chats', '/chats'],
   ['/bookmarks', '/bookmarks'],
   ['/worklog', '/worklog'],
+  ['/todos', '/todos'], // CAP-124 个人待办（顶栏一级导航）
   ['/settings', '/settings'], // 一级导航「设置」
   ['/overview', '/overview'],
   ['/sessions', '/overview'],

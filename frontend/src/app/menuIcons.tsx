@@ -5,6 +5,7 @@ import {
   BarChartOutlined,
   BellOutlined,
   BugOutlined,
+  CheckSquareOutlined,
   CommentOutlined,
   DashboardOutlined,
   ExperimentOutlined,
@@ -56,6 +57,7 @@ const ICONS: Record<string, ReactNode> = {
   'safety-certificate': <SafetyCertificateOutlined />,
   bell: <BellOutlined />,
   bug: <BugOutlined />,
+  'check-square': <CheckSquareOutlined />,
   menu: <MenuOutlined />,
   search: <SearchOutlined />,
 }

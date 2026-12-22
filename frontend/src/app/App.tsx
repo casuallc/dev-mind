@@ -54,6 +54,7 @@ import AgentNodeDetailPage from '../features/agent/pages/AgentNodeDetailPage'
 import DashboardPage from '../features/dashboard/pages/DashboardPage'
 import HomePage from '../features/home/pages/HomePage'
 import WorklogPage from '../features/worklog/pages/WorklogPage'
+import TodoPage from '../features/todo/pages/TodoPage'
 import BookmarksPage from '../features/bookmarks/pages/BookmarksPage'
 import ChatsBoard from '../features/chat/pages/ChatsBoard'
 import WorktreeListPage from '../features/terminal-workspace/pages/WorktreeListPage'
@@ -138,6 +139,8 @@ export default function App() {
           <Route path="/me/git-credentials" element={<Navigate to="/settings/accounts" replace />} />
           {/* CAP-28 个人工作日志（个人级，不进项目上下文；会话/知识为页内视图） */}
           <Route path="/worklog" element={<WorklogPage />} />
+          {/* CAP-124 个人待办（个人级，owner 隔离，不进项目上下文） */}
+          <Route path="/todos" element={<TodoPage />} />
           {/* CAP-30 通用问答（个人级，不进项目上下文） */}
           <Route path="/chats" element={<ChatsBoard />} />
           {/* CAP-110 全局活跃会话（跨项目聚合，不进项目上下文） */}
