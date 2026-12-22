@@ -8,6 +8,9 @@ import com.devmind.artifact.ArtifactService;
 import com.devmind.auth.IdentityService;
 import com.devmind.common.event.DomainEventPublisher;
 import com.devmind.common.event.SimpleDomainEvent;
+import com.devmind.common.authz.AuthorizationService;
+import com.devmind.common.authz.ExecutionContextHolder;
+import com.devmind.common.authz.ResourceTarget;
 import com.devmind.common.exception.DevMindException;
 import com.devmind.common.exception.ErrorCode;
 import com.devmind.common.integration.RepoGitGateway;
@@ -87,6 +90,8 @@ public class BuildService {
     private final ObjectProvider<RepoGitGateway> repoGitGateway;
     /** 僵尸运行阈值（devmind.build.stale-timeout）：QUEUED/RUNNING 超此时长无终态 → 收割置 FAILED */
     private final Duration staleTimeout;
+    /** CAP-108 M2 授权入口（可空：单测以 null 桩构造） */
+    private final AuthorizationService authz;
 
     public BuildService(ArtifactService artifactService,
                         IdentityService identityService,
@@ -103,7 +108,8 @@ public class BuildService {
                         ExecutionLogHub hub,
                         ObjectMapper mapper,
                         ObjectProvider<RepoGitGateway> repoGitGateway,
-                        @Value("${devmind.build.stale-timeout:PT2H}") Duration staleTimeout) {
+                        @Value("${devmind.build.stale-timeout:PT2H}") Duration staleTimeout,
+                        AuthorizationService authz) {
         this.artifactService = artifactService;
         this.identityService = identityService;
         this.eventPublisher = eventPublisher;
@@ -120,6 +126,19 @@ public class BuildService {
         this.mapper = mapper;
         this.repoGitGateway = repoGitGateway;
         this.staleTimeout = staleTimeout;
+        this.authz = authz;
+    }
+
+    /** CAP-108 M2 软边界：有可信上下文（HTTP 入口）即 require；无上下文（内部异步）按系统语义放行 */
+    private void requireIfContext(String operationId, ResourceTarget target) {
+        if (authz != null && ExecutionContextHolder.current().isPresent()) {
+            authz.require(operationId, target);
+        }
+    }
+
+    /** 实例级目标：projectId 由服务端从实体反查，禁采用客户端传入值 */
+    private static ResourceTarget buildTarget(BuildEntity b) {
+        return ResourceTarget.inProject("BUILD", String.valueOf(b.getId()), b.getProjectId());
     }
 
     @PreDestroy
@@ -131,6 +150,7 @@ public class BuildService {
 
     /** 不用 @Transactional：save() 自身事务立即提交，否则异步 run() 在另一连接看不到未提交行 */
     public BuildView trigger(String projectId, TriggerRequest req) {
+        requireIfContext("build.trigger", ResourceTarget.project(projectId));
         Project project = projectService.requireProject(projectId);
         if (req.workItemId() != null && !req.workItemId().isBlank()) {
             // CAP-13 关联约定：workItemId 升级为外键语义，须属于该项目
@@ -307,10 +327,12 @@ public class BuildService {
 
     public BuildView get(Long id) {
         BuildEntity b = requireBuild(id);
+        requireIfContext("build.read", buildTarget(b));
         return toView(b, brief(b.getWorkItemId()));
     }
 
     public List<BuildView> history(String projectId, String status) {
+        requireIfContext("build.read", ResourceTarget.project(projectId));
         List<BuildEntity> list = status == null || status.isBlank()
                 ? repo.findByProjectIdOrderByCreatedAtDesc(projectId)
                 : repo.findByProjectIdAndStatusOrderByCreatedAtDesc(projectId, status.trim().toUpperCase());
@@ -319,12 +341,15 @@ public class BuildService {
     }
 
     public String logs(Long id) {
-        return requireBuild(id).getLogsText();
+        BuildEntity b = requireBuild(id);
+        requireIfContext("build.read", buildTarget(b));
+        return b.getLogsText();
     }
 
     /** 删除历史记录；运行中的构建拒绝（避免销毁执行中的任务上下文） */
     public void delete(Long id) {
         BuildEntity b = requireBuild(id);
+        requireIfContext("build.manage", buildTarget(b));
         if (BuildEntity.RUNNING.equals(b.getStatus())) {
             throw new DevMindException(ErrorCode.CONFLICT, "构建运行中不可删除");
         }

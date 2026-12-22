@@ -23,7 +23,7 @@ class BuildJobTerminalProbeTest {
 
     private static BuildService stub(BuildView view) {
         return new BuildService(null, null, null, null, null, null, null, null,
-                null, null, null, null, null, null, null, Duration.ofHours(2)) {
+                null, null, null, null, null, null, null, Duration.ofHours(2), null) {
             @Override
             public BuildView get(Long id) {
                 if (view == null) {
