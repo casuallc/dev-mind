@@ -1,6 +1,9 @@
 package com.devmind.docs;
 
 import com.devmind.auth.IdentityService;
+import com.devmind.common.authz.AuthorizationService;
+import com.devmind.common.authz.ExecutionContextHolder;
+import com.devmind.common.authz.ResourceTarget;
 import com.devmind.common.exception.DevMindException;
 import com.devmind.common.exception.ErrorCode;
 import com.devmind.docs.config.DocsProperties;
@@ -21,6 +24,7 @@ import com.devmind.docs.util.TextDiff;
 import com.devmind.project.ProjectService;
 import com.devmind.project.RequirementService;
 import com.devmind.project.WorkItemService;
+import com.devmind.project.authz.ProjectQueryScope;
 import com.devmind.project.model.RequirementEntity;
 import com.devmind.project.model.WorkItemEntity;
 import java.time.Instant;
@@ -51,6 +55,8 @@ public class DocumentService {
     private final RequirementService requirementService;
     private final WorkItemService workItemService;
     private final DocsProperties props;
+    private final AuthorizationService authz;
+    private final ProjectQueryScope queryScope;
 
     public DocumentService(DocumentRepository docRepo,
                            DocumentVersionRepository verRepo,
@@ -58,7 +64,9 @@ public class DocumentService {
                            RequirementService requirementService,
                            WorkItemService workItemService,
                            DocsProperties props,
-                           IdentityService identityService) {
+                           IdentityService identityService,
+                           AuthorizationService authz,
+                           ProjectQueryScope queryScope) {
         this.identityService = identityService;
         this.docRepo = docRepo;
         this.verRepo = verRepo;
@@ -66,11 +74,18 @@ public class DocumentService {
         this.requirementService = requirementService;
         this.workItemService = workItemService;
         this.props = props;
+        this.authz = authz;
+        this.queryScope = queryScope;
     }
 
     // ---------------- 列表 / 详情 ----------------
 
     public List<DocView> list(String kind, String projectId, String status, String tag) {
+        // CAP-108 M2：指定项目 → 入口即判项目可读；全局列表 → 按可读项目范围过滤（全局文档恒保留）
+        if (projectId != null && !projectId.isBlank()) {
+            requireIfContext("doc.read", ResourceTarget.project(projectId));
+        }
+        Set<String> scope = readableScope();
         // 主查询沿用优先级取一个 repo 方法，其余维度内存合取过滤
         // （原为三选一互斥 if/else，前端同时传 kind+status 时 status 被静默吞掉，FR-09 修正）
         List<DocumentEntity> list;
@@ -88,6 +103,7 @@ public class DocumentService {
                 .filter(e -> projectId == null || projectId.isBlank() || projectId.equals(e.getProjectId()))
                 .filter(e -> status == null || status.isBlank() || status.equals(e.getStatus()))
                 .filter(e -> tag == null || tag.isBlank() || hasTag(e, tag))
+                .filter(e -> scope == null || e.getProjectId() == null || scope.contains(e.getProjectId()))
                 .map(DocViews::doc).toList();
     }
 
@@ -98,6 +114,7 @@ public class DocumentService {
 
     public DocDetail get(Long id, Integer version) {
         DocumentEntity e = requireDoc(id);
+        requireDocRead(e);
         DocumentVersionEntity v = version == null
                 ? requireLatest(id)
                 : verRepo.findByDocumentIdAndVersionNo(id, version)
@@ -106,7 +123,8 @@ public class DocumentService {
     }
 
     public List<DocVersionView> versions(Long id) {
-        requireDoc(id);
+        DocumentEntity e = requireDoc(id);
+        requireDocRead(e);
         return verRepo.findByDocumentIdOrderByVersionNoDesc(id).stream()
                 .map(DocViews::version).toList();
     }
@@ -158,6 +176,10 @@ public class DocumentService {
                         "需求 " + requirementId + " 不属于项目 " + projectId);
             }
         }
+        // CAP-108 M2：归属项目反推完成后、落库前判定；全局文档（无项目归属）不挂资源策略
+        if (projectId != null) {
+            requireIfContext("doc.write", ResourceTarget.project(projectId));
+        }
         String content = resolveContent(req);
         if (content == null || content.isBlank()) {
             throw new DevMindException(ErrorCode.BAD_REQUEST, "文档内容必填");
@@ -187,6 +209,7 @@ public class DocumentService {
     @Transactional
     public DocDetail saveVersion(Long id, SaveVersionRequest req) {
         DocumentEntity e = requireDoc(id);
+        requireDocWrite(e);
         String content = req.contentMd();
         if (content == null || content.isBlank()) {
             throw new DevMindException(ErrorCode.BAD_REQUEST, "内容必填");
@@ -211,6 +234,7 @@ public class DocumentService {
     @Transactional
     public DocDetail update(Long id, DocUpdateRequest req) {
         DocumentEntity e = requireDoc(id);
+        requireDocWrite(e);
         boolean changed = false;
         if (req.title() != null) {
             if (req.title().isBlank()) {
@@ -252,6 +276,7 @@ public class DocumentService {
     @Transactional
     public DocDetail revert(Long id, int versionNo) {
         DocumentEntity e = requireDoc(id);
+        requireDocWrite(e);
         DocumentVersionEntity target = verRepo.findByDocumentIdAndVersionNo(id, versionNo)
                 .orElseThrow(() -> new DevMindException(ErrorCode.NOT_FOUND, "版本不存在: v" + versionNo));
         if (target.getVersionNo() == e.getCurrentVersion()) {
@@ -271,6 +296,7 @@ public class DocumentService {
     @Transactional
     public DocDetail transition(Long id, String action) {
         DocumentEntity e = requireDoc(id);
+        requireDocWrite(e);
         if (!ACTIONS.contains(action)) {
             throw new DevMindException(ErrorCode.BAD_REQUEST, "action 必须是 submit/freeze/unfreeze");
         }
@@ -292,6 +318,7 @@ public class DocumentService {
 
     public DiffView diff(Long id, int versionNo) {
         DocumentEntity e = requireDoc(id);
+        requireDocRead(e);
         DocumentVersionEntity current = requireLatest(id);
         DocumentVersionEntity target = verRepo.findByDocumentIdAndVersionNo(id, versionNo)
                 .orElseThrow(() -> new DevMindException(ErrorCode.NOT_FOUND, "版本不存在: v" + versionNo));
@@ -304,8 +331,12 @@ public class DocumentService {
             return List.of();
         }
         String kw = q.strip().toLowerCase();
+        Set<String> scope = readableScope(); // CAP-108 M2：与 list 同口径过滤
         List<DocView> out = new ArrayList<>();
         for (DocumentEntity e : docRepo.findAll()) {
+            if (scope != null && e.getProjectId() != null && !scope.contains(e.getProjectId())) {
+                continue;
+            }
             String title = e.getTitle() == null ? "" : e.getTitle();
             String tags = e.getTags() == null ? "" : e.getTags();
             String content = requireLatestOrNull(e.getId());
@@ -323,6 +354,7 @@ public class DocumentService {
     @Transactional
     public void delete(Long id) {
         DocumentEntity e = requireDoc(id);
+        requireDocWrite(e);
         verRepo.deleteByDocumentId(id);
         docRepo.delete(e);
         log.info("文档已删除: id={} title={}", id, e.getTitle());
@@ -378,6 +410,34 @@ public class DocumentService {
 
     private String actor() {
         return props.getAuthor() == null || props.getAuthor().isBlank() ? identityService.currentActor() : props.getAuthor();
+    }
+
+    /** CAP-108 M2 软边界：有上下文 → require；无上下文（内部异步/机器人）→ 跳过。 */
+    private void requireIfContext(String operationId, ResourceTarget target) {
+        if (authz != null && ExecutionContextHolder.current().isPresent()) {
+            authz.require(operationId, target);
+        }
+    }
+
+    /** 实例级读判定：按文档真实归属项目；全局文档（无项目归属）不挂资源策略，沿用现状。 */
+    private void requireDocRead(DocumentEntity e) {
+        if (e.getProjectId() != null) {
+            requireIfContext("doc.read",
+                    ResourceTarget.inProject("DOCUMENT", String.valueOf(e.getId()), e.getProjectId()));
+        }
+    }
+
+    /** 实例级写判定：同 {@link #requireDocRead} 口径，挂 doc.write。 */
+    private void requireDocWrite(DocumentEntity e) {
+        if (e.getProjectId() != null) {
+            requireIfContext("doc.write",
+                    ResourceTarget.inProject("DOCUMENT", String.valueOf(e.getId()), e.getProjectId()));
+        }
+    }
+
+    /** 列表/检索的可读项目范围：无上下文（或测试无 queryScope）→ null 不过滤；有上下文 → 可读集合（可空集）。 */
+    private Set<String> readableScope() {
+        return queryScope == null ? null : queryScope.readableProjectIdsForCurrent();
     }
 
     private String blankToNull(String s) {

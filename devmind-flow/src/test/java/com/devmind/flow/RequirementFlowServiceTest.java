@@ -340,7 +340,7 @@ class RequirementFlowServiceTest {
         private long seq = 0;
 
         FakeDocumentService() {
-            super(null, null, null, null, null, null, null);
+            super(null, null, null, null, null, null, null, null, null);
         }
 
         DocDetail add(String kind, String requirementId, String content) {
