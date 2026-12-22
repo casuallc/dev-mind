@@ -16,6 +16,8 @@ import { showError } from '../../../shared/utils/showError'
 import LogView from '../../../shared/components/LogView'
 import { DRAWER_SCREEN } from '../../../shared/utils/overlay'
 import { usePermissions } from '../../auth/usePermissions'
+import { useProjectWritable } from '../../../app/useProjectWritable'
+import WritableTip from '../../../shared/components/WritableTip'
 
 export default function ReleaseDetailDrawer({ record, onClose, onChanged }: {
   record: ReleaseRecord | null
@@ -27,6 +29,8 @@ export default function ReleaseDetailDrawer({ record, onClose, onChanged }: {
   const canExecute = canAction('project.releases.action.execute')
   const canRollback = canAction('project.releases.action.rollback')
   const canDelete = canAction('project.releases.action.delete')
+  // CAP-62 FR-05：非项目成员只读——执行/回滚禁用并给引导提示
+  const writable = useProjectWritable()
   const [text, setText] = useState('')
   const [busy, setBusy] = useState(false)
 
@@ -134,24 +138,29 @@ export default function ReleaseDetailDrawer({ record, onClose, onChanged }: {
           )}
           <Space>
             {canExecute && d.status === 'PLANNED' && (
-              <Button type="primary" loading={busy} onClick={() => act(() => executeRelease(d.id), '已开始执行')}>执行发版</Button>
+              <WritableTip writable={writable}>
+                <Button type="primary" loading={busy} disabled={!writable} onClick={() => act(() => executeRelease(d.id), '已开始执行')}>执行发版</Button>
+              </WritableTip>
             )}
             {canRollback && d.status !== 'RUNNING' && d.status !== 'ROLLED_BACK' && (
-              <Button
-                loading={busy}
-                onClick={() =>
-                  Modal.confirm({
-                    centered: true,
-                    title: '回滚该发版？',
-                    content: '将删除 tag 并移除制品引用。',
-                    okText: '回滚',
-                    okButtonProps: { danger: true },
-                    onOk: () => act(() => rollbackRelease(d.id), '已回滚'),
-                  })
-                }
-              >
-                回滚
-              </Button>
+              <WritableTip writable={writable}>
+                <Button
+                  loading={busy}
+                  disabled={!writable}
+                  onClick={() =>
+                    Modal.confirm({
+                      centered: true,
+                      title: '回滚该发版？',
+                      content: '将删除 tag 并移除制品引用。',
+                      okText: '回滚',
+                      okButtonProps: { danger: true },
+                      onOk: () => act(() => rollbackRelease(d.id), '已回滚'),
+                    })
+                  }
+                >
+                  回滚
+                </Button>
+              </WritableTip>
             )}
             {canDelete && (
               <Button

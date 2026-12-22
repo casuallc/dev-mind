@@ -34,6 +34,7 @@ import { syncSessionReports } from '../../worklog/api'
 import { fmtTime, fmtTokens, usageText } from '../../../shared/utils/format'
 import { pageCardStyle, pageCardBodyFlexStyle } from '../../../shared/utils/pageLayout'
 import { useCurrentProjectId } from '../../../app/useCurrentProject'
+import { useProjectWritable } from '../../../app/useProjectWritable'
 import { showError } from '../../../shared/utils/showError'
 import { LIST_PAGINATION } from '../../../shared/utils/table'
 import { usePermissions, usePermittedView } from '../../auth/usePermissions'
@@ -96,6 +97,8 @@ export default function SessionsBoard({
   const canManageSession = canAction(worklog ? 'top.worklog.action.manage-session' : 'project.sessions.action.manage')
   const canOutputs = canAction('project.sessions.action.outputs')
   const canSyncWorklog = canAction('top.worklog.action.manage-entry')
+  // CAP-62 FR-05：非项目成员只读——新建会话草稿态关闭（WORKLOG 空间恒可写）
+  const writable = useProjectWritable(fixedProjectId)
   const permittedViews = usePermittedView(
     SESSION_BOARD_VIEWS,
     (v) => SESSION_BOARD_VIEW_PERMISSIONS[v],
@@ -244,9 +247,9 @@ export default function SessionsBoard({
   useEffect(() => {
     if (autoPickedRef.current || loading || searchParams.get('sid')) return
     autoPickedRef.current = true
-    if (canCreate) setDraft(true)
+    if (canCreate && writable) setDraft(true)
     else if (sessions.length > 0) setSelectedId(sortForBoard(sessions)[0].id)
-  }, [sessions, loading, searchParams, canCreate])
+  }, [sessions, loading, searchParams, canCreate, writable])
 
   // 草稿创建成功后：先等列表刷新拿到新会话行，再选中——否则「消失兜底」effect 会误清新 id
   const onDraftCreated = useCallback(
@@ -515,7 +518,7 @@ export default function SessionsBoard({
             keyword={keyword}
             onKeywordChange={setKeyword}
             refs={refs}
-            canCreate={canCreate}
+            canCreate={canCreate && writable}
             hasMore={hasMore}
             loadingMore={loadingMore}
             onLoadMore={loadMore}
@@ -640,10 +643,13 @@ export default function SessionsBoard({
                   onWorkspaceSnapshot={setWorkspace}
                 />
               </>
-            ) : canCreate ? (
+            ) : canCreate && writable ? (
               <NewSessionDraft projectId={projectId ?? undefined} onCreated={onDraftCreated} />
             ) : (
-              <Empty description="当前账号无新建会话权限" style={{ marginTop: 80 }} />
+              <Empty
+                description={writable ? '当前账号无新建会话权限' : '仅项目成员可新建会话，请联系项目 OWNER 添加成员'}
+                style={{ marginTop: 80 }}
+              />
             )}
           </div>
         </div>

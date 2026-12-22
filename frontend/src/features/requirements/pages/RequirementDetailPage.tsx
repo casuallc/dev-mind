@@ -88,6 +88,8 @@ import type { Design, RequirementOverview } from '../types'
 import { showError } from '../../../shared/utils/showError'
 import { DRAWER_DEFAULT } from '../../../shared/utils/overlay'
 import { usePermittedView, usePermissions } from '../../auth/usePermissions'
+import { useProjectWritable } from '../../../app/useProjectWritable'
+import { READONLY_TIP } from '../../../shared/components/WritableTip'
 
 /** 描述收起高度（超出才显示展开/收起；留 24px 余量避免刚好贴线也出按钮） */
 const DESC_COLLAPSED_HEIGHT = 168
@@ -170,6 +172,8 @@ export default function RequirementDetailPage() {
   const canManage = canAction('project.requirements.action.manage')
   const canFlow = canAction('project.requirements.action.flow')
   const canPushJira = canAction('project.requirements.action.push-jira')
+  // CAP-62 FR-05：非项目成员只读——流程起点（规划/开发）与写操作禁用并给引导提示
+  const writable = useProjectWritable()
   const [overview, setOverview] = useState<RequirementOverview | null>(null)
   const [loading, setLoading] = useState(true)
   const [editOpen, setEditOpen] = useState(false)
@@ -531,13 +535,13 @@ export default function RequirementDetailPage() {
         extra={
           <Space size={8} wrap>
             {!terminal && canFlow && (
-              <Tooltip title={flowActive ? '该需求已有进行中的流程会话，等它结束后再起' : undefined}>
+              <Tooltip title={!writable ? READONLY_TIP : flowActive ? '该需求已有进行中的流程会话，等它结束后再起' : undefined}>
                 <span>
                   <Button
                     type={r.status === 'ACCEPTANCE' ? 'default' : 'primary'}
                     icon={<ThunderboltOutlined />}
                     loading={flowBusy === 'plan'}
-                    disabled={flowActive}
+                    disabled={flowActive || !writable}
                     onClick={confirmPlan}
                   >
                     {planned ? '重新规划' : '开启 AI 规划'}
@@ -546,12 +550,12 @@ export default function RequirementDetailPage() {
               </Tooltip>
             )}
             {!terminal && hasWorkItems && canFlow && (
-              <Tooltip title={flowActive ? '该需求已有进行中的流程会话，等它结束后再起' : undefined}>
+              <Tooltip title={!writable ? READONLY_TIP : flowActive ? '该需求已有进行中的流程会话，等它结束后再起' : undefined}>
                 <span>
                   <Button
                     icon={<PlayCircleOutlined />}
                     loading={flowBusy === 'dev'}
-                    disabled={flowActive}
+                    disabled={flowActive || !writable}
                     onClick={confirmDev}
                   >
                     重新开发

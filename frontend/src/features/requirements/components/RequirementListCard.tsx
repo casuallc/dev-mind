@@ -14,6 +14,8 @@ import { pageCardBodyFlexStyle, pageCardStyle } from '../../../shared/utils/page
 import FitTable from '../../../shared/components/FitTable'
 import { showError } from '../../../shared/utils/showError'
 import { usePermissions } from '../../auth/usePermissions'
+import { useProjectWritable } from '../../../app/useProjectWritable'
+import WritableTip from '../../../shared/components/WritableTip'
 import {
   ALL_STATUSES,
   ALL_TYPES,
@@ -31,6 +33,8 @@ export default function RequirementListCard({ projectId }: { projectId: string }
   const { canAction } = usePermissions()
   const canCreate = canAction('project.requirements.action.create')
   const canManage = canAction('project.requirements.action.manage')
+  // CAP-62 FR-05：非项目成员只读——新建入口保留但禁用并给引导提示
+  const writable = useProjectWritable()
   const [items, setItems] = useState<Requirement[]>([])
   const [total, setTotal] = useState(0)
   const [loading, setLoading] = useState(false)
@@ -291,9 +295,11 @@ export default function RequirementListCard({ projectId }: { projectId: string }
               刷新
             </Button>
             {canCreate && (
-              <Button type="primary" icon={<PlusOutlined />} onClick={() => setCreateOpen(true)}>
-                新建需求
-              </Button>
+              <WritableTip writable={writable}>
+                <Button type="primary" icon={<PlusOutlined />} disabled={!writable} onClick={() => setCreateOpen(true)}>
+                  新建需求
+                </Button>
+              </WritableTip>
             )}
           </Space>
         }

@@ -22,6 +22,8 @@ import WorkItemSelect from '../../../shared/components/WorkItemSelect'
 import { LIST_PAGINATION } from '../../../shared/utils/table'
 import { DRAWER_SCREEN } from '../../../shared/utils/overlay'
 import { usePermissions } from '../../auth/usePermissions'
+import { useProjectWritable } from '../../../app/useProjectWritable'
+import WritableTip from '../../../shared/components/WritableTip'
 
 const STATUS_COLOR: Record<BuildStatus, string> = {
   QUEUED: 'blue',
@@ -42,6 +44,8 @@ function BuildCenter({ id }: { id: string }) {
   const { canAction } = usePermissions()
   const canTrigger = canAction('project.builds.action.trigger')
   const canManage = canAction('project.builds.action.manage')
+  // CAP-62 FR-05：非项目成员只读——触发构建禁用并给引导提示
+  const writable = useProjectWritable()
   const [cfg, setCfg] = useState<BuildConfig | null>(null)
   const [nodes, setNodes] = useState<AgentNode[]>([])
   const [builds, setBuilds] = useState<BuildRecord[]>([])
@@ -192,7 +196,9 @@ function BuildCenter({ id }: { id: string }) {
             <Button icon={<SettingOutlined />} onClick={() => setConfigOpen(true)}>构建配置</Button>
           )}
           {canTrigger && (
-            <Button type="primary" icon={<RocketOutlined />} onClick={() => setTriggerOpen(true)}>触发构建</Button>
+            <WritableTip writable={writable}>
+              <Button type="primary" icon={<RocketOutlined />} disabled={!writable} onClick={() => setTriggerOpen(true)}>触发构建</Button>
+            </WritableTip>
           )}
         </Space>
       }
@@ -216,9 +222,11 @@ function BuildCenter({ id }: { id: string }) {
               </Typography.Text>
               {canTrigger && (
                 <div>
-                  <Button type="primary" icon={<RocketOutlined />} onClick={() => setTriggerOpen(true)}>
-                    触发构建
-                  </Button>
+                  <WritableTip writable={writable}>
+                    <Button type="primary" icon={<RocketOutlined />} disabled={!writable} onClick={() => setTriggerOpen(true)}>
+                      触发构建
+                    </Button>
+                  </WritableTip>
                 </div>
               )}
             </Space>

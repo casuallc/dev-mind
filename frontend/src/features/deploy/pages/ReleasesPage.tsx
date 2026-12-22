@@ -34,6 +34,8 @@ import WorkItemSelect from '../../../shared/components/WorkItemSelect'
 import { showError } from '../../../shared/utils/showError'
 import { LIST_PAGINATION } from '../../../shared/utils/table'
 import { usePermissions } from '../../auth/usePermissions'
+import { useProjectWritable } from '../../../app/useProjectWritable'
+import WritableTip from '../../../shared/components/WritableTip'
 
 interface CreateValues {
   buildId?: number
@@ -54,6 +56,8 @@ function ReleaseCenter({ id }: { id: string }) {
   const [searchParams, setSearchParams] = useSearchParams()
   const { canAction } = usePermissions()
   const canCreate = canAction('project.releases.action.create')
+  // CAP-62 FR-05：非项目成员只读——新建发版禁用并给引导提示
+  const writable = useProjectWritable()
   const [rows, setRows] = useState<ReleaseRecord[]>([])
   const [detail, setDetail] = useState<ReleaseRecord | null>(null)
   const [createOpen, setCreateOpen] = useState(false)
@@ -144,9 +148,11 @@ function ReleaseCenter({ id }: { id: string }) {
             刷新
           </Button>
           {canCreate && (
-            <Button type="primary" icon={<PlusOutlined />} onClick={() => setCreateOpen(true)}>
-              新建发版
-            </Button>
+            <WritableTip writable={writable}>
+              <Button type="primary" icon={<PlusOutlined />} disabled={!writable} onClick={() => setCreateOpen(true)}>
+                新建发版
+              </Button>
+            </WritableTip>
           )}
         </Space>
       }

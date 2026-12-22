@@ -10,6 +10,7 @@ import { listAgentNodes } from '../../agent/api'
 import type { AgentNode } from '../../agent/types'
 import { showError } from '../../../shared/utils/showError'
 import { DRAWER_DEFAULT } from '../../../shared/utils/overlay'
+import WritableTip from '../../../shared/components/WritableTip'
 
 const STATUS_OPTIONS = [
   { value: 'ACTIVE', label: 'ACTIVE' },
@@ -27,6 +28,8 @@ interface Props {
 export default function ProjectFormDrawer({ open, project, onCancel, onSaved }: Props) {
   const [form] = Form.useForm<ProjectInput>()
   const [saving, setSaving] = useState(false)
+  // CAP-62 FR-05：编辑时非项目成员只读（writable 缺省 = 不判定不误锁）；新建不受限
+  const writable = !project || project.writable !== false
   const sourceType = Form.useWatch('sourceType', form) ?? 'LOCAL'
   const remoteUrl = Form.useWatch('remoteUrl', form)
   const integrationId = Form.useWatch('integrationId', form)
@@ -137,9 +140,11 @@ export default function ProjectFormDrawer({ open, project, onCancel, onSaved }: 
       footer={
         <Space style={{ display: 'flex', justifyContent: 'flex-end' }}>
           <Button onClick={onCancel}>取消</Button>
-          <Button type="primary" loading={saving} onClick={() => form.submit()}>
-            保存
-          </Button>
+          <WritableTip writable={writable}>
+            <Button type="primary" loading={saving} disabled={!writable} onClick={() => form.submit()}>
+              保存
+            </Button>
+          </WritableTip>
         </Space>
       }
     >

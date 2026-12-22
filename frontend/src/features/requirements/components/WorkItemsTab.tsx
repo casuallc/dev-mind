@@ -30,6 +30,8 @@ import MarkdownEditor from '../../../shared/components/MarkdownEditor'
 import { noWrapColumns } from '../../../shared/components/FitTable'
 import { DRAWER_DEFAULT } from '../../../shared/utils/overlay'
 import { usePermissions } from '../../auth/usePermissions'
+import { useProjectWritable } from '../../../app/useProjectWritable'
+import WritableTip from '../../../shared/components/WritableTip'
 
 const WI_STATUS_FLOW: WorkItemStatus[] = ['TODO', 'IN_PROGRESS', 'BLOCKED', 'DONE', 'CANCELLED']
 const WI_TYPES: WorkItemType[] = ['DESIGN', 'DEVELOPMENT', 'TEST', 'DOCUMENT', 'REVIEW']
@@ -47,6 +49,8 @@ export default function WorkItemsTab({ projectId, requirementId, workItems, sess
   const navigate = useNavigate()
   const { canAction } = usePermissions()
   const canManage = canAction('project.requirements.action.manage-workitem')
+  // CAP-62 FR-05：非项目成员只读——起会话/新建/导入禁用并给引导提示
+  const writable = useProjectWritable()
   const [editOpen, setEditOpen] = useState(false)
   const [editing, setEditing] = useState<WorkItem | null>(null)
   const [finishing, setFinishing] = useState(false)
@@ -220,9 +224,11 @@ export default function WorkItemsTab({ projectId, requirementId, workItems, sess
       render: (_, w) => (
         <Space size={4}>
           {!locked && canManage && (w.status === 'TODO' || w.status === 'IN_PROGRESS') && (
-            <Button size="small" type="link" onClick={() => startSession(w)}>
-              起会话
-            </Button>
+            <WritableTip writable={writable}>
+              <Button size="small" type="link" disabled={!writable} onClick={() => startSession(w)}>
+                起会话
+              </Button>
+            </WritableTip>
           )}
           <Dropdown
             menu={{
@@ -268,12 +274,16 @@ export default function WorkItemsTab({ projectId, requirementId, workItems, sess
     <Space direction="vertical" size={8} style={{ width: '100%' }}>
       {!locked && canManage && (
         <Space size={8}>
-          <Button size="small" type="primary" ghost icon={<PlusOutlined />} onClick={() => openEdit(null)}>
-            新建工作单元
-          </Button>
-          <Button size="small" icon={<ImportOutlined />} onClick={openImport}>
-            导入 wi-plan.json
-          </Button>
+          <WritableTip writable={writable}>
+            <Button size="small" type="primary" ghost icon={<PlusOutlined />} disabled={!writable} onClick={() => openEdit(null)}>
+              新建工作单元
+            </Button>
+          </WritableTip>
+          <WritableTip writable={writable}>
+            <Button size="small" icon={<ImportOutlined />} disabled={!writable} onClick={openImport}>
+              导入 wi-plan.json
+            </Button>
+          </WritableTip>
           <Tooltip title={pendingItems.length === 0 ? '没有未完结的工作单元' : undefined}>
             <span>
               <Button

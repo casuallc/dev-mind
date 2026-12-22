@@ -33,6 +33,8 @@ import { listBuilds } from '../../build/api'
 import { listEnvironments } from '../../projects/api'
 import { listAgentNodes } from '../../agent/api'
 import { useCurrentProjectId } from '../../../app/useCurrentProject'
+import { useProjectWritable } from '../../../app/useProjectWritable'
+import WritableTip from '../../../shared/components/WritableTip'
 import { durationMs, fmtTime } from '../../../shared/utils/format'
 import { STATUS_COLOR } from '../constants'
 import ConfigEditor from '../components/ConfigEditor'
@@ -62,6 +64,8 @@ function DeployCenter({ id }: { id: string }) {
   const [searchParams, setSearchParams] = useSearchParams()
   const { canAction } = usePermissions()
   const canCreate = canAction('project.deployments.action.create')
+  // CAP-62 FR-05：非项目成员只读——创建部署禁用并给引导提示
+  const writable = useProjectWritable()
   const [view, setView] = useState<'history' | 'config'>('history')
   const permittedViews = usePermittedView(
     DEPLOY_VIEWS,
@@ -283,9 +287,11 @@ function DeployCenter({ id }: { id: string }) {
                 <span style={{ fontSize: 12 }}>需确认</span>
                 <Switch checked={confirmRequired} onChange={setConfirmRequired} size="small" />
               </Space>
-              <Button type="primary" loading={creating} onClick={onCreate}>
-                创建部署
-              </Button>
+              <WritableTip writable={writable}>
+                <Button type="primary" loading={creating} disabled={!writable} onClick={onCreate}>
+                  创建部署
+                </Button>
+              </WritableTip>
             </Space>
             <div style={{ marginTop: 8, fontSize: 12, color: 'rgba(0,0,0,0.45)' }}>
               创建后进入待执行（PLANNED），计划在执行前可见；同构建重复部署会被识别（需 force 才可重建）。

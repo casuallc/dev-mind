@@ -25,6 +25,8 @@ import { showError } from '../../../shared/utils/showError'
 import LogView from '../../../shared/components/LogView'
 import { DRAWER_SCREEN } from '../../../shared/utils/overlay'
 import { usePermissions } from '../../auth/usePermissions'
+import { useProjectWritable } from '../../../app/useProjectWritable'
+import WritableTip from '../../../shared/components/WritableTip'
 
 const STEP_STATUS_COLOR: Record<string, string> = {
   PENDING: 'default',
@@ -43,6 +45,8 @@ export default function DeployDetailDrawer({ record, onClose, onChanged }: {
   const { canAction } = usePermissions()
   const canExecuteAction = canAction('project.deployments.action.execute')
   const canRollbackAction = canAction('project.deployments.action.rollback')
+  // CAP-62 FR-05：非项目成员只读——执行/确认/回滚禁用并给引导提示
+  const writable = useProjectWritable()
   const [text, setText] = useState('')
   const [connected, setConnected] = useState(false)
   const wsRef = useRef<WebSocket | null>(null)
@@ -175,21 +179,27 @@ export default function DeployDetailDrawer({ record, onClose, onChanged }: {
           <Space wrap>
             {canExecuteAction && (
               <>
-                <Button type="primary" size="small" disabled={!canExecute} loading={busy}
-                  onClick={() => act(() => executeDeployment(d.id), '已开始执行')}>
-                  执行
-                </Button>
-                <Button size="small" disabled={!canConfirm} loading={busy}
-                  onClick={() => act(() => confirmDeployment(d.id), '已确认')}>
-                  确认
-                </Button>
+                <WritableTip writable={writable}>
+                  <Button type="primary" size="small" disabled={!canExecute || !writable} loading={busy}
+                    onClick={() => act(() => executeDeployment(d.id), '已开始执行')}>
+                    执行
+                  </Button>
+                </WritableTip>
+                <WritableTip writable={writable}>
+                  <Button size="small" disabled={!canConfirm || !writable} loading={busy}
+                    onClick={() => act(() => confirmDeployment(d.id), '已确认')}>
+                    确认
+                  </Button>
+                </WritableTip>
               </>
             )}
             {canRollbackAction && (
-              <Button size="small" danger disabled={!canRollback} loading={busy}
-                onClick={() => act(() => rollbackDeployment(d.id), '已开始回滚')}>
-                回滚
-              </Button>
+              <WritableTip writable={writable}>
+                <Button size="small" danger disabled={!canRollback || !writable} loading={busy}
+                  onClick={() => act(() => rollbackDeployment(d.id), '已开始回滚')}>
+                  回滚
+                </Button>
+              </WritableTip>
             )}
           </Space>
           <Space wrap size={8}>

@@ -65,6 +65,8 @@ import WorkItemSelect from '../../../shared/components/WorkItemSelect'
 import { showError } from '../../../shared/utils/showError'
 import { LIST_PAGINATION } from '../../../shared/utils/table'
 import { usePermittedView, usePermissions } from '../../auth/usePermissions'
+import { useProjectWritable } from '../../../app/useProjectWritable'
+import WritableTip from '../../../shared/components/WritableTip'
 
 const TEST_VIEWS = ['suites', 'plans', 'cases', 'assets', 'runs', 'stats'] as const
 type TestView = (typeof TEST_VIEWS)[number]
@@ -102,6 +104,8 @@ function TestCenter({ id }: { id: string }) {
   const canRunPlan = canAction('project.tests.action.run-plan')
   const canManageBaseline = canAction('project.tests.action.manage-baseline')
   const canExportEvidence = canAction('project.tests.action.export-evidence')
+  // CAP-62 FR-05：非项目成员只读——新建运行/新建套件禁用并给引导提示
+  const writable = useProjectWritable()
   const [view, setView] = useState<string>('suites')
   const permittedViews = usePermittedView(
     TEST_VIEWS,
@@ -386,14 +390,18 @@ function TestCenter({ id }: { id: string }) {
           <Space>
             <Button icon={<ReloadOutlined />} onClick={loadAll}>刷新</Button>
             {canManageSuite && (
-              <Button type="primary" icon={<PlusOutlined />} onClick={() => setCreateOpen(true)}>新建套件</Button>
+              <WritableTip writable={writable}>
+                <Button type="primary" icon={<PlusOutlined />} disabled={!writable} onClick={() => setCreateOpen(true)}>新建套件</Button>
+              </WritableTip>
             )}
           </Space>
         ) : view === 'runs' ? (
           <Space>
             <Button icon={<ReloadOutlined />} onClick={loadAll}>刷新</Button>
             {canRun && (
-              <Button type="primary" icon={<PlusOutlined />} onClick={() => setRunOpen(true)}>新建运行</Button>
+              <WritableTip writable={writable}>
+                <Button type="primary" icon={<PlusOutlined />} disabled={!writable} onClick={() => setRunOpen(true)}>新建运行</Button>
+              </WritableTip>
             )}
           </Space>
         ) : null // 用例库/资产库的筛选与操作由面板自带（与 AgentNodesPage 子面板同构）
