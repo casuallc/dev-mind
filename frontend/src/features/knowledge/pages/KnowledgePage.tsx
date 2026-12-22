@@ -1,6 +1,7 @@
-// CAP-119 知识收集与分析（/admin/knowledge）：单 Card + Segmented 六视图。
-// CAP-120 FR-01 页签按任务链重排改名：资料 → AI 分析 → 知识库 → 检索 → 来源 → 授权
+// CAP-119 知识收集与分析（/admin/knowledge）：单 Card + Segmented 五视图。
+// CAP-120 FR-01 页签按任务链重排改名：资料 → AI 分析 → 知识库 → 来源 → 授权
 // （key 与权限节点不变）；FR-02 主操作收口为不随页签漂移的「+ 收集知识」下拉。
+// CAP-123：检索/问答页签迁出至独立菜单「查询」（/admin/query），本页回归生产动线。
 import { useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import { Button, Card, Dropdown, Segmented, Space } from 'antd'
@@ -20,19 +21,15 @@ import { usePermissions, usePermittedView } from '../../auth/usePermissions'
 import SubmitMaterialDrawer from '../components/SubmitMaterialDrawer'
 import MaterialsView, { type MaterialsViewHandle } from '../components/MaterialsView'
 import ItemsView, { type ItemsViewHandle } from '../components/ItemsView'
-import SearchView from '../components/SearchView'
 import GrantsView, { type GrantsViewHandle } from '../components/GrantsView'
 import SourcesView, { type SourcesViewHandle } from '../components/SourcesView'
 import AnalysisView, { type AnalysisViewHandle } from '../components/AnalysisView'
-import QaView from '../components/QaView'
 import ChatDraftDrawer from '../components/ChatDraftDrawer'
 
 const TABS = [
   { key: 'materials', label: '资料' },
   { key: 'analysis', label: 'AI 分析' },
   { key: 'review', label: '知识库' },
-  { key: 'search', label: '检索' },
-  { key: 'qa', label: '问答' },
   { key: 'sources', label: '来源' },
   { key: 'grants', label: '授权' },
 ]
@@ -45,8 +42,6 @@ const TAB_PERMISSIONS: Record<string, string> = {
   materials: 'admin.knowledge.tab.materials',
   analysis: 'admin.knowledge.tab.analysis',
   review: 'admin.knowledge.tab.review',
-  search: 'admin.knowledge.tab.search',
-  qa: 'admin.knowledge.tab.qa',
   grants: 'admin.knowledge.tab.grants',
 }
 
@@ -173,8 +168,6 @@ export default function KnowledgePage() {
       {view === 'materials' && <MaterialsView ref={materialsRef} />}
       {view === 'analysis' && <AnalysisView ref={analysisRef} />}
       {view === 'review' && <ItemsView ref={itemsRef} />}
-      {view === 'search' && <SearchView />}
-      {view === 'qa' && <QaView />}
       {view === 'grants' && <GrantsView ref={grantsRef} />}
 
       <SubmitMaterialDrawer

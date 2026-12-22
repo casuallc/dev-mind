@@ -23,6 +23,7 @@ import {
   RobotOutlined,
   SafetyCertificateOutlined,
   ScheduleOutlined,
+  SearchOutlined,
   SettingOutlined,
   StarOutlined,
   ThunderboltOutlined,
@@ -56,6 +57,7 @@ const ICONS: Record<string, ReactNode> = {
   bell: <BellOutlined />,
   bug: <BugOutlined />,
   menu: <MenuOutlined />,
+  search: <SearchOutlined />,
 }
 
 export function menuIcon(key?: string | null): ReactNode {
