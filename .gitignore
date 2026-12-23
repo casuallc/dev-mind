@@ -31,6 +31,12 @@ Thumbs.db
 # 临时方案草稿（不进版本库）
 tmp/
 
+# 本机个人工作区（密钥/token、个人草稿、一次性 SQL 与探针存档；见 .local/README.md，严禁 commit）
+.local/
+
+# 知识库素材（手写知识文章 + site-crawler 爬取产物，属数据非源码，不入库；见 docs/knowledge/README.md）
+docs/knowledge/
+
 # tests fixtures 编译产物（TestSshServer.class，编译方法见 tests/README.md）
 tests/fixtures/*.class
 
