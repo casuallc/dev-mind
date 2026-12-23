@@ -1,0 +1,7 @@
+# CAP-125 网站爬取工具依赖（Python 3.11+）
+httpx>=0.27,<1.0
+readability-lxml>=0.8.1
+markdownify>=0.11.6
+lxml>=5.0
+# JS 渲染回退（可选但推荐；装完需执行 playwright install chromium）
+playwright>=1.40

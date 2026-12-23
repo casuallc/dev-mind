@@ -1,0 +1,18 @@
+{
+  "seedUrls": [
+    "https://www.rabbitmq.com/docs"
+  ],
+  "outputDir": "../../tmp/mq-knowledge/sites/rabbitmq",
+  "allowedHosts": ["www.rabbitmq.com"],
+  "pathPrefixes": ["/docs"],
+  "excludePatterns": ["/docs/next", "\\.pdf$", "/blog"],
+  "maxDepth": 4,
+  "maxPages": 500,
+  "perHostConcurrency": 2,
+  "requestIntervalMs": 500,
+  "timeoutSeconds": 30,
+  "retries": 3,
+  "jsRender": "auto",
+  "minTextChars": 200,
+  "ignoreRobots": false
+}
