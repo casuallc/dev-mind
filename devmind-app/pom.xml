@@ -155,6 +155,10 @@
             <groupId>com.devmind</groupId>
             <artifactId>devmind-knowledge</artifactId>
         </dependency>
+        <dependency>
+            <groupId>com.devmind</groupId>
+            <artifactId>devmind-backup</artifactId>
+        </dependency>
 
         <!-- Spring Boot 基础 -->
         <dependency>
