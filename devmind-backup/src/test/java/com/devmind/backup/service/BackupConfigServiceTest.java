@@ -117,6 +117,18 @@ class BackupConfigServiceTest {
     }
 
     @Test
+    void saveConfigRejectsShellUnsafeSshFields() {
+        BackupConfigService service = newService(new BackupTestFakes.FakeConfigRepo(), null);
+        // 空白 / 引号 / 元字符：这些值要拼进 ssh/scp 远端命令，防注入
+        assertThrows(DevMindException.class, () -> service.saveConfig(
+                with(validRequest(), null, null, null, "SSH", "/data/my backups", "10.0.0.2", "devmind", null)));
+        assertThrows(DevMindException.class, () -> service.saveConfig(
+                with(validRequest(), null, null, null, "SSH", "/data/backups", "10.0.0.2'; rm -rf /; '", "devmind", null)));
+        assertThrows(DevMindException.class, () -> service.saveConfig(
+                with(validRequest(), null, null, null, "SSH", "/data/backups", "10.0.0.2", "dev;mind", null)));
+    }
+
+    @Test
     void postgresDatasourceParsing() {
         // 标准 PG URL（带参数/显式端口）
         PgDumpRunner.PgDatasource ds = PgDumpRunner.PgDatasource.parse(

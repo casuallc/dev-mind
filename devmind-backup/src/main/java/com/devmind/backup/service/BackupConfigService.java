@@ -84,6 +84,12 @@ public class BackupConfigService {
             if (sshPort < 1 || sshPort > 65535) {
                 throw new DevMindException(ErrorCode.BAD_REQUEST, "SSH 端口需在 1~65535 之间");
             }
+            // FR-14：SSH 目标参数要拼进 ssh/scp 远端命令，拒引号/空白/元字符（防注入）
+            if (BackupTransferService.hasShellUnsafe(sshHost) || BackupTransferService.hasShellUnsafe(sshUser)
+                    || BackupTransferService.hasShellUnsafe(targetDir)) {
+                throw new DevMindException(ErrorCode.BAD_REQUEST,
+                        "SSH 主机/用户/远端目录不允许包含引号、空白或 shell 元字符");
+            }
         }
 
         BackupConfigEntity e = configRepo.findById(BackupConfigEntity.SINGLETON_ID)

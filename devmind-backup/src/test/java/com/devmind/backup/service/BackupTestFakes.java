@@ -100,6 +100,15 @@ final class BackupTestFakes {
         }
     }
 
+    /** getIfAvailable 恒 null 的 ObjectProvider（测试里关掉通知通道）。 */
+    @SuppressWarnings("unchecked")
+    static <T> org.springframework.beans.factory.ObjectProvider<T> nullProvider() {
+        return proxy(org.springframework.beans.factory.ObjectProvider.class, (p, m, args) -> switch (m.getName()) {
+            case "getIfAvailable" -> null;
+            default -> throw new UnsupportedOperationException(m.getName());
+        });
+    }
+
     /** 简易 Environment（getProperty 按 Map 命中，两参版给默认值）。 */
     static Environment env(Map<String, String> props) {
         return proxy(Environment.class, (p, m, args) -> switch (m.getName()) {

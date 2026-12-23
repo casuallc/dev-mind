@@ -135,6 +135,27 @@ public class PgDumpRunner {
         return run(command, Map.of(), timeout);
     }
 
+    /** 需要读 stdout 的命令结果（ssh sha256sum / 远端列目录等）。 */
+    public record CapturedResult(int exitCode, String stdout, String stderrTail, boolean timedOut) {
+        public boolean ok() {
+            return exitCode == 0 && !timedOut;
+        }
+
+        public String failureReason() {
+            if (timedOut) {
+                return "命令执行超时";
+            }
+            String tail = stderrTail == null || stderrTail.isBlank() ? "" : ": " + stderrTail;
+            return "退出码 " + exitCode + tail;
+        }
+    }
+
+    /** 同 {@link #run} 但带回 stdout（供对端 sha256sum / ls 读取）。 */
+    public CapturedResult runCapture(List<String> command, Duration timeout) {
+        RawResult raw = exec(command, Map.of(), timeout);
+        return new CapturedResult(raw.exitCode(), raw.stdout(), raw.stderrTail(), raw.timedOut());
+    }
+
     /**
      * 解析工具可执行文件：pgDumpPath 为空 → 裸命令名走 PATH；指向目录 → 目录下同名工具
      * （Windows 补 .exe）；指向 pg_dump 二进制本体 → 同目录推导目标工具。
@@ -162,6 +183,14 @@ public class PgDumpRunner {
 
     /** 通用执行：等超时、收 stderr 尾巴。 */
     public ExecResult run(List<String> command, Map<String, String> extraEnv, Duration timeout) {
+        RawResult raw = exec(command, extraEnv, timeout);
+        return new ExecResult(raw.exitCode(), raw.stderrTail(), raw.timedOut());
+    }
+
+    private record RawResult(int exitCode, String stdout, String stderrTail, boolean timedOut) {
+    }
+
+    private RawResult exec(List<String> command, Map<String, String> extraEnv, Duration timeout) {
         Process process;
         try {
             ProcessBuilder pb = new ProcessBuilder(command);
@@ -169,9 +198,9 @@ public class PgDumpRunner {
             pb.environment().putAll(extraEnv);
             process = pb.start();
         } catch (IOException e) {
-            return new ExecResult(-1, tail("启动命令失败: " + e.getMessage()), false);
+            return new RawResult(-1, "", tail("启动命令失败: " + e.getMessage()), false);
         }
-        // stdout 不消费（pg_dump 产物走 -f 文件；--list 输出不需要），但要把流读空防子进程阻塞
+        // stdout 可能不需要（pg_dump 产物走 -f 文件），但要把流读空防子进程阻塞
         ByteCollector stdout = new ByteCollector(process.getInputStream());
         ByteCollector stderr = new ByteCollector(process.getErrorStream());
         stdout.start();
@@ -180,15 +209,15 @@ public class PgDumpRunner {
             boolean finished = process.waitFor(timeout.toMillis(), TimeUnit.MILLISECONDS);
             if (!finished) {
                 process.destroyForcibly();
-                return new ExecResult(-1, tail(stderr.text()), true);
+                return new RawResult(-1, "", tail(stderr.text()), true);
             }
             stdout.join(2000);
             stderr.join(2000);
-            return new ExecResult(process.exitValue(), tail(stderr.text()), false);
+            return new RawResult(process.exitValue(), stdout.text(), tail(stderr.text()), false);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             process.destroyForcibly();
-            return new ExecResult(-1, "命令执行被中断", false);
+            return new RawResult(-1, "", "命令执行被中断", false);
         }
     }
 

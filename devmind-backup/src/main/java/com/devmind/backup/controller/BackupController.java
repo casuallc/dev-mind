@@ -104,4 +104,10 @@ public class BackupController {
     public BackupRecordView verify(@PathVariable long id) {
         return executionService.verify(id);
     }
+
+    /** 传输失败重试（异步，返回 PENDING 记录；仅 SUCCESS 且未传输成功可重传）。 */
+    @PostMapping("/{id}/transfer")
+    public BackupRecordView transfer(@PathVariable long id) {
+        return executionService.retryTransfer(id);
+    }
 }

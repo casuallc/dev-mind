@@ -43,7 +43,8 @@ class BackupScheduledTaskTest {
                                   com.devmind.backup.repository.BackupConfigRepository configRepo,
                                   com.devmind.backup.repository.BackupRecordRepository recordRepo) {
             super(configRepo, recordRepo, configService, new PgDumpRunner(),
-                    new BackupTransferService(), nullProvider(), JsonMapper.builder().build());
+                    new BackupTransferService(new PgDumpRunner(), recordRepo, BackupTestFakes.nullProvider()),
+                    nullProvider(), JsonMapper.builder().build());
         }
 
         private static ObjectProvider<NotificationService> nullProvider() {

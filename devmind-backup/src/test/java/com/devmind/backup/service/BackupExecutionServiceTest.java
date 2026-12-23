@@ -102,7 +102,12 @@ class BackupExecutionServiceTest {
         configService = new BackupConfigService(configRepo.repo(),
                 BackupTestFakes.pgEnv(backupDir.toString()));
         service = new TestableExecutionService(configService, configRepo.repo(), recordRepo.repo(),
-                pgDumpRunner, new BackupTransferService());
+                pgDumpRunner, newTransferService());
+    }
+
+    /** 传输服务（NONE 语义下本类用例不触发实际传输）。 */
+    private BackupTransferService newTransferService() {
+        return new BackupTransferService(pgDumpRunner, recordRepo.repo(), BackupTestFakes.nullProvider());
     }
 
     /** 造一条 RUNNING 记录并同步驱动执行本体。 */
@@ -206,7 +211,7 @@ class BackupExecutionServiceTest {
         BackupConfigService h2ConfigService = new BackupConfigService(configRepo.repo(),
                 BackupTestFakes.h2Env(backupDir.toString()));
         TestableExecutionService h2Service = new TestableExecutionService(h2ConfigService,
-                configRepo.repo(), recordRepo.repo(), pgDumpRunner, new BackupTransferService());
+                configRepo.repo(), recordRepo.repo(), pgDumpRunner, newTransferService());
         DevMindException e = assertThrows(DevMindException.class, h2Service::triggerManual);
         assertEquals(400, e.getErrorCode().getStatus());
     }

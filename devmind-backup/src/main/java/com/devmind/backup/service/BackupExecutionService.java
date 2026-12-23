@@ -308,6 +308,39 @@ public class BackupExecutionService {
         }
     }
 
+    /**
+     * POST /{id}/transfer：传输失败重试（CAP-125 FR-13）。仅 SUCCESS 且传输未成功的记录可重传；
+     * 走与备份共用的单线程执行器异步执行（scp 大文件不堵 REST 线程），立即返回 PENDING 记录。
+     */
+    public BackupRecordView retryTransfer(long recordId) {
+        BackupRecordEntity record = recordRepo.findById(recordId)
+                .orElseThrow(() -> new DevMindException(ErrorCode.NOT_FOUND, "备份记录不存在: " + recordId));
+        if (!BackupRecordEntity.STATUS_SUCCESS.equals(record.getStatus())) {
+            throw new DevMindException(ErrorCode.BAD_REQUEST, "仅备份成功的记录可重传");
+        }
+        if (BackupRecordEntity.TRANSFER_OK.equals(record.getTransferStatus())) {
+            throw new DevMindException(ErrorCode.BAD_REQUEST, "该记录已成功传输，无需重传");
+        }
+        BackupConfigEntity config = configService.entityOrDefault();
+        String targetType = config.getTargetType() == null ? BackupConfigEntity.TARGET_NONE : config.getTargetType();
+        if (BackupConfigEntity.TARGET_NONE.equals(targetType)) {
+            throw new DevMindException(ErrorCode.BAD_REQUEST, "未配置传输目标（NONE），无需重传");
+        }
+        if (record.getFilePath() == null || !Files.exists(Path.of(record.getFilePath()))) {
+            throw new DevMindException(ErrorCode.BAD_REQUEST, "本地备份产物已不存在，无法重传（可能已被保留策略清理）");
+        }
+        record.setTransferStatus(BackupRecordEntity.TRANSFER_PENDING);
+        recordRepo.save(record);
+        executor.submit(() -> {
+            try {
+                transferService.transfer(recordRepo.findById(recordId).orElse(record), config);
+            } catch (Exception e) {
+                log.error("备份重传线程未捕获异常: record={}", recordId, e);
+            }
+        });
+        return BackupRecordView.of(record);
+    }
+
     /** POST /{id}/verify：对已有记录重跑 pg_restore --list（演练抽验用），同步返回结果。 */
     public BackupRecordView verify(long recordId) {
         BackupRecordEntity record = recordRepo.findById(recordId)
