@@ -13,6 +13,7 @@ import type {
   NodeActiveSession,
   NodeFileContent,
   NodeFileList,
+  RunnerConfigView,
   RunnerPackage,
   UpgradeResult,
 } from './types'
@@ -141,6 +142,13 @@ export async function downloadInstallScript(id: number, os: 'windows' | 'linux')
   a.download = os === 'windows' ? 'install-runner.ps1' : 'install-runner.sh'
   a.click()
   URL.revokeObjectURL(a.href)
+}
+
+// ---------------- CAP-126 Go runner 配置建议 ----------------
+
+/** 生成完整 runner.json 建议与 27 项字段说明；只读，不读写节点上的真实配置。 */
+export function getRunnerConfig(id: number, os: 'windows' | 'linux'): Promise<RunnerConfigView> {
+  return api.get<RunnerConfigView>(`/agent-nodes/${id}/runner-config?os=${os}`)
 }
 
 // ---------------- CAP-65 节点文件浏览（全端点仅 ADMIN；节点离线/协议 <v18/未配白名单 后端 409） ----------------

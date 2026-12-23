@@ -22,6 +22,7 @@ import {
   ArrowLeftOutlined,
   CodeOutlined,
   FolderOpenOutlined,
+  FileTextOutlined,
   RocketOutlined,
   StarOutlined,
   WindowsOutlined,
@@ -42,6 +43,7 @@ import {
 import type { AgentNode, NodeActiveSession, RunnerPackage } from '../types'
 import ActiveSessionsCard, { activeSessionColumns } from '../components/ActiveSessionsCard'
 import RunIdentityCard, { serviceModeLabel } from '../components/RunIdentityCard'
+import RunnerConfigDrawer from '../components/RunnerConfigDrawer'
 import { packageForNode } from '../utils/runnerPackages'
 import { installOneLiner } from '../utils/installScript'
 import { fmtTime, fmtBytes } from '../../../shared/utils/format'
@@ -84,6 +86,7 @@ export default function AgentNodeDetailPage() {
     setView,
   )
   const [busy, setBusy] = useState(false)
+  const [runnerConfigOpen, setRunnerConfigOpen] = useState(false)
 
   // 强制升级弹窗：BUSY 时打开，异步拉活跃会话清单（null=加载中）
   const [forceOpen, setForceOpen] = useState(false)
@@ -432,7 +435,7 @@ export default function AgentNodeDetailPage() {
                   <Descriptions.Item label="工具链" span={2}>
                     <Space size={8} wrap>
                       <ToolchainTags json={node.toolchain} />
-                      <Tooltip title="runner 启动探测 + 周期重探测（默认 10 分钟）随心跳上报；刚在节点上装运行时，等一个探测周期或重启 runner 自动刷新。也可在 agent.properties 配 toolchain.<key> 显式路径（CAP-106）">
+                      <Tooltip title="runner 启动探测 + 周期重探测（默认 10 分钟）随心跳上报；刚在节点上装运行时，等一个探测周期或重启 runner 自动刷新。也可在 runner.json 配 toolchainPaths 显式路径（CAP-106）">
                         <Typography.Text type="secondary" style={{ fontSize: 12 }}>
                           快照时间 = 最近心跳
                         </Typography.Text>
@@ -455,7 +458,7 @@ export default function AgentNodeDetailPage() {
                 <Card size="small" title="标签（调度）">
                   <Space direction="vertical" style={{ width: '100%' }} size={8}>
                     <Typography.Text type="secondary">
-                      创建会话时可填「标签要求」，仅标签全覆盖的节点可被调度。runner 的 agent.properties 配置了 labels 时，其 hello 会覆盖此处编辑值。
+                      创建会话时可填「标签要求」，仅标签全覆盖的节点可被调度。runner.json 配了 labels 时，其 hello 会覆盖此处编辑值。
                     </Typography.Text>
                     <Space.Compact style={{ width: '100%' }}>
                       <Input
@@ -571,6 +574,20 @@ export default function AgentNodeDetailPage() {
                   </Space>
                 </Card>
 
+                <Card size="small" title="Runner 配置（runner.json，CAP-126）">
+                  <Space direction="vertical" style={{ width: '100%' }} size={8}>
+                    <Typography.Text type="secondary">
+                      基于当前节点与登录入口生成完整 runner.json 建议稿，并逐项解释全部参数及填写方式。
+                      这里只做查看与生成，不会读取或修改节点上正在运行的配置文件；
+                      <Typography.Text strong>execShell 非空才会上报协议 v27</Typography.Text>，
+                      默认一键安装脚本写的精简配置不会包含它。
+                    </Typography.Text>
+                    <Button icon={<FileTextOutlined />} onClick={() => setRunnerConfigOpen(true)}>
+                      查看 / 生成完整配置
+                    </Button>
+                  </Space>
+                </Card>
+
                 <Card size="small" title="一键安装脚本">
                   <Space direction="vertical" style={{ width: '100%' }} size={8}>
                     <Typography.Text type="secondary">
@@ -612,6 +629,16 @@ export default function AgentNodeDetailPage() {
               </Space>
             </div>
           )}
+
+      {node && (
+        <RunnerConfigDrawer
+          open={runnerConfigOpen}
+          nodeId={node.id}
+          nodeName={node.name}
+          nodeOs={node.os}
+          onClose={() => setRunnerConfigOpen(false)}
+        />
+      )}
 
       {/* BUSY 后的强制升级确认：列出将被终止的活跃会话 */}
       <Modal

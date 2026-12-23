@@ -119,6 +119,32 @@ export interface AgentAuditLog {
   detail?: string
 }
 
+// ---------------- CAP-126 runner.json 配置建议与字段说明 ----------------
+
+/** 单个配置参数的完整说明；generatedValue 为 JSON 字面量，不是节点实际配置。 */
+export interface RunnerConfigFieldView {
+  name: string
+  type: string
+  required: boolean
+  defaultValue: string
+  generatedValue: string
+  description: string
+  howToFill: string
+  example: string
+}
+
+/** GET /agent-nodes/{id}/runner-config：指定 OS 的完整 runner.json 建议与逐项填写指南。 */
+export interface RunnerConfigView {
+  nodeId: number
+  nodeName: string
+  os: 'windows' | 'linux'
+  fileName: string
+  serverUrl: string
+  config: string
+  notes: string[]
+  fields: RunnerConfigFieldView[]
+}
+
 /** CAP-65 节点文件浏览：目录一层条目 */
 export interface NodeFileEntry {
   name: string
