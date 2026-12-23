@@ -111,6 +111,8 @@ agent-runner 节点（Go 单二进制，可 Windows 服务/systemd/launchd 托�
 
 **CAP-123 知识查询独立菜单已交付（2026-12-22）**：检索/问答从「知识收集」抽出为「知识库」分组下的独立菜单「知识查询」（`/admin/query`，初名「查询」，2026-12-23 更名；页签 问答在前、检索在后）；新增 `admin.query` 菜单与 `admin.query.tab.qa`/`tab.search` 节点，默认授权 seedFromKeys 复制原 `admin.knowledge.tab.*`（存量角色零迁移），原两页签节点下架 retired；知识收集页收敛为 资料→AI 分析→知识库→来源→授权 生产动线。
 
+**CAP-125 网站爬取采集 M1 已交付（2026-12-23）**：`tools/site-crawler/` 独立 CLI（Python，与平台零耦合）——BFS 递归发现 + 语义容器/readability 双路正文提取 + Playwright JS 渲染回退 + SQLite 增量续跑（ETag/内容哈希跳过、断点续抓）+ robots.txt 礼貌抓取；产出带 frontmatter 的 Markdown 可经上传或 `dir/1` 目录采集导入知识库；rabbitmq.com 文档区冒烟通过。M2（平台 `site/1` 采集插件，frontier 游标 + 复用 link/1 安全口径与统一网关）与 M3（渲染边车 HTTP 接入）待实施，见 [CAP-125](../capabilities/CAP-125-site-crawl-collection.md)。
+
 M1.1 首个业务增量来源按 CAP-119 规划推进；场景的知识注入尚未恢复。
 
 ### 3.5 工作日志

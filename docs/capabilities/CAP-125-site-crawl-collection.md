@@ -1,8 +1,9 @@
 # CAP-125 网站爬取采集（站点爬取与本地落盘）
 
-> 能力 ID：CAP-125 ｜ 分类：知识/工具 ｜ 状态：设计中 ｜ 日期：2026-12-23
+> 能力 ID：CAP-125 ｜ 分类：知识/工具 ｜ 状态：**部分交付（M1 FR-01～05 已交付，2026-12-23）** ｜ 日期：2026-12-23
 >
 > 决策记录。
+> - **M1 交付（2026-12-23）**：`tools/site-crawler/` CLI 落地 FR-01～05——BFS 递归（深度/页数/并发/间隔可控且有硬上限）、语义容器（Docusaurus/VitePress/Sphinx/MkDocs 等）+ readability 双路正文提取取文本量最大者、Playwright Chromium 渲染回退（auto/always/never + forceRenderPatterns + contentSelector 直取）、SQLite 状态库增量续跑（ETag/Last-Modified/内容哈希跳过、失败清单可重试、--full 全量）、robots.txt 遵守与 Retry-After/指数退避。冒烟：rabbitmq.com 文档区 12 页 0 失败（正文 512~29957 字，静态可取零渲染），正文相对链接已转绝对、代码块语言标注保留。实测教训：markdownify 回调拿的是 bs4 的 `<pre>`（class 为 list、语言标注在子级 `<code>`）；`networkidle` 在有长连接页面恒超时，渲染等待改 domcontentloaded+1.5s settle。
 > - **立项背景**：CAP-119 M4 FR-20 的 `link/1` 链接采集插件只支持固定链接清单（手工逐条贴 URL），无法「给一个文档站入口，自动把整站内容收下来」。MQ 等技术资料收集中，官方文档站（rabbitmq.com、kafka.apache.org、pulsar.apache.org 等）动辄数百页，手工贴链接不可行。
 > - **双轨交付（用户 2026-12-23 拍板）**：先做**独立命令行工具**（`tools/site-crawler/`）验证抓取效果并立即服务 MQ 资料收集；再沉淀为**平台采集插件 `site/1`**（复用 CAP-119 来源实例/游标/凭据/网关全套语义），JS 渲染经渲染边车接入平台。
 > - **JS 渲染必须支持（用户 2026-12-23 拍板）**：部分目标站点（云厂商文档等）为 JS 渲染页面，静态抓取拿不到正文。CLI 工具用 Playwright（Chromium）渲染回退；平台侧不内嵌浏览器（见否决方案），走独立渲染边车。
