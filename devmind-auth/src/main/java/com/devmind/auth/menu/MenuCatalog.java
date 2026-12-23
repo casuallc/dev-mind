@@ -70,11 +70,16 @@ public final class MenuCatalog {
             // CAP-114：工作区定时清理策略为平台级配置，tab 默认授权 seed 自 admin 区（普通用户默认不可见）
             tab("top.settings", "workspace-cleanup", "工作区清理", 50,
                     List.of("admin.notifications.tab.channels")),
+            // CAP-125：数据备份为平台级配置，tab 默认授权 seed 自 admin 区（普通用户默认不可见）
+            tab("top.settings", "db-backup", "数据备份", 60,
+                    List.of("admin.notifications.tab.channels")),
             action("top.settings", "change-password", "修改密码", 10, true),
             action("top.settings", "manage-account", "绑定/解绑第三方账号", 20, true),
             action("top.settings", "manage-jira-template", "管理 Jira 推送模板", 30, true),
             action("top.settings", "save-worklog-settings", "保存工作日志偏好", 40, true),
             action("top.settings", "manage-workspace-cleanup", "管理工作区清理策略", 50, true,
+                    List.of("admin.notifications.tab.channels")),
+            action("top.settings", "manage-db-backup", "管理数据备份", 60, true,
                     List.of("admin.notifications.tab.channels")),
 
             // ---------- 项目二级页签 ----------
