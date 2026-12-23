@@ -2,7 +2,7 @@
   "seedUrls": [
     "https://www.rabbitmq.com/docs"
   ],
-  "outputDir": "../../tmp/mq-knowledge/sites/rabbitmq",
+  "outputDir": "../docs/knowledge/mq/sites/rabbitmq",
   "allowedHosts": ["www.rabbitmq.com"],
   "pathPrefixes": ["/docs"],
   "excludePatterns": ["/docs/next", "\\.pdf$", "/blog"],

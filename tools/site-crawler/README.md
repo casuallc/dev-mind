@@ -28,7 +28,7 @@ python -m site_crawler crawl --config crawler.example.json
 | 键 | 默认 | 说明 |
 |---|---|---|
 | `seedUrls` | 必填 | 种子 URL 清单；每个都必须在范围内，否则拒绝运行 |
-| `outputDir` | 必填 | 产出目录（建议放 `tmp/` 下，勿提交） |
+| `outputDir` | 必填 | 产出目录（相对配置文件所在目录解析；一次性产出建议放 `tmp/`，长期保留的知识素材放 `docs/knowledge/<主题>/sites/<站点>/`，两者均勿提交） |
 | `allowedHosts` | 必填之一 | 主机白名单：精确主机或 `*.domain`；与 `pathPrefixes` 为与语义，两者全空拒绝运行（安全底线） |
 | `pathPrefixes` | 必填之一 | 路径前缀白名单（如 `/docs`） |
 | `includePatterns` / `excludePatterns` | 空 | URL 正则；exclude 优先 |
