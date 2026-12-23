@@ -1,6 +1,6 @@
 # Python 测试迁移清单
 
-共 59 个归档 Python 脚本（tests/legacy/**）。由 python_inventory.py 生成；只静态读取，不执行脚本。
+共 60 个归档 Python 脚本（tests/legacy/**）。由 python_inventory.py 生成；只静态读取，不执行脚本。
 信号仅帮助审核，不代表已验证的前置或安全结论。legacy 不能直接批量导入可执行套件。
 
 | 脚本 | 状态 | 静态信号 | 替代/审核说明 |
@@ -10,6 +10,7 @@
 | [cap101_verify.py](../legacy/api/cap101_verify.py) | legacy | 含写请求（可能仅登录）、创建进程、含本机默认地址 | 待核对环境、鉴权、清理和断言后迁入正式套件；禁止批量执行 |
 | [cap10_acceptance_e2e.py](../legacy/api/cap10_acceptance_e2e.py) | legacy | 含写请求（可能仅登录）、含本机默认地址 | 待核对环境、鉴权、清理和断言后迁入正式套件；禁止批量执行 |
 | [cap11_verify.py](../legacy/api/cap11_verify.py) | legacy | 含写请求（可能仅登录）、含本机默认地址 | 待核对环境、鉴权、清理和断言后迁入正式套件；禁止批量执行 |
+| [cap125_backup_verify.py](../legacy/api/cap125_backup_verify.py) | legacy | 含写请求（可能仅登录）、含本机默认地址 | CAP-125 数据备份：PG 隔离实例（status/config 默认/校验/坏 pg_dump 路径 FAILED+通知/手动备份 SUCCESS+sha256+verifyStatus/重跑校验/分页倒序）；需自备 PG 隔离实例，禁共享实例 |
 | [cap21-project-default-node.py](../legacy/api/cap21-project-default-node.py) | legacy | 含写请求（可能仅登录）、含本机默认地址 | 待核对环境、鉴权、清理和断言后迁入正式套件；禁止批量执行 |
 | [cap23_verify.py](../legacy/api/cap23_verify.py) | legacy | 含写请求（可能仅登录）、含本机默认地址 | 待核对环境、鉴权、清理和断言后迁入正式套件；禁止批量执行 |
 | [cap28_e2e.py](../legacy/api/cap28_e2e.py) | legacy | 含写请求（可能仅登录）、含本机默认地址 | 待核对环境、鉴权、清理和断言后迁入正式套件；禁止批量执行 |
