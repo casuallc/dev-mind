@@ -1,5 +1,7 @@
 // CAP-122 知识问答：会话列表 + 多轮消息流（Markdown 渲染 + 引用标签跳知识库）
 // + 异步回答轮询 + 总结成文档回流收集。
+// 2026-12-23 交互对齐 /chats 问答：草稿式新会话（输入即开问，不先落空会话）、
+// 无会话自动进草稿、会话搜索、回答生成中锁输入、首问后自动刷新列表标题。
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   Button,
@@ -17,6 +19,7 @@ import {
   Tooltip,
   Typography,
   message,
+  theme,
 } from 'antd'
 import {
   DeleteOutlined,
@@ -82,6 +85,7 @@ function CitationTags({ citations }: { citations: QaCitations }) {
 }
 
 function MessageBubble({ msg, onRetry }: { msg: QaMessageView; onRetry: (id: string) => void }) {
+  const { token } = theme.useToken()
   const isUser = msg.role === 'USER'
   return (
     <Flex justify={isUser ? 'flex-end' : 'flex-start'} style={{ marginBottom: 12 }}>
@@ -90,7 +94,7 @@ function MessageBubble({ msg, onRetry }: { msg: QaMessageView; onRetry: (id: str
           maxWidth: '78%',
           padding: '8px 12px',
           borderRadius: 8,
-          background: isUser ? '#e6f4ff' : '#f5f5f5',
+          background: isUser ? token.colorPrimaryBg : token.colorFillAlter,
         }}
       >
         {isUser ? (
@@ -271,9 +275,14 @@ function SummaryDrawer({
 export default function QaView() {
   const { canAction } = usePermissions()
   const canContribute = canAction('admin.knowledge.action.contribute')
+  const { token } = theme.useToken()
 
   const [sessions, setSessions] = useState<QaSessionView[]>([])
+  const [sessionsLoaded, setSessionsLoaded] = useState(false)
   const [activeId, setActiveId] = useState<string | null>(null)
+  // 草稿态：点了「新会话」但还没发第一条消息——不先落库空会话，发送时才创建（对齐 /chats 新问答）
+  const [draft, setDraft] = useState(false)
+  const [listKeyword, setListKeyword] = useState('')
   const [messages, setMessages] = useState<QaMessageView[]>([])
   const [includeArchived, setIncludeArchived] = useState(false)
   const [input, setInput] = useState('')
@@ -281,21 +290,27 @@ export default function QaView() {
   const [summaryOpen, setSummaryOpen] = useState(false)
   const [activeDetail, setActiveDetail] = useState<QaSessionView | null>(null)
   const streamRef = useRef<HTMLDivElement>(null)
+  const autoDraftRef = useRef(false)
   const navigate = useNavigate()
 
-  const loadSessions = useCallback(async (keepSelection?: string | null) => {
-    try {
-      const list = await listQaSessions(includeArchived)
-      setSessions(list)
-      setActiveId((cur) => {
-        const wanted = keepSelection ?? cur
-        if (wanted && list.some((s) => s.id === wanted)) return wanted
-        return list[0]?.id ?? null
-      })
-    } catch (e) {
-      message.error(e instanceof Error ? e.message : '加载会话列表失败')
-    }
-  }, [includeArchived])
+  const loadSessions = useCallback(
+    async (keepSelection?: string | null) => {
+      try {
+        const list = await listQaSessions(includeArchived)
+        setSessions(list)
+        setActiveId((cur) => {
+          const wanted = keepSelection ?? cur
+          if (wanted && list.some((s) => s.id === wanted)) return wanted
+          return list[0]?.id ?? null
+        })
+      } catch (e) {
+        message.error(e instanceof Error ? e.message : '加载会话列表失败')
+      } finally {
+        setSessionsLoaded(true)
+      }
+    },
+    [includeArchived],
+  )
 
   const loadMessages = useCallback(async (sessionId: string) => {
     try {
@@ -331,9 +346,16 @@ export default function QaView() {
     }
   }, [activeId, loadMessages, refreshDetail])
 
+  // 首次加载后一个会话都没有：直接进草稿态，省一次「新会话」点击（对齐 /chats 自动草稿）
+  useEffect(() => {
+    if (autoDraftRef.current || !sessionsLoaded) return
+    autoDraftRef.current = true
+    if (sessions.length === 0 && !activeId) setDraft(true)
+  }, [sessionsLoaded, sessions.length, activeId])
+
   // 轮询：有 RUNNING 回答或总结时按 3s 刷新
-  const needsPoll =
-    messages.some((m) => m.status === 'RUNNING') || activeDetail?.summaryStatus === 'RUNNING'
+  const answering = messages.some((m) => m.status === 'RUNNING')
+  const needsPoll = answering || activeDetail?.summaryStatus === 'RUNNING'
   useEffect(() => {
     if (!needsPoll || !activeId) return undefined
     const timer = setInterval(() => {
@@ -352,23 +374,58 @@ export default function QaView() {
     [sessions, activeId],
   )
 
-  const newSession = async () => {
-    try {
-      const s = await createQaSession()
-      await loadSessions(s.id)
-    } catch (e) {
-      message.error(e instanceof Error ? e.message : '创建会话失败')
-    }
+  // 会话标题客户端过滤（会话数为个人量级，不下沉服务端）
+  const visibleSessions = useMemo(() => {
+    const k = listKeyword.trim().toLowerCase()
+    if (!k) return sessions
+    return sessions.filter((s) => (s.title ?? '').toLowerCase().includes(k))
+  }, [sessions, listKeyword])
+
+  const newSession = () => {
+    setDraft(true)
+    setActiveId(null)
+    setInput('')
+  }
+
+  const selectSession = (id: string) => {
+    setDraft(false)
+    setActiveId(id)
+  }
+
+  const cancelDraft = () => {
+    setDraft(false)
+    if (!activeId && sessions.length > 0) setActiveId(sessions[0].id)
   }
 
   const send = async () => {
     const content = input.trim()
-    if (!content || !activeId) return
+    if (!content || sending || answering) return
     setSending(true)
     try {
-      const pair = await postQaMessage(activeId, content)
-      setInput('')
-      setMessages((cur) => [...cur, pair.user, pair.assistant])
+      if (draft || !activeId) {
+        // 草稿首发：创建会话 + 发首条提问一气呵成；标题由后端按首问自动命名
+        const s = await createQaSession()
+        try {
+          const pair = await postQaMessage(s.id, content)
+          setInput('')
+          setMessages([pair.user, pair.assistant])
+        } catch (e) {
+          // 会话已创建但首发失败：选中该会话、保留输入便于重试
+          setDraft(false)
+          setActiveId(s.id)
+          await loadSessions(s.id)
+          throw e
+        }
+        setDraft(false)
+        setActiveId(s.id)
+        await loadSessions(s.id)
+      } else {
+        const pair = await postQaMessage(activeId, content)
+        setInput('')
+        setMessages((cur) => [...cur, pair.user, pair.assistant])
+        // 首问后后端自动命名标题，刷一下列表让「未命名会话」就位
+        if (!active?.title) loadSessions(activeId)
+      }
     } catch (e) {
       message.error(e instanceof Error ? e.message : '发送失败')
     } finally {
@@ -409,19 +466,37 @@ export default function QaView() {
     }
   }
 
+  const inputDisabled = sending || answering || (!draft && (!active || active.status === 'ARCHIVED'))
+  const inputPlaceholder = answering
+    ? '正在生成回答，请稍候…'
+    : draft || !active
+      ? '输入问题，Enter 发送 / Shift+Enter 换行，发送即开始新的知识问答'
+      : active.status === 'ARCHIVED'
+        ? '会话已归档，请先在左侧恢复'
+        : '输入问题，Enter 发送，Shift+Enter 换行'
+
   return (
     <Flex gap={12} style={{ height: '100%', minHeight: 0 }}>
       {/* 会话列表 */}
       <Flex
         vertical
-        style={{ width: 260, flex: 'none', border: '1px solid #f0f0f0', borderRadius: 8 }}
+        gap={8}
+        style={{ width: 280, flex: 'none', border: '1px solid #f0f0f0', borderRadius: 8, padding: 8 }}
       >
-        <Flex
-          align="center"
-          justify="space-between"
-          style={{ padding: '8px 12px', borderBottom: '1px solid #f0f0f0' }}
-        >
-          <Typography.Text strong>会话</Typography.Text>
+        <Button type="primary" icon={<PlusOutlined />} block onClick={newSession}>
+          新会话
+        </Button>
+        <Input
+          size="small"
+          allowClear
+          placeholder="搜索会话标题"
+          value={listKeyword}
+          onChange={(e) => setListKeyword(e.target.value)}
+        />
+        <Flex align="center" justify="space-between">
+          <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+            会话（{visibleSessions.length}）
+          </Typography.Text>
           <Space size={4}>
             <Tooltip title="显示已归档">
               <Switch size="small" checked={includeArchived} onChange={setIncludeArchived} />
@@ -429,29 +504,44 @@ export default function QaView() {
             <Tooltip title="刷新">
               <Button size="small" type="text" icon={<ReloadOutlined />} onClick={() => loadSessions()} />
             </Tooltip>
-            <Button size="small" type="primary" icon={<PlusOutlined />} onClick={newSession}>
-              新建
-            </Button>
           </Space>
         </Flex>
         <div style={{ flex: 1, overflowY: 'auto', minHeight: 0 }}>
           <List
             size="small"
-            dataSource={sessions}
-            locale={{ emptyText: <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="暂无会话" /> }}
+            dataSource={visibleSessions}
+            locale={{
+              emptyText: (
+                <Empty
+                  image={Empty.PRESENTED_IMAGE_SIMPLE}
+                  description={listKeyword.trim() ? '没有匹配的会话' : '暂无会话，点上方「新会话」直接开问'}
+                />
+              ),
+            }}
             renderItem={(s) => (
-              <List.Item
-                onClick={() => setActiveId(s.id)}
+              <div
+                onClick={() => selectSession(s.id)}
                 style={{
+                  padding: '8px 10px',
+                  marginBottom: 4,
+                  borderRadius: 6,
                   cursor: 'pointer',
-                  padding: '8px 12px',
-                  background: s.id === activeId ? '#e6f4ff' : undefined,
+                  background: !draft && s.id === activeId ? token.colorPrimaryBg : undefined,
                 }}
-                actions={[
-                  <Tooltip
-                    key="a"
-                    title={s.status === 'ARCHIVED' ? '恢复会话' : '归档会话'}
-                  >
+                onMouseEnter={(e) => {
+                  if (draft || s.id !== activeId) e.currentTarget.style.background = token.colorFillQuaternary
+                }}
+                onMouseLeave={(e) => {
+                  e.currentTarget.style.background =
+                    !draft && s.id === activeId ? token.colorPrimaryBg : ''
+                }}
+              >
+                <Flex align="center" justify="space-between" gap={8}>
+                  <Typography.Text strong ellipsis style={{ flex: 1, fontSize: 13 }}>
+                    {s.title ?? '未命名会话'}
+                    {s.status === 'ARCHIVED' && <Tag style={{ marginLeft: 4 }}>已归档</Tag>}
+                  </Typography.Text>
+                  <Tooltip title={s.status === 'ARCHIVED' ? '恢复会话' : '归档会话'}>
                     <Button
                       size="small"
                       type="text"
@@ -460,28 +550,18 @@ export default function QaView() {
                         e.stopPropagation()
                         Modal.confirm({
                           title: s.status === 'ARCHIVED' ? '恢复该会话？' : '归档该会话？',
-                          content: s.status === 'ARCHIVED' ? undefined : '归档后不可继续提问，可随时恢复。',
+                          content:
+                            s.status === 'ARCHIVED' ? undefined : '归档后不可继续提问，可随时恢复。',
                           onOk: () => toggleArchive(s),
                         })
                       }}
                     />
-                  </Tooltip>,
-                ]}
-              >
-                <List.Item.Meta
-                  title={
-                    <Typography.Text ellipsis style={{ fontSize: 13 }}>
-                      {s.title ?? '未命名会话'}
-                      {s.status === 'ARCHIVED' && <Tag style={{ marginLeft: 4 }}>已归档</Tag>}
-                    </Typography.Text>
-                  }
-                  description={
-                    <Typography.Text type="secondary" style={{ fontSize: 11 }}>
-                      {fmtTime(s.lastMessageAt ?? s.createdAt)}
-                    </Typography.Text>
-                  }
-                />
-              </List.Item>
+                  </Tooltip>
+                </Flex>
+                <Typography.Text type="secondary" style={{ fontSize: 11 }}>
+                  {fmtTime(s.lastMessageAt ?? s.createdAt)}
+                </Typography.Text>
+              </div>
             )}
           />
         </div>
@@ -495,16 +575,27 @@ export default function QaView() {
           style={{ padding: '8px 12px', borderBottom: '1px solid #f0f0f0' }}
         >
           <Typography.Text strong ellipsis>
-            {active?.title ?? '知识问答'}
+            {draft ? '新知识问答' : (active?.title ?? '知识问答')}
           </Typography.Text>
-          {active && (
+          {active && !draft && (
             <Button size="small" icon={<FileAddOutlined />} onClick={openSummary}>
               总结成文档
             </Button>
           )}
         </Flex>
         <div ref={streamRef} style={{ flex: 1, overflowY: 'auto', padding: 16, minHeight: 0 }}>
-          {!active ? (
+          {draft ? (
+            <Empty
+              description={
+                <>
+                  新知识问答——在下方输入问题，发送即开始。
+                  <br />
+                  回答基于你有权阅读的已发布知识，并标注引用来源。
+                </>
+              }
+              style={{ marginTop: 64 }}
+            />
+          ) : !active ? (
             <Empty description="新建或选择一个会话开始提问" style={{ marginTop: 64 }} />
           ) : messages.length === 0 ? (
             <Empty
@@ -516,19 +607,13 @@ export default function QaView() {
           )}
         </div>
         <div style={{ padding: 12, borderTop: '1px solid #f0f0f0' }}>
-          <Flex gap={8}>
+          <Flex gap={8} align="flex-end">
             <Input.TextArea
               value={input}
               onChange={(e) => setInput(e.target.value)}
-              placeholder={
-                !active
-                  ? '请先新建会话'
-                  : active.status === 'ARCHIVED'
-                    ? '会话已归档，请先在左侧恢复'
-                    : '输入问题，Enter 发送，Shift+Enter 换行'
-              }
+              placeholder={inputPlaceholder}
               autoSize={{ minRows: 1, maxRows: 6 }}
-              disabled={!active || active.status === 'ARCHIVED' || sending}
+              disabled={inputDisabled}
               onPressEnter={(e) => {
                 if (!e.shiftKey) {
                   e.preventDefault()
@@ -536,11 +621,14 @@ export default function QaView() {
                 }
               }}
             />
+            {draft && sessions.length > 0 && (
+              <Button onClick={cancelDraft}>取消</Button>
+            )}
             <Button
               type="primary"
               icon={<SendOutlined />}
               loading={sending}
-              disabled={!active || active.status === 'ARCHIVED' || !input.trim()}
+              disabled={inputDisabled || !input.trim()}
               onClick={send}
             >
               发送
