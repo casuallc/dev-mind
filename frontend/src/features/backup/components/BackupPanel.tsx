@@ -1,4 +1,4 @@
-// 设置页「数据备份」视图（/settings/db-backup，CAP-125）：PostgreSQL 定时备份策略 + 执行记录。
+// 后台「系统设置 → 数据备份」页签（/admin/system-settings/db-backup，CAP-125）：PostgreSQL 定时备份策略 + 执行记录。
 // 服务端每小时 tick，命中「启用 + 当前小时 == 执行时间 + 今日未成功」才执行一轮；
 // 产物 = pg_dump 自定义格式（.dump），落本地暂存目录，按保留天数收敛，月度首份转归档豁免；
 // 非 PostgreSQL 数据源能力不可用（整页置灰，调度跳过，手动触发 400）。
@@ -102,7 +102,7 @@ export default function BackupPanel({ ref }: { ref?: Ref<BackupPanelHandle> }) {
   // 「立即备份」后轮询刷新的定时器，卸载时清理
   const pollTimers = useRef<number[]>([])
   const { canAction } = usePermissions()
-  const canManage = canAction('top.settings.action.manage-db-backup')
+  const canManage = canAction('admin.system-settings.action.manage-db-backup')
 
   const loadRecords = useCallback((p: number, s: number) => {
     setRecordsLoading(true)

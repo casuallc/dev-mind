@@ -16,7 +16,6 @@ import WorklogSettingsPanel, {
 import WorkspaceCleanupPanel, {
   type WorkspaceCleanupPanelHandle,
 } from '../../sessions/components/WorkspaceCleanupPanel'
-import BackupPanel, { type BackupPanelHandle } from '../../backup/components/BackupPanel'
 import SettingsViewSwitch, {
   SETTINGS_TAB_KEYS,
   SETTINGS_TAB_PERMISSIONS,
@@ -38,17 +37,13 @@ export default function SettingsPage() {
   const templatesRef = useRef<JiraPushTemplatesPanelHandle>(null)
   const worklogRef = useRef<WorklogSettingsPanelHandle>(null)
   const cleanupRef = useRef<WorkspaceCleanupPanelHandle>(null)
-  const backupRef = useRef<BackupPanelHandle>(null)
   const [savingWorklog, setSavingWorklog] = useState(false)
   const [savingCleanup, setSavingCleanup] = useState(false)
   const [runningCleanup, setRunningCleanup] = useState(false)
-  const [savingBackup, setSavingBackup] = useState(false)
-  const [runningBackup, setRunningBackup] = useState(false)
   const { canAction } = usePermissions()
   const canManageTemplate = canAction('top.settings.action.manage-jira-template')
   const canSaveWorklog = canAction('top.settings.action.save-worklog-settings')
   const canManageCleanup = canAction('top.settings.action.manage-workspace-cleanup')
-  const canManageBackup = canAction('top.settings.action.manage-db-backup')
 
   const onSaveWorklog = async () => {
     setSavingWorklog(true)
@@ -74,24 +69,6 @@ export default function SettingsPage() {
       await cleanupRef.current?.runNow()
     } finally {
       setRunningCleanup(false)
-    }
-  }
-
-  const onSaveBackup = async () => {
-    setSavingBackup(true)
-    try {
-      await backupRef.current?.save()
-    } finally {
-      setSavingBackup(false)
-    }
-  }
-
-  const onRunBackup = async () => {
-    setRunningBackup(true)
-    try {
-      await backupRef.current?.runNow()
-    } finally {
-      setRunningBackup(false)
     }
   }
 
@@ -142,23 +119,6 @@ export default function SettingsPage() {
         )}
       </>
     ),
-    'db-backup': (
-      <>
-        <Button icon={<ReloadOutlined />} onClick={() => backupRef.current?.reload()}>
-          刷新
-        </Button>
-        {canManageBackup && (
-          <>
-            <Button icon={<PlayCircleOutlined />} loading={runningBackup} onClick={onRunBackup}>
-              立即备份
-            </Button>
-            <Button type="primary" icon={<SaveOutlined />} loading={savingBackup} onClick={onSaveBackup}>
-              保存
-            </Button>
-          </>
-        )}
-      </>
-    ),
   }
 
   return (
@@ -173,7 +133,6 @@ export default function SettingsPage() {
       {view === 'jira-templates' && <JiraPushTemplatesPanel ref={templatesRef} />}
       {view === 'worklog' && <WorklogSettingsPanel ref={worklogRef} />}
       {view === 'workspace-cleanup' && <WorkspaceCleanupPanel ref={cleanupRef} />}
-      {view === 'db-backup' && <BackupPanel ref={backupRef} />}
     </Card>
   )
 }

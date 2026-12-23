@@ -70,16 +70,11 @@ public final class MenuCatalog {
             // CAP-114：工作区定时清理策略为平台级配置，tab 默认授权 seed 自 admin 区（普通用户默认不可见）
             tab("top.settings", "workspace-cleanup", "工作区清理", 50,
                     List.of("admin.notifications.tab.channels")),
-            // CAP-125：数据备份为平台级配置，tab 默认授权 seed 自 admin 区（普通用户默认不可见）
-            tab("top.settings", "db-backup", "数据备份", 60,
-                    List.of("admin.notifications.tab.channels")),
             action("top.settings", "change-password", "修改密码", 10, true),
             action("top.settings", "manage-account", "绑定/解绑第三方账号", 20, true),
             action("top.settings", "manage-jira-template", "管理 Jira 推送模板", 30, true),
             action("top.settings", "save-worklog-settings", "保存工作日志偏好", 40, true),
             action("top.settings", "manage-workspace-cleanup", "管理工作区清理策略", 50, true,
-                    List.of("admin.notifications.tab.channels")),
-            action("top.settings", "manage-db-backup", "管理数据备份", 60, true,
                     List.of("admin.notifications.tab.channels")),
 
             // ---------- 项目二级页签 ----------
@@ -193,7 +188,16 @@ public final class MenuCatalog {
             menu("admin.models", "模型接入", "/admin/models", MenuItemEntity.ZONE_ADMIN, "系统", "thunderbolt", 170),
             menu("admin.keys", "API 密钥", "/admin/keys", MenuItemEntity.ZONE_ADMIN, "系统", "key", 180),
             menu("admin.users", "用户管理", "/admin/users", MenuItemEntity.ZONE_ADMIN, "系统", "safety-certificate", 190),
-            menu("admin.notifications", "通知管理", "/admin/notifications", MenuItemEntity.ZONE_ADMIN, "系统", "bell", 200),
+            // 系统设置：平台级设置统一收口，页内页签承载「用户通知」「数据备份」；
+            // 新菜单默认授权取原通知管理与原数据备份授权的并集，存量自定义角色不丢可见性
+            menu("admin.system-settings", "系统设置", "/admin/system-settings", MenuItemEntity.ZONE_ADMIN, "系统", "setting", 200,
+                    List.of("admin.notifications", "top.settings.tab.db-backup")),
+            // 原独立「通知管理」菜单并入系统设置 →「用户通知」页签（key 沿用 admin.notifications，存量授权不丢）
+            tabByKey("admin.system-settings", "admin.notifications", "用户通知", 10),
+            tab("admin.system-settings", "db-backup", "数据备份", 20,
+                    List.of("top.settings.tab.db-backup")),
+            action("admin.system-settings", "manage-db-backup", "管理数据备份", 10, true,
+                    List.of("top.settings.action.manage-db-backup")),
 
             tab("admin.projects", "projects", "项目", 10),
             tab("admin.projects", "templates", "命令模板", 30),
@@ -328,7 +332,12 @@ public final class MenuCatalog {
     }
 
     private static Item tab(String parent, String name, String title, int sortNo) {
-        return new Item(parent + ".tab." + name, title, "", "",
+        return tabByKey(parent, parent + ".tab." + name, title, sortNo);
+    }
+
+    /** 页签节点可指定独立 key（沿用既有菜单 key 时保持存量授权与子节点编码不变）。 */
+    private static Item tabByKey(String parent, String key, String title, int sortNo) {
+        return new Item(key, title, "", "",
                 null, null, sortNo, MenuItemEntity.TYPE_TAB, parent, false, List.of());
     }
 

@@ -473,11 +473,11 @@ public final class ApiPermissionCatalog {
             rule("PUT", "/api/worklog/settings", "top.settings.action.save-worklog-settings"),
             rule("PUT", "/api/sessions/workspace-cleanup/config", "top.settings.action.manage-workspace-cleanup"),
             rule("POST", "/api/sessions/workspace-cleanup/run", "top.settings.action.manage-workspace-cleanup"),
-            // CAP-125：数据备份写操作（配置/手动触发/校验重跑/传输重试）
-            rule("PUT", "/api/backups/config", "top.settings.action.manage-db-backup"),
-            rule("POST", "/api/backups/run", "top.settings.action.manage-db-backup"),
-            rule("POST", "/api/backups/*/verify", "top.settings.action.manage-db-backup"),
-            rule("POST", "/api/backups/*/transfer", "top.settings.action.manage-db-backup"),
+            // CAP-125：数据备份写操作（配置/手动触发/校验重跑/传输重试；已并入后台「系统设置」）
+            rule("PUT", "/api/backups/config", "admin.system-settings.action.manage-db-backup"),
+            rule("POST", "/api/backups/run", "admin.system-settings.action.manage-db-backup"),
+            rule("POST", "/api/backups/*/verify", "admin.system-settings.action.manage-db-backup"),
+            rule("POST", "/api/backups/*/transfer", "admin.system-settings.action.manage-db-backup"),
             rule("POST", "/api/auth/change-password", "top.settings.action.change-password"),
             rule("PUT", "/api/me/platform-accounts/*", "top.settings.action.manage-account"),
             rule("DELETE", "/api/me/platform-accounts/*", "top.settings.action.manage-account"),

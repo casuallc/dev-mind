@@ -5,7 +5,8 @@ const SELECT_PREFIXES: Array<[string, string]> = [
   ['/admin/laya/playground', '/admin/laya/records'],
   ['/admin/laya/packages', '/admin/laya/instances'],
   ['/admin/agent/nodes', '/admin/agent/nodes'], // 列表 + 节点详情（/admin/agent/nodes/:id）
-  ['/admin/notifications', '/admin/notifications'], // 通知管理（页内视图 ?view=channels/prefs）
+  ['/admin/system-settings', '/admin/system-settings'], // 系统设置（页内页签 ?view=channels/prefs）
+  ['/admin/notifications', '/admin/system-settings'], // 旧通知管理链接重定向到系统设置 → 用户通知
   ['/admin/projects', '/admin/projects'], // 列表 + 设置子路由
   ['/admin/docs', '/admin/docs'], // 列表 + 编辑器
   ['/projects/', '/requirements'], // /projects/:id/requirements/:rid → 需求

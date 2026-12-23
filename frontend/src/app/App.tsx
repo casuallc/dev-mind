@@ -33,7 +33,6 @@ import TestsPage from '../features/test/pages/TestsPage'
 import SuiteDetailPage from '../features/test/pages/SuiteDetailPage'
 import NotificationCenter from '../features/notifications/pages/NotificationCenter'
 import ChangelogPage from '../features/changelog/pages/ChangelogPage'
-import AdminNotificationsPage from '../features/notifications/pages/AdminNotificationsPage'
 import SkillsPage from '../features/skills/pages/SkillsPage'
 import SkillDetailPage from '../features/skills/pages/SkillDetailPage'
 import DocsPage from '../features/docs/pages/DocsPage'
@@ -63,6 +62,7 @@ import AttachmentsPage from '../features/attachments/pages/AttachmentsPage'
 import LoginPage from '../features/auth/pages/LoginPage'
 import UserManagementPage from '../features/auth/pages/UserManagementPage'
 import SettingsPage from '../features/auth/pages/SettingsPage'
+import SystemSettingsPage from '../features/auth/pages/SystemSettingsPage'
 import RequireAuth from '../features/auth/RequireAuth'
 import RequireAdmin from '../features/auth/RequireAdmin'
 import { isAdmin } from '../features/auth/authStore'
@@ -94,6 +94,17 @@ function LegacyDocRedirect() {
 function LegacyLayaRedirect({ tab }: { tab: string }) {
   const location = useLocation()
   return <Navigate to={{ pathname: `/admin/laya/${tab}`, search: location.search }} replace />
+}
+
+/** 旧链接兼容：/admin/notifications?view= → /admin/system-settings/notifications?view=（通知管理已并入系统设置） */
+function LegacyAdminNotificationsRedirect() {
+  const location = useLocation()
+  return (
+    <Navigate
+      to={{ pathname: '/admin/system-settings/notifications', search: location.search }}
+      replace
+    />
+  )
 }
 
 /** 旧链接兼容：/admin/agent/files 已并入节点页 ?view=files（保留 nodeId 等 query） */
@@ -132,6 +143,8 @@ export default function App() {
           {/* 设置（一级导航「设置」；页内视图 = 个人信息/第三方账号/Jira 推送模板/工作日志；
               旧 /me/* 个人路径整组兼容跳转） */}
           <Route path="/settings" element={<Navigate to="/settings/profile" replace />} />
+          {/* CAP-125 数据备份为平台级设置，已迁入后台「系统设置」；旧个人设置链接兼容 */}
+          <Route path="/settings/db-backup" element={<Navigate to="/admin/system-settings/db-backup" replace />} />
           <Route path="/settings/:tab" element={<SettingsPage />} />
           <Route path="/me/settings" element={<Navigate to="/settings/profile" replace />} />
           <Route path="/me/settings/:tab" element={<LegacySettingsTabRedirect />} />
@@ -176,8 +189,8 @@ export default function App() {
           <Route path="/notifications" element={<NotificationCenter />} />
           {/* CAP-87 更新日志（个人级只读页，非项目上下文） */}
           <Route path="/changelog" element={<ChangelogPage />} />
-          {/* 通知设置已迁入后台「系统」组（通道为全局配置），旧路径兼容 */}
-          <Route path="/settings/notifications" element={<Navigate to="/admin/notifications" replace />} />
+          {/* 通知设置已迁入后台「系统设置 → 用户通知」（全局配置），旧路径兼容 */}
+          <Route path="/settings/notifications" element={<Navigate to="/admin/system-settings/notifications" replace />} />
           {/* 旧路径兼容：指挥中心/文档已迁入 /admin 后台 */}
           <Route path="/dashboard" element={<Navigate to="/admin/dashboard" replace />} />
           <Route path="/docs" element={<Navigate to="/admin/docs" replace />} />
@@ -243,8 +256,10 @@ export default function App() {
           <Route path="/admin/classify/playground" element={<LegacyLayaRedirect tab="playground" />} />
           {/* CAP-20 API 密钥（open-api HMAC 认证凭证） */}
           <Route path="/admin/keys" element={<ApiKeysPage />} />
-          {/* CAP-06 FR-07 通知管理（全局通道配置 + 防打扰，页内 Segmented 视图） */}
-          <Route path="/admin/notifications" element={<AdminNotificationsPage />} />
+          {/* CAP-06 FR-07 通知管理已并入「系统设置 → 用户通知」；CAP-125 数据备份为「系统设置 → 数据备份」 */}
+          <Route path="/admin/system-settings" element={<Navigate to="/admin/system-settings/notifications" replace />} />
+          <Route path="/admin/system-settings/:tab" element={<SystemSettingsPage />} />
+          <Route path="/admin/notifications" element={<LegacyAdminNotificationsRedirect />} />
           {/* CAP-75 M3 机器人运维（交互日志/群绑定/用户映射） */}
           <Route path="/admin/bot" element={<BotOpsPage />} />
           {/* CAP-76 智能体运维（工具目录/对话审计/确认单） */}

@@ -23,7 +23,7 @@ dev-mind 的数据绝大部分在 PostgreSQL 中，且为单机部署，此前**
   （SSH 远端目录 / 本机挂载的独立磁盘），与库机隔离；
 - 本地与远端各自执行保留策略（日留存 + 月度归档）；
 - 备份失败、超期未成功、传输失败经通知中心 P1 告警；
-- 设置页「数据备份」tab 提供配置、状态观测（最近备份时间/大小/耗时/历史）与手动触发；
+- 后台「系统设置」菜单 →「数据备份」页签提供配置、状态观测（最近备份时间/大小/耗时/历史）与手动触发；
 - 恢复侧产出 runbook（不依赖平台存活）并演练实测 RTO。
 
 验收基准（写死为验收依据）：**RPO ≤ 24h**（每日 1 次自动全量），**RTO ≤ 2h**
@@ -67,13 +67,13 @@ dev-mind 的数据绝大部分在 PostgreSQL 中，且为单机部署，此前**
   分页记录倒序；`POST /api/backups/run` 手动立即备份（无视 enabled/runHour，异步执行
   立即返回记录，RUNNING 冲突 409）；`POST /api/backups/{id}/verify` 重跑
   `pg_restore --list`（演练抽验用）。
-- **FR-09 设置页「数据备份」tab**：`/settings` 新增第 6 个视图 `db-backup`（范式 =
-  CAP-114 工作区清理 tab）：状态卡（非 PG 时整页置灰提示「当前数据源非 PostgreSQL」）+
+- **FR-09 系统设置「数据备份」页签**：后台「系统设置」→「数据备份」（`/admin/system-settings/db-backup`，
+  初版在个人设置 `/settings/db-backup`，已迁入后台；旧路径重定向）：状态卡（非 PG 时整页置灰提示「当前数据源非 PostgreSQL」）+
   配置表单（开关/执行时间 Select 0~23/保留天数/归档月数/pg_dump 路径/传输目标）+
   分页记录表格（状态 Tag、sha256 短码 Tooltip、错误展开、传输状态列）+ Card extra
   （刷新/保存按权限门控/「立即备份」触发后轮询 status）。
-- **FR-10 权限登记**：MenuCatalog 加 `tab("top.settings","db-backup","数据备份",60)`
-  与 `action("top.settings","manage-db-backup","管理数据备份",60,true,seedFrom admin 区)`
+- **FR-10 权限登记**：MenuCatalog 加 `tab("admin.system-settings","db-backup","数据备份",20)`
+  与 `action("admin.system-settings","manage-db-backup","管理数据备份",10,true,seedFrom 旧数据备份授权)`
   （平台级配置，普通用户默认不可见不可改）；ApiPermissionCatalog 登记
   PUT config / POST run / POST verify / POST transfer 写规则。
 
@@ -191,7 +191,7 @@ frontend
 | 方法/路径 | 说明 | 权限 |
 |---|---|---|
 | `GET /api/backups/config` | 读配置（无行返回默认值不落库） | 登录 |
-| `PUT /api/backups/config` | 写配置（范围校验 + target 联表必填） | `top.settings.action.manage-db-backup` |
+| `PUT /api/backups/config` | 写配置（范围校验 + target 联表必填） | `admin.system-settings.action.manage-db-backup` |
 | `GET /api/backups/status` | 聚合状态（enabled/PG/最近成功/下次执行/超期/进行中） | 登录 |
 | `GET /api/backups?page=&size=` | 分页记录倒序（PageView） | 登录 |
 | `POST /api/backups/run` | 手动立即备份（异步；RUNNING 冲突 409） | 同写权限 |
@@ -218,7 +218,7 @@ frontend
 ## 8. 里程碑
 
 - **M1 备份核心能力**（已交付）：FR-01~10——模块 + 配置/调度/dump/校验/保留/告警/
-  API/设置页。
+  API/后台系统设置页签。
 - **M2 异地落地**（已交付）：FR-11~14——LOCAL_DIR/SSH 目标 + 远端校验与保留 +
   传输状态与重试。
 - **M3 恢复手册与演练**（已交付）：FR-15~16——runbook 入库 + 测试环境实测 RTO
@@ -231,7 +231,7 @@ frontend
   配置校验、非 PG 禁用判定、PgDumpRunner mock 注入的 dump 失败/校验失败状态机分支、
   远端清理命令前缀约束、传输失败落库+通知、sha256 复核不一致判定）。
 - `npx tsc -b` 通过。
-- H2 环境：设置页出现「数据备份」tab，整页置灰并显示「当前数据源非 PostgreSQL」；
+- H2 环境：后台「系统设置」→「数据备份」页签出现，整页置灰并显示「当前数据源非 PostgreSQL」；
   status 接口返回 `postgresql=false`。
 - PG 环境（docker postgres 或测试机）：`POST /api/backups/run` → 记录 SUCCESS、
   `data/backups/` 有 .dump、`pg_restore --list` 通过、页面可见；pg_dump_path 改错再

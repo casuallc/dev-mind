@@ -1,4 +1,4 @@
-// 后台「通知管理」通道视图（/admin/notifications?view=channels）：CAP-06 FR-03/07——
+// 后台「系统设置 → 用户通知」通道视图（/admin/system-settings/notifications?view=channels）：CAP-06 FR-03/07——
 // 全局通知通道（站内/Bark/企微/飞书 Webhook）的启用开关、推送最低级别与通道专属配置。
 // 通道配置是平台级全局数据（notification_channels 无属主），故归后台管理；写端点仅 ADMIN。
 // 操作按钮在页面 Card extra，故以 ref 暴露 reload/save。
@@ -9,7 +9,7 @@ import { type NotificationChannel, type NotificationLevel } from '../types'
 import { usePermissions } from '../../auth/usePermissions'
 import { showError } from '../../../shared/utils/showError'
 
-/** 页面壳（AdminNotificationsPage）工具栏在 Card extra，靠该句柄触发刷新 / 保存 */
+/** 页面壳（SystemSettingsPage）工具栏在 Card extra，靠该句柄触发刷新 / 保存 */
 export interface NotificationChannelsPanelHandle {
   reload: () => void
   /** 校验失败直接 resolve（antd 已高亮），保存失败已在内部 toast */

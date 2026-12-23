@@ -83,7 +83,7 @@ public class MenuPermissionService {
             if (item.parentKey() != null && parent == null) {
                 throw new IllegalStateException("权限目录父节点未先登记: " + item.menuKey());
             }
-            String zone = parent == null ? item.zone() : parent.zone();
+            String zone = effectiveZone(item, catalogByKey);
             MenuItemEntity entity = byKey.get(item.menuKey());
             if (entity == null) {
                 entity = new MenuItemEntity();
@@ -257,6 +257,18 @@ public class MenuPermissionService {
                 .map(RoleMenuGrantEntity::getMenuKey)
                 .collect(Collectors.toSet());
         return granted.containsAll(permissionKeys);
+    }
+
+    /** 节点归属 zone：页签/按钮自身 zone 为空，向上找到首个有 zone 的祖先（支持页签嵌套页签）。 */
+    private static String effectiveZone(MenuCatalog.Item item, Map<String, MenuCatalog.Item> catalogByKey) {
+        MenuCatalog.Item cursor = item;
+        while (cursor != null) {
+            if (cursor.zone() != null && !cursor.zone().isBlank()) {
+                return cursor.zone();
+            }
+            cursor = cursor.parentKey() == null ? null : catalogByKey.get(cursor.parentKey());
+        }
+        return item.zone();
     }
 
     /** 新节点默认授权：seedFromKeys 非空时取这些兄弟节点授权的并集（全缺则回落父节点继承）。 */

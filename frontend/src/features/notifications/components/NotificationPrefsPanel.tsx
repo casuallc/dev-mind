@@ -1,4 +1,4 @@
-// 后台「通知管理」防打扰视图（/admin/notifications?view=prefs）：CAP-06 FR-05——
+// 后台「系统设置 → 用户通知」防打扰视图（/admin/system-settings/notifications?view=prefs）：CAP-06 FR-05——
 // 免打扰时段、按事件类型静默、单会话静默清单。当前单用户（userId="local"），实质为全局偏好。
 // 操作按钮在页面 Card extra，故以 ref 暴露 reload/save。
 import { Form, Select, Spin, Tag, TimePicker, Typography, message } from 'antd'
@@ -8,7 +8,7 @@ import { getPrefs, updatePrefs } from '../api'
 import { EVENT_TYPES } from '../types'
 import { showError } from '../../../shared/utils/showError'
 
-/** 页面壳（AdminNotificationsPage）工具栏在 Card extra，靠该句柄触发刷新 / 保存 */
+/** 页面壳（SystemSettingsPage）工具栏在 Card extra，靠该句柄触发刷新 / 保存 */
 export interface NotificationPrefsPanelHandle {
   reload: () => void
   /** 校验失败直接 resolve（antd 已高亮），保存失败已在内部 toast */

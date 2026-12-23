@@ -364,6 +364,15 @@ class Regression(unittest.TestCase):
         keys = {item["menuKey"] for item in catalog}
         self.assertIn("admin.users", keys)
         self.assertIn("project.tests", keys)
+        # 后台「系统设置」菜单收口：用户通知（原独立菜单 key 复用为页签）与数据备份（原个人设置页签迁移）
+        by_key = {item["menuKey"]: item for item in catalog}
+        self.assertEqual("MENU", by_key["admin.system-settings"]["nodeType"])
+        self.assertEqual("TAB", by_key["admin.notifications"]["nodeType"])
+        self.assertEqual("admin.system-settings", by_key["admin.notifications"]["parentKey"])
+        self.assertEqual("admin.system-settings", by_key["admin.system-settings.tab.db-backup"]["parentKey"])
+        self.assertEqual("ACTION", by_key["admin.system-settings.action.manage-db-backup"]["nodeType"])
+        self.assertNotIn("top.settings.tab.db-backup", keys)
+        self.assertNotIn("top.settings.action.manage-db-backup", keys)
         original = self.api.request("GET", "/auth/menus/grants")["grants"]["DEVELOPER"]
         self.addCleanup(self.api.request, "PUT", "/auth/menus/grants",
                         {"role": "DEVELOPER", "menuKeys": original})
