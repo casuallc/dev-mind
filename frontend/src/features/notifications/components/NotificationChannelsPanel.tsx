@@ -1,4 +1,4 @@
-// 后台「系统设置 → 用户通知」通道视图（/admin/system-settings/notifications?view=channels）：CAP-06 FR-03/07——
+// 后台「系统设置 → 通知通道」页签（/admin/system-settings/channels）：CAP-06 FR-03/07——
 // 全局通知通道（站内/Bark/企微/飞书 Webhook）的启用开关、推送最低级别与通道专属配置。
 // 通道配置是平台级全局数据（notification_channels 无属主），故归后台管理；写端点仅 ADMIN。
 // 操作按钮在页面 Card extra，故以 ref 暴露 reload/save。

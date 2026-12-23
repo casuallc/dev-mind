@@ -17,12 +17,12 @@
 - **FR-04 快捷动作**：通知携带 `actions`（如 确认下一步 / 跳过 / 继续 / 允许授权）；Web 端一键执行；手机端打开链接在页面上一键处理——支持**远程回复**。
 - **FR-05 防打扰**：免打扰时段、同类型 N 分钟内去重、单会话静默、按项目/会话设置通知偏好。
 - **FR-06 通知中心**：未读列表、历史、按类型筛选；点击通知跳转对应实体（会话/文档/部署单）。
-- **FR-07 通知设置**：后台管理「系统」组「系统设置」菜单 →「用户通知」页签（/admin/system-settings/notifications），页内视图分「通知通道 / 防打扰」——
+- **FR-07 通知设置**：后台管理「系统」组「系统设置」菜单 →「通知通道」「防打扰」两个平铺页签（/admin/system-settings/channels、/admin/system-settings/prefs，与「数据备份」并列）——
   - 通道配置（全局，notification_channels 无属主）：每通道启用开关 + 推送最低级别（P0/P1/P2）+ 通道专属配置（Bark server/key、企微 webhookUrl、飞书 webhookUrl/secret）；站内中心常驻不可关（不走阈值/免打扰/静默，关掉铃铛即停更）；**/api/notification-channels 读写均仅 ADMIN**（含 webhook/key 密文，唯一消费者是后台页）；
   - 防打扰：免打扰时段（"HH:mm" 起止，跨天支持，留空=不启用，时段内仅 P0 推外部通道）、按事件类型静默、单会话静默清单（通知上快捷入口累积，可移除恢复）；notification_prefs 表留有 userId 列但服务端固定 "local"，**当前实为全局**；
   - 「发送测试通知」走真实分发链（去重/免打扰/阈值全生效），投递结果看通知中心该条的 channelStatus；
   - 安全口径：webhook/key/secret 以 Password 输入防瞟屏；
-  - 历史：初版曾放在个人设置页（/settings/notifications），因通道为全局配置迁入后台，旧路径重定向；后独立「通知管理」菜单并入后台「系统设置」→「用户通知」页签（旧 /admin/notifications 重定向）；通知中心（铃铛页）的「通道与偏好」抽屉同步精简，仅留列表与快捷动作。
+  - 历史：初版曾放在个人设置页（/settings/notifications），因通道为全局配置迁入后台，旧路径重定向；后独立「通知管理」菜单并入后台「系统设置」，其通知通道/防打扰页签下沉为与数据备份并列的平铺页签（旧 /admin/notifications、/admin/system-settings/notifications 均重定向）；通知中心（铃铛页）的「通道与偏好」抽屉同步精简，仅留列表与快捷动作。
 
 ## 3. 插件化接口
 

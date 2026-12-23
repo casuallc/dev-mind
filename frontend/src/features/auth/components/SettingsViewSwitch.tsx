@@ -33,7 +33,7 @@ const TAB_LABELS: Record<SettingsTab, string> = {
   worklog: '工作日志',
   // CAP-114：会话工作区定时清理策略（平台级，默认仅管理员可见）
   'workspace-cleanup': '工作区清理',
-  // CAP-06 通知设置已迁入后台「系统设置」（/admin/system-settings）：用户通知/数据备份为平台级配置
+  // CAP-06 通知设置已迁入后台「系统设置」（/admin/system-settings）：通知通道/防打扰/数据备份为平台级配置
 }
 
 export function asSettingsTab(raw: string | undefined): SettingsTab {

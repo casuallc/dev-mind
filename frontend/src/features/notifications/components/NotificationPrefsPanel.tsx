@@ -1,4 +1,4 @@
-// 后台「系统设置 → 用户通知」防打扰视图（/admin/system-settings/notifications?view=prefs）：CAP-06 FR-05——
+// 后台「系统设置 → 防打扰」页签（/admin/system-settings/prefs）：CAP-06 FR-05——
 // 免打扰时段、按事件类型静默、单会话静默清单。当前单用户（userId="local"），实质为全局偏好。
 // 操作按钮在页面 Card extra，故以 ref 暴露 reload/save。
 import { Form, Select, Spin, Tag, TimePicker, Typography, message } from 'antd'

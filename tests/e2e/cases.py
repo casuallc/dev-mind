@@ -364,13 +364,18 @@ class Regression(unittest.TestCase):
         keys = {item["menuKey"] for item in catalog}
         self.assertIn("admin.users", keys)
         self.assertIn("project.tests", keys)
-        # 后台「系统设置」菜单收口：用户通知（原独立菜单 key 复用为页签）与数据备份（原个人设置页签迁移）
+        # 后台「系统设置」菜单收口：通知通道/防打扰（原独立菜单页签下沉）与数据备份（原个人设置页签迁移）三个平铺页签
         by_key = {item["menuKey"]: item for item in catalog}
         self.assertEqual("MENU", by_key["admin.system-settings"]["nodeType"])
-        self.assertEqual("TAB", by_key["admin.notifications"]["nodeType"])
-        self.assertEqual("admin.system-settings", by_key["admin.notifications"]["parentKey"])
-        self.assertEqual("admin.system-settings", by_key["admin.system-settings.tab.db-backup"]["parentKey"])
-        self.assertEqual("ACTION", by_key["admin.system-settings.action.manage-db-backup"]["nodeType"])
+        for key in ("admin.notifications.tab.channels", "admin.notifications.tab.prefs",
+                    "admin.system-settings.tab.db-backup"):
+            self.assertEqual("TAB", by_key[key]["nodeType"])
+            self.assertEqual("admin.system-settings", by_key[key]["parentKey"])
+        for key in ("admin.notifications.action.manage-channel", "admin.notifications.action.test-channel",
+                    "admin.notifications.action.save-prefs", "admin.system-settings.action.manage-db-backup"):
+            self.assertEqual("ACTION", by_key[key]["nodeType"])
+            self.assertEqual("admin.system-settings", by_key[key]["parentKey"])
+        self.assertNotIn("admin.notifications", keys)
         self.assertNotIn("top.settings.tab.db-backup", keys)
         self.assertNotIn("top.settings.action.manage-db-backup", keys)
         original = self.api.request("GET", "/auth/menus/grants")["grants"]["DEVELOPER"]

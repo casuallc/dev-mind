@@ -96,15 +96,20 @@ function LegacyLayaRedirect({ tab }: { tab: string }) {
   return <Navigate to={{ pathname: `/admin/laya/${tab}`, search: location.search }} replace />
 }
 
-/** 旧链接兼容：/admin/notifications?view= → /admin/system-settings/notifications?view=（通知管理已并入系统设置） */
+/** 旧链接兼容：/admin/notifications?view=prefs|channels → /admin/system-settings/prefs|channels（通知管理已并入系统设置） */
 function LegacyAdminNotificationsRedirect() {
   const location = useLocation()
-  return (
-    <Navigate
-      to={{ pathname: '/admin/system-settings/notifications', search: location.search }}
-      replace
-    />
-  )
+  const view = new URLSearchParams(location.search).get('view')
+  const tab = view === 'prefs' ? 'prefs' : 'channels'
+  return <Navigate to={`/admin/system-settings/${tab}`} replace />
+}
+
+/** 旧链接兼容：/admin/system-settings/notifications?view= → 三个平铺页签（channels/prefs/db-backup） */
+function LegacySystemSettingsNotificationsRedirect() {
+  const location = useLocation()
+  const view = new URLSearchParams(location.search).get('view')
+  const tab = view === 'prefs' ? 'prefs' : 'channels'
+  return <Navigate to={`/admin/system-settings/${tab}`} replace />
 }
 
 /** 旧链接兼容：/admin/agent/files 已并入节点页 ?view=files（保留 nodeId 等 query） */
@@ -189,8 +194,8 @@ export default function App() {
           <Route path="/notifications" element={<NotificationCenter />} />
           {/* CAP-87 更新日志（个人级只读页，非项目上下文） */}
           <Route path="/changelog" element={<ChangelogPage />} />
-          {/* 通知设置已迁入后台「系统设置 → 用户通知」（全局配置），旧路径兼容 */}
-          <Route path="/settings/notifications" element={<Navigate to="/admin/system-settings/notifications" replace />} />
+          {/* 通知设置已迁入后台「系统设置 → 通知通道」（全局配置），旧路径兼容 */}
+          <Route path="/settings/notifications" element={<Navigate to="/admin/system-settings/channels" replace />} />
           {/* 旧路径兼容：指挥中心/文档已迁入 /admin 后台 */}
           <Route path="/dashboard" element={<Navigate to="/admin/dashboard" replace />} />
           <Route path="/docs" element={<Navigate to="/admin/docs" replace />} />
@@ -256,8 +261,9 @@ export default function App() {
           <Route path="/admin/classify/playground" element={<LegacyLayaRedirect tab="playground" />} />
           {/* CAP-20 API 密钥（open-api HMAC 认证凭证） */}
           <Route path="/admin/keys" element={<ApiKeysPage />} />
-          {/* CAP-06 FR-07 通知管理已并入「系统设置 → 用户通知」；CAP-125 数据备份为「系统设置 → 数据备份」 */}
-          <Route path="/admin/system-settings" element={<Navigate to="/admin/system-settings/notifications" replace />} />
+          {/* CAP-06 FR-07 通知通道/防打扰与 CAP-125 数据备份合并为「系统设置」三个平铺页签 */}
+          <Route path="/admin/system-settings" element={<Navigate to="/admin/system-settings/channels" replace />} />
+          <Route path="/admin/system-settings/notifications" element={<LegacySystemSettingsNotificationsRedirect />} />
           <Route path="/admin/system-settings/:tab" element={<SystemSettingsPage />} />
           <Route path="/admin/notifications" element={<LegacyAdminNotificationsRedirect />} />
           {/* CAP-75 M3 机器人运维（交互日志/群绑定/用户映射） */}

@@ -1,5 +1,5 @@
 // 通知中心（FR-06）：未读/历史/筛选 + 快捷动作。
-// 通道与防打扰配置为平台级全局设置，统一在后台「系统 → 系统设置 → 用户通知」维护。
+// 通道与防打扰配置为平台级全局设置，统一在后台「系统 → 系统设置 → 通知通道 / 防打扰」维护。
 import { useCallback, useEffect, useState } from 'react'
 import {
   Button,
@@ -211,7 +211,7 @@ export default function NotificationCenter() {
     >
       <Typography.Paragraph type="secondary" style={{ marginBottom: 12 }}>
         会话事件与执行结果的站内通知汇总；支持按级别筛选、标记已读。推送通道与免打扰偏好为全局设置，
-        在后台「系统 → 系统设置 → 用户通知」维护。
+        在后台「系统 → 系统设置 → 通知通道 / 防打扰」维护。
       </Typography.Paragraph>
 
       <FitTable

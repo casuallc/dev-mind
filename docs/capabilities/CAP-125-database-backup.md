@@ -72,7 +72,7 @@ dev-mind 的数据绝大部分在 PostgreSQL 中，且为单机部署，此前**
   配置表单（开关/执行时间 Select 0~23/保留天数/归档月数/pg_dump 路径/传输目标）+
   分页记录表格（状态 Tag、sha256 短码 Tooltip、错误展开、传输状态列）+ Card extra
   （刷新/保存按权限门控/「立即备份」触发后轮询 status）。
-- **FR-10 权限登记**：MenuCatalog 加 `tab("admin.system-settings","db-backup","数据备份",20)`
+- **FR-10 权限登记**：MenuCatalog 加 `tab("admin.system-settings","db-backup","数据备份",30)`
   与 `action("admin.system-settings","manage-db-backup","管理数据备份",10,true,seedFrom 旧数据备份授权)`
   （平台级配置，普通用户默认不可见不可改）；ApiPermissionCatalog 登记
   PUT config / POST run / POST verify / POST transfer 写规则。

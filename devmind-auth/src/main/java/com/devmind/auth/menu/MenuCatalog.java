@@ -188,14 +188,19 @@ public final class MenuCatalog {
             menu("admin.models", "模型接入", "/admin/models", MenuItemEntity.ZONE_ADMIN, "系统", "thunderbolt", 170),
             menu("admin.keys", "API 密钥", "/admin/keys", MenuItemEntity.ZONE_ADMIN, "系统", "key", 180),
             menu("admin.users", "用户管理", "/admin/users", MenuItemEntity.ZONE_ADMIN, "系统", "safety-certificate", 190),
-            // 系统设置：平台级设置统一收口，页内页签承载「用户通知」「数据备份」；
+            // 系统设置：平台级设置统一收口，页内三个平铺页签：通知通道 / 防打扰 / 数据备份；
             // 新菜单默认授权取原通知管理与原数据备份授权的并集，存量自定义角色不丢可见性
             menu("admin.system-settings", "系统设置", "/admin/system-settings", MenuItemEntity.ZONE_ADMIN, "系统", "setting", 200,
                     List.of("admin.notifications", "top.settings.tab.db-backup")),
-            // 原独立「通知管理」菜单并入系统设置 →「用户通知」页签（key 沿用 admin.notifications，存量授权不丢）
-            tabByKey("admin.system-settings", "admin.notifications", "用户通知", 10),
-            tab("admin.system-settings", "db-backup", "数据备份", 20,
+            // 原独立「通知管理」的页签下沉为系统设置直属页签，key 沿用（存量授权不丢）
+            tabByKey("admin.system-settings", "admin.notifications.tab.channels", "通知通道", 10),
+            tabByKey("admin.system-settings", "admin.notifications.tab.prefs", "防打扰", 20),
+            tab("admin.system-settings", "db-backup", "数据备份", 30,
                     List.of("top.settings.tab.db-backup")),
+            // 通知动作 key 沿用原编码（API 权限规则与存量授权不变），父节点改挂系统设置
+            actionByKey("admin.system-settings", "admin.notifications.action.manage-channel", "保存通知通道", 10, true),
+            actionByKey("admin.system-settings", "admin.notifications.action.test-channel", "测试通知通道", 20, true),
+            actionByKey("admin.system-settings", "admin.notifications.action.save-prefs", "保存防打扰设置", 30, true),
             action("admin.system-settings", "manage-db-backup", "管理数据备份", 10, true,
                     List.of("top.settings.action.manage-db-backup")),
 
@@ -303,12 +308,7 @@ public final class MenuCatalog {
             tab("admin.users", "roles", "角色", 20),
             action("admin.users", "manage-user", "管理用户", 10, true),
             action("admin.users", "manage-role", "管理角色", 20, true),
-            action("admin.users", "grant-menu", "配置角色权限", 30, true),
-            tab("admin.notifications", "channels", "通知通道", 10),
-            tab("admin.notifications", "prefs", "防打扰", 20),
-            action("admin.notifications", "manage-channel", "保存通知通道", 10, true),
-            action("admin.notifications", "test-channel", "测试通知通道", 20, true),
-            action("admin.notifications", "save-prefs", "保存防打扰设置", 30, true)
+            action("admin.users", "grant-menu", "配置角色权限", 30, true)
     );
 
     private MenuCatalog() {
@@ -348,7 +348,12 @@ public final class MenuCatalog {
     }
 
     private static Item action(String parent, String name, String title, int sortNo, boolean writeAction) {
-        return new Item(parent + ".action." + name, title, "", "",
+        return actionByKey(parent, parent + ".action." + name, title, sortNo, writeAction);
+    }
+
+    /** 动作节点可指定独立 key（沿用既有动作编码时保持 API 权限规则与存量授权不变）。 */
+    private static Item actionByKey(String parent, String key, String title, int sortNo, boolean writeAction) {
+        return new Item(key, title, "", "",
                 null, null, sortNo, MenuItemEntity.TYPE_ACTION, parent, writeAction, List.of());
     }
 
