@@ -11,6 +11,25 @@
 
 <!-- 可选：在此人工起草下一版公告，打包时优先转正并清空；留空则按提交记录自动生成。 -->
 
+## [0.1.0-20261223+401156a] - 2026-12-23
+
+- 提交：401156a
+- 关联：CAP-125
+
+### 新增
+
+- **frontend**：数据备份新增传输目标配置（仅本地/挂载盘/SSH 分段选择与条件字段）与记录表传输状态列、传输失败重传按钮（CAP-125 M2）（11cb14c）
+- **backup**：备份产物传输（CAP-125 M2：LOCAL_DIR/SSH 复制 + sha256 复核、远端仅清理 devmind- 前缀且月度归档豁免、传输失败持久化+backup.transfer_failed 通知、POST /{id}/transfer 重传、SSH 字段联表与 shell 元字符校验、/transfer 权限点与 12 项单测）（2576eb5）
+- **site-crawler**：CAP-125 M1 网站爬取 CLI 工具——BFS 递归+语义容器/readability 正文提取+Playwright 渲染回退+SQLite 增量续跑+robots 礼貌抓取，rabbitmq.com 冒烟 12 页 0 失败（606b1f9）
+- **frontend**：设置页新增「数据备份」视图（CAP-125：状态卡/非 PG 整页置灰/策略表单/分页记录表 sha256 Tooltip 与错误展开/立即备份轮询刷新，保存与触发按权限门控）（1b4f65e）
+- **auth**：登记数据备份菜单 top.settings.tab.db-backup 与 manage-db-backup 写权限点（CAP-125，纯增量）（7c06ff6）
+- **backup**：新增 devmind-backup 模块（CAP-125 M1：配置/记录两表、小时级 tick 调度、pg_dump 子进程备份+大小/SHA-256/pg_restore --list 校验、每日保留+月度归档、失败与超期 P1 通知、/api/backups REST、非 PG 显式不可用，33 项单测）（0e78588）
+- **knowledge**：知识问答交互对齐 /chats——草稿式新会话（输入即开问不落空会话）、无会话自动进草稿、会话标题搜索、回答生成中锁输入、首问后自动刷新列表标题（8464f46）
+
+### 修复
+
+- **site-crawler**：PageRow 补齐 file 字段——--full 重抓命中内容哈希判重时 AttributeError 崩溃，SQL 同步补 file 列（rabbitmq 542 页全量验证通过）（16aa3fe）
+
 ## [0.1.0-20261223+b0669fd] - 2026-12-23
 
 - 提交：b0669fd
