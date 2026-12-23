@@ -37,6 +37,7 @@ class PageRow:
     content_hash: str | None
     status: str
     fail_reason: str | None
+    file: str | None = None
 
 
 class State:
@@ -76,7 +77,7 @@ class State:
 
     def page(self, url: str) -> PageRow | None:
         row = self._conn.execute(
-            "SELECT url, etag, last_modified, content_hash, status, fail_reason FROM pages WHERE url = ?",
+            "SELECT url, etag, last_modified, content_hash, status, fail_reason, file FROM pages WHERE url = ?",
             (url,),
         ).fetchone()
         return PageRow(*row) if row else None
