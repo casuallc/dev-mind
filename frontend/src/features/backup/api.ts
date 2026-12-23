@@ -27,3 +27,8 @@ export function runBackupNow(): Promise<BackupRecord> {
 export function verifyBackupRecord(id: number): Promise<BackupRecord> {
   return api.post<BackupRecord>(`/backups/${id}/verify`)
 }
+
+/** 传输失败重试（异步，返回 PENDING 记录） */
+export function retryBackupTransfer(id: number): Promise<BackupRecord> {
+  return api.post<BackupRecord>(`/backups/${id}/transfer`)
+}

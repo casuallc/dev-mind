@@ -9,6 +9,7 @@ import {
   Form,
   Input,
   InputNumber,
+  Segmented,
   Select,
   Spin,
   Switch,
@@ -24,6 +25,7 @@ import {
   getBackupConfig,
   getBackupStatus,
   listBackupRecords,
+  retryBackupTransfer,
   runBackupNow,
   saveBackupConfig,
   verifyBackupRecord,
@@ -49,9 +51,20 @@ interface FormValues {
   archiveMonths: number
   pgDumpPath?: string
   verifyRestore: boolean
+  targetType: string
+  targetDir?: string
+  sshHost?: string
+  sshPort?: number
+  sshUser?: string
 }
 
 const HOUR_OPTIONS = Array.from({ length: 24 }, (_, h) => ({ value: h, label: `${h}:00` }))
+
+const TARGET_OPTIONS = [
+  { value: 'NONE', label: '仅本地' },
+  { value: 'LOCAL_DIR', label: '挂载盘' },
+  { value: 'SSH', label: 'SSH 远端' },
+]
 
 const STATUS_TAG: Record<string, { color: string; label: string }> = {
   SUCCESS: { color: 'success', label: '成功' },
@@ -64,13 +77,19 @@ const VERIFY_TAG: Record<string, { color: string; label: string }> = {
   FAILED: { color: 'error', label: '失败' },
 }
 
+const TRANSFER_TAG: Record<string, { color: string; label: string }> = {
+  PENDING: { color: 'processing', label: '传输中' },
+  OK: { color: 'success', label: '已传输' },
+  FAILED: { color: 'error', label: '传输失败' },
+}
+
 const TRIGGER_LABEL: Record<string, string> = { MANUAL: '手动', SCHEDULED: '定时' }
 const TYPE_LABEL: Record<string, string> = { DAILY: '每日', MONTHLY_ARCHIVE: '月度归档' }
 
 export default function BackupPanel({ ref }: { ref?: Ref<BackupPanelHandle> }) {
   const [form] = Form.useForm<FormValues>()
   const [loading, setLoading] = useState(false)
-  const [config, setConfig] = useState<BackupConfig | null>(null)
+  const [, setConfig] = useState<BackupConfig | null>(null)
   const [status, setStatus] = useState<BackupStatus | null>(null)
   const [records, setRecords] = useState<BackupRecord[]>([])
   const [total, setTotal] = useState(0)
@@ -78,6 +97,8 @@ export default function BackupPanel({ ref }: { ref?: Ref<BackupPanelHandle> }) {
   const [size, setSize] = useState(10)
   const [recordsLoading, setRecordsLoading] = useState(false)
   const [verifyingId, setVerifyingId] = useState<number | null>(null)
+  const [transferringId, setTransferringId] = useState<number | null>(null)
+  const targetType = Form.useWatch('targetType', form) ?? 'NONE'
   // 「立即备份」后轮询刷新的定时器，卸载时清理
   const pollTimers = useRef<number[]>([])
   const { canAction } = usePermissions()
@@ -107,6 +128,11 @@ export default function BackupPanel({ ref }: { ref?: Ref<BackupPanelHandle> }) {
           archiveMonths: c.archiveMonths,
           pgDumpPath: c.pgDumpPath ?? undefined,
           verifyRestore: c.verifyRestore,
+          targetType: c.targetType,
+          targetDir: c.targetDir ?? undefined,
+          sshHost: c.sshHost ?? undefined,
+          sshPort: c.sshPort ?? undefined,
+          sshUser: c.sshUser ?? undefined,
         })
       })
       .catch((e) => showError(e, '加载备份配置失败'))
@@ -120,7 +146,7 @@ export default function BackupPanel({ ref }: { ref?: Ref<BackupPanelHandle> }) {
   const save = async () => {
     const v = form.getFieldsValue()
     try {
-      // 传输目标字段（M2）不在本表单编辑，保存时按已加载配置原样带回，避免被重置
+      const targetType = v.targetType ?? 'NONE'
       const saved = await saveBackupConfig({
         enabled: v.enabled,
         runHour: v.runHour,
@@ -128,11 +154,11 @@ export default function BackupPanel({ ref }: { ref?: Ref<BackupPanelHandle> }) {
         archiveMonths: v.archiveMonths,
         pgDumpPath: v.pgDumpPath?.trim() || null,
         verifyRestore: v.verifyRestore,
-        targetType: config?.targetType ?? 'NONE',
-        targetDir: config?.targetDir ?? null,
-        sshHost: config?.sshHost ?? null,
-        sshPort: config?.sshPort ?? null,
-        sshUser: config?.sshUser ?? null,
+        targetType,
+        targetDir: targetType === 'NONE' ? null : v.targetDir?.trim() || null,
+        sshHost: targetType === 'SSH' ? v.sshHost?.trim() || null : null,
+        sshPort: targetType === 'SSH' ? v.sshPort ?? null : null,
+        sshUser: targetType === 'SSH' ? v.sshUser?.trim() || null : null,
       })
       setConfig(saved)
       message.success('备份策略已保存')
@@ -176,6 +202,19 @@ export default function BackupPanel({ ref }: { ref?: Ref<BackupPanelHandle> }) {
       showError(e, '校验失败')
     } finally {
       setVerifyingId(null)
+    }
+  }
+
+  const onRetryTransfer = async (r: BackupRecord) => {
+    setTransferringId(r.id)
+    try {
+      await retryBackupTransfer(r.id)
+      message.success(`记录 #${r.id} 已重新排队传输，完成后自动刷新`)
+      refreshSoon()
+    } catch (e) {
+      showError(e, '触发传输重试失败')
+    } finally {
+      setTransferringId(null)
     }
   }
 
@@ -233,6 +272,21 @@ export default function BackupPanel({ ref }: { ref?: Ref<BackupPanelHandle> }) {
       },
     },
     {
+      title: '传输',
+      dataIndex: 'transferStatus',
+      width: 90,
+      render: (v: string | null, r) => {
+        if (!v || v === 'NONE') return '—'
+        const t = TRANSFER_TAG[v]
+        const tag = t ? <Tag color={t.color}>{t.label}</Tag> : v
+        return r.transferTarget ? (
+          <Tooltip title={`目标：${r.transferTarget}`}>{tag}</Tooltip>
+        ) : (
+          tag
+        )
+      },
+    },
+    {
       title: '大小',
       dataIndex: 'sizeBytes',
       width: 90,
@@ -255,17 +309,29 @@ export default function BackupPanel({ ref }: { ref?: Ref<BackupPanelHandle> }) {
           {
             title: '操作',
             key: 'actions',
-            width: 90,
+            width: 150,
             render: (_: unknown, r: BackupRecord) =>
               r.status === 'SUCCESS' ? (
-                <Button
-                  type="link"
-                  size="small"
-                  loading={verifyingId === r.id}
-                  onClick={() => onVerify(r)}
-                >
-                  重跑校验
-                </Button>
+                <>
+                  <Button
+                    type="link"
+                    size="small"
+                    loading={verifyingId === r.id}
+                    onClick={() => onVerify(r)}
+                  >
+                    重跑校验
+                  </Button>
+                  {r.transferStatus === 'FAILED' && (
+                    <Button
+                      type="link"
+                      size="small"
+                      loading={transferringId === r.id}
+                      onClick={() => onRetryTransfer(r)}
+                    >
+                      重传
+                    </Button>
+                  )}
+                </>
               ) : null,
           },
         ]
@@ -368,6 +434,45 @@ export default function BackupPanel({ ref }: { ref?: Ref<BackupPanelHandle> }) {
             >
               <Switch />
             </Form.Item>
+            <Form.Item
+              name="targetType"
+              label="产物传输目标"
+              extra="备份成功后把 .dump 复制到本地挂载盘或经 SSH 推到远端主机；远端保留策略与本地一致（仅清理 devmind- 前缀产物，月度归档豁免）"
+            >
+              <Segmented options={TARGET_OPTIONS} />
+            </Form.Item>
+            {(targetType === 'LOCAL_DIR' || targetType === 'SSH') && (
+              <Form.Item
+                name="targetDir"
+                label={targetType === 'SSH' ? '远端目录' : '挂载盘目录'}
+                extra="已存在的绝对路径；仅清理 devmind-*.dump 前缀文件"
+                rules={[{ required: true, message: '请填写目标目录' }]}
+              >
+                <Input placeholder={targetType === 'SSH' ? '如 /data/devmind-backups' : '如 /mnt/backup/devmind'} allowClear />
+              </Form.Item>
+            )}
+            {targetType === 'SSH' && (
+              <>
+                <Form.Item
+                  name="sshHost"
+                  label="SSH 主机"
+                  rules={[{ required: true, message: '请填写 SSH 主机' }]}
+                >
+                  <Input placeholder="如 10.0.0.8 或 backup.internal" allowClear />
+                </Form.Item>
+                <Form.Item name="sshPort" label="SSH 端口" rules={[{ required: true, message: '请填写 SSH 端口' }]}>
+                  <InputNumber min={1} max={65535} style={{ width: '100%' }} placeholder="默认 22" />
+                </Form.Item>
+                <Form.Item
+                  name="sshUser"
+                  label="SSH 用户"
+                  extra="使用平台运行用户已配置的 SSH 私钥免密登录，不支持密码"
+                  rules={[{ required: true, message: '请填写 SSH 用户' }]}
+                >
+                  <Input placeholder="如 backup" allowClear />
+                </Form.Item>
+              </>
+            )}
           </Form>
         </div>
         <Typography.Title level={5}>备份记录</Typography.Title>
