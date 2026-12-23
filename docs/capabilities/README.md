@@ -139,6 +139,7 @@
 | [CAP-123](CAP-123-knowledge-query-menu.md) | 知识查询独立菜单（知识查询） | 前端体验 | 已交付（M1，2026-12-22） | 检索/问答从知识收集抽出为独立后台菜单「知识查询」（/admin/query，初名「查询」，2026-12-23 更名；问答在前检索在后）；新增 admin.query 菜单与 tab.qa/tab.search 页签节点，默认授权 seedFromKeys 复制原 knowledge 节点（存量角色零迁移），原两页签节点下架 retired；视图组件原样复用，REST/API 闸不变（收口 CAP-120 O1） |
 | [CAP-124](CAP-124-personal-todo.md) | 个人待办（Todo） | 个人效率 | 已实现（M1+M2，2026-12-22） | 独立模块 devmind-todo + 三张表（todo_items/todo_checklist_items/todo_progress_notes），与工作日志解耦；标题+Markdown 正文+子任务勾选+进展记录+标签/优先级/截止日期，有子任务进度按比例推导、DONE 强制 100；列表未完成优先/到期日临近优先/服务端分页；属主私有 owner-only（他人 404、无管理端横查）；前端 /todos 页 + 表单/详情抽屉，菜单 top.todo + 写动作 top.todo.action.manage |
 | [CAP-125](CAP-125-site-crawl-collection.md) | 网站爬取采集（站点爬取与本地落盘） | 知识/工具 | 部分交付（M1 FR-01～05，2026-12-23） | 「给入口收整站」双轨：M1 独立 CLI 工具 tools/site-crawler（BFS 递归+语义容器/readability 正文提取+Playwright JS 渲染回退+SQLite 增量续跑+robots 礼貌抓取，落盘带 frontmatter 的 MD 可经上传/dir/1 导入，rabbitmq.com 冒烟通过）；M2 平台采集插件 site/1（种子+范围规则，frontier 游标续抓、ETag/内容哈希增量、复用 link/1 安全口径与统一网关）；M3 渲染边车 HTTP 模式接入 renderServiceUrl 回退；平台无新表无新 REST |
+| [CAP-126](CAP-126-agent-runner-config.md) | Agent Runner 配置查看与生成 | 底座 | 已实现（M1，2026-12-23） | 节点详情生成完整 Go runner.json 建议稿（Windows/Linux、连接/工作区/exec/终端/工具链/回收/并发全字段）+ 参数说明与填写指导、复制/下载；明确 execShell 与协议 v27 关系，不读取/不改写节点实际文件，无新表无协议变更 |
 
 ## 持续助手实施主线（规划，均未实施）
 
