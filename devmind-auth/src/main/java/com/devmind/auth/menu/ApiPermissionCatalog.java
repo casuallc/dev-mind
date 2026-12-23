@@ -97,6 +97,8 @@ public final class ApiPermissionCatalog {
             rule("POST", "/api/agent-nodes/*/unset-default", "admin.agent-nodes.action.manage-node"),
             rule("DELETE", "/api/agent-nodes/*", "admin.agent-nodes.action.manage-node"),
             rule("POST", "/api/agent-nodes/*/upgrade", "admin.agent-nodes.action.upgrade-node"),
+            // CAP-126 生成 runner.json 建议稿与参数说明，与「生成安装脚本」同级
+            rule("GET", "/api/agent-nodes/*/runner-config", "admin.agent-nodes.action.install-node"),
             rule("POST", "/api/agent-nodes/runner-package", "admin.agent-nodes.action.upload-package"),
             rule("POST", "/api/egress-rules", "admin.agent-nodes.action.manage-egress"),
             rule("PUT", "/api/egress-rules/*", "admin.agent-nodes.action.manage-egress"),

@@ -14,6 +14,7 @@ import com.devmind.agent.registry.AgentConnectionRegistry;
 import com.devmind.agent.service.AgentAuditLogService;
 import com.devmind.agent.service.AgentInstallScripts;
 import com.devmind.agent.service.AgentNodeService;
+import com.devmind.agent.service.AgentRunnerConfigs;
 import com.devmind.agent.service.InstallCaProvider;
 import com.devmind.agent.service.RunnerPackageService;
 import com.devmind.auth.IdentityService;
@@ -358,6 +359,32 @@ public class AgentNodeController {
                 .header(HttpHeaders.CONTENT_DISPOSITION,
                         "attachment; filename=\"install-runner." + (windows ? "ps1" : "sh") + "\"")
                 .body(body);
+    }
+
+    /**
+     * CAP-126 runner.json 完整配置建议稿 + 全字段说明（?os=windows|linux）。
+     * 只生成建议文本，不读取/不写回节点实际文件；serverUrl 与 install-script 同口径按请求入口推导。
+     * 登录态 + install-node 按钮权限（ApiPermissionCatalog 登记），每次生成记 RUNNER_CONFIG 审计。
+     */
+    @GetMapping("/{id}/runner-config")
+    public com.devmind.agent.dto.RunnerConfigView runnerConfig(@PathVariable Long id,
+                                                               @RequestParam(defaultValue = "linux") String os,
+                                                               HttpServletRequest request) {
+        String normalized;
+        if ("windows".equalsIgnoreCase(os)) {
+            normalized = "windows";
+        } else if ("linux".equalsIgnoreCase(os)) {
+            normalized = "linux";
+        } else {
+            throw new DevMindException(ErrorCode.BAD_REQUEST, "os 仅支持 windows/linux");
+        }
+        AgentNodeEntity node = service.require(id);
+        String base = baseUrl(request);
+        String wsUrl = base.replaceFirst("^http", "ws") + "/ws/agent";
+        AgentRunnerConfigs.Generated g = AgentRunnerConfigs.generate(normalized, wsUrl);
+        auditNode("RUNNER_CONFIG", id, node.getName(), "os=" + normalized);
+        return new com.devmind.agent.dto.RunnerConfigView(id, node.getName(), normalized, "runner.json",
+                wsUrl, g.config(), g.notes(), g.fields());
     }
 
     /** 请求入口基地址：反代场景优先 X-Forwarded-Proto/Host（取首值），否则走请求自身 scheme/Host。 */
