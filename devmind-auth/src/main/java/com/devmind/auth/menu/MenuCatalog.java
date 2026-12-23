@@ -174,8 +174,9 @@ public final class MenuCatalog {
             menu("admin.vuln-intel", "漏洞情报", "/admin/security/intel", MenuItemEntity.ZONE_ADMIN, "项目与资源", "bug", 65),
             // CAP-119：知识收集与分析底座（M0 手工提交/解析/审核发布/检索/授权）
             menu("admin.knowledge", "知识收集", "/admin/knowledge", MenuItemEntity.ZONE_ADMIN, "知识库", "read", 70),
-            // CAP-123：查询（知识问答 + 检索）从知识收集抽出为独立菜单，默认授权 seed 自知识收集
-            menu("admin.query", "查询", "/admin/query", MenuItemEntity.ZONE_ADMIN, "知识库", "search", 71,
+            // CAP-123：知识查询（知识问答 + 检索）从知识收集抽出为独立菜单，默认授权 seed 自知识收集
+            // （2026-12-23 菜单名由「查询」改为「知识查询」，syncCatalog 启动同步标题，存量库免迁移）
+            menu("admin.query", "知识查询", "/admin/query", MenuItemEntity.ZONE_ADMIN, "知识库", "search", 71,
                     List.of("admin.knowledge")),
             menu("admin.bot", "机器人运维", "/admin/bot", MenuItemEntity.ZONE_ADMIN, "智能体", "comment", 100),
             menu("admin.copilot", "智能体运维", "/admin/copilot", MenuItemEntity.ZONE_ADMIN, "智能体", "interaction", 110),

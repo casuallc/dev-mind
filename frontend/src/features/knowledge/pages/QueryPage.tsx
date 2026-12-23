@@ -1,5 +1,6 @@
-// CAP-123 查询（/admin/query）：知识问答与检索从知识收集抽出的独立菜单，问答在前。
+// CAP-123 知识查询（/admin/query）：知识问答与检索从知识收集抽出的独立菜单，问答在前。
 // QaView/SearchView 原样复用；资料/条目详情页仍挂在 /admin/knowledge/*（跳转目标不变）。
+// 2026-12-23：菜单名由「查询」改为「知识查询」。
 import { Card, Segmented } from 'antd'
 import { useSearchParams } from 'react-router-dom'
 import ScrollRow from '../../../shared/components/ScrollRow'
@@ -38,7 +39,7 @@ export default function QueryPage() {
       title={
         // 根节点为确定宽度的 flex 容器：ScrollRow 依赖它计算可滚区间
         <div style={{ display: 'flex', alignItems: 'center', gap: 12, width: '100%', minWidth: 0 }}>
-          <span style={{ flex: 'none' }}>查询</span>
+          <span style={{ flex: 'none' }}>知识查询</span>
           <ScrollRow activeSelector=".ant-segmented-item-selected">
             <Segmented
               value={view}
