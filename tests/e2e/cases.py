@@ -211,32 +211,37 @@ class _TcpGate:
 class _SessionWebSocket:
     """标准库最小 RFC 6455 客户端：Bearer 握手、masked text、分片与控制帧。"""
 
-    def __init__(self, base, token, session_id):
+    def __init__(self, base, token, session_id=None, *, path=None, expected_status=101):
         parsed = urllib.parse.urlsplit(base)
         if parsed.scheme != "http":
-            raise AssertionError("隔离会话 WS 只支持 http")
+            raise AssertionError("隔离 WS 只支持 http")
         self.sock = socket.create_connection((parsed.hostname, parsed.port or 80), timeout=15)
         self.buffer = b""
         self.fragments = []
         key = base64.b64encode(os.urandom(16)).decode("ascii")
-        request = (f"GET /ws/sessions/{session_id} HTTP/1.1\r\n"
+        request_path = path or f"/ws/sessions/{session_id}"
+        authorization = f"Authorization: Bearer {token}\r\n" if token else ""
+        request = (f"GET {request_path} HTTP/1.1\r\n"
                    f"Host: {parsed.netloc}\r\n"
                    "Upgrade: websocket\r\nConnection: Upgrade\r\n"
                    f"Sec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\n"
-                   f"Authorization: Bearer {token}\r\n\r\n")
+                   f"{authorization}\r\n")
         self.sock.sendall(request.encode("ascii"))
         response = b""
         while b"\r\n\r\n" not in response:
             chunk = self.sock.recv(4096)
             if not chunk:
-                raise AssertionError("会话 WS 握手提前断开")
+                raise AssertionError("WS 握手提前断开")
             response += chunk
             if len(response) > 64 * 1024:
-                raise AssertionError("会话 WS 握手响应过大")
+                raise AssertionError("WS 握手响应过大")
         head, self.buffer = response.split(b"\r\n\r\n", 1)
         lines = head.decode("iso-8859-1").split("\r\n")
-        if not lines[0].startswith("HTTP/1.1 101"):
-            raise AssertionError("会话 WS 握手失败: " + lines[0])
+        self.status = int(lines[0].split(" ", 2)[1])
+        if self.status != expected_status:
+            raise AssertionError("WS 握手失败: " + lines[0])
+        if self.status != 101:
+            return
         headers = {}
         for line in lines[1:]:
             name, value = line.split(":", 1)
@@ -2691,8 +2696,9 @@ time.sleep(90)
 
     # ---------------- CAP-110 全局活跃会话页 ----------------
 
-    def _cap109_project(self, tag):
+    def _cap109_project(self, tag, client=None):
         # 会话要建 worktree，空仓库（无提交）起不了——与 _cap104_project 的差别就是先落一个初始提交
+        client = client or self.api
         path = self.workspace / ("project-" + uuid.uuid4().hex)
         path.mkdir()
         env = dict(os.environ, GIT_AUTHOR_NAME="e2e", GIT_AUTHOR_EMAIL="e2e@t",
@@ -2703,7 +2709,7 @@ time.sleep(90)
         subprocess.run(["git", "add", "."], cwd=path, check=True, capture_output=True)
         subprocess.run(["git", "commit", "-m", "init"], cwd=path, check=True,
                        capture_output=True, env=env)
-        project = self.api.request("POST", "/projects", {
+        project = client.request("POST", "/projects", {
             "name": "e2e-active-" + tag, "path": path.as_posix(),
             "defaultBranch": "master", "tags": ["e2e"], "status": "ACTIVE"})
         self.addCleanup(self.api.request, "DELETE", "/projects/" + project["id"])
@@ -2938,6 +2944,159 @@ time.sleep(90)
         client.request("POST", f"/notifications/{note['id']}/read")
         after = next(n for n in client.request("GET", "/notifications") if n["id"] == note["id"])
         self.assertIsNotNone(after["readAt"])
+
+    # ---------------- CAP-127 通知用户隔离 ----------------
+
+    def test_notification_user_isolation(self):
+        # 项目事件只扇出有效成员；个人会话只归创建者；平台事件只归管理员；偏好与 WS 均按连接用户隔离。
+        a_user, a_client = self._cap62_user("nia", [
+            "admin.projects.action.create-project",
+            "project.requirements.action.create",
+            "project.requirements.action.manage-workitem",
+            "project.sessions.action.create",
+        ])
+        b_user, b_client = self._cap62_user("nib", [])
+        c_user, c_client = self._cap62_user("nic", [])
+        admin_user = self.api.request("GET", "/auth/me")["username"]
+        pid = self._cap109_project("notification-isolation", client=a_client)
+
+        def wait_note(client, predicate, message):
+            deadline = time.monotonic() + 20
+            while True:
+                for note in client.request("GET", "/notifications"):
+                    if predicate(note):
+                        return note
+                self.assertLess(time.monotonic(), deadline, message)
+                time.sleep(0.25)
+
+        def visible_ids(client):
+            return {n["id"] for n in client.request("GET", "/notifications")}
+
+        # B 的定向成员通知先落行，供 A 的 WS 快照做反向断言。
+        self.api.request("POST", f"/projects/{pid}/members", {"username": b_user})
+        b_membership = wait_note(
+            b_client,
+            lambda n: n.get("recipient") == b_user and n.get("entityId") == pid + ":" + b_user,
+            "B 未收到项目成员定向通知")
+
+        # 真实个人域事件：A 在自己项目上起 fake-runner 会话，SESSION_STARTED 只归 A。
+        node = self._cap104_start_runner("e2e-notice-" + uuid.uuid4().hex[:8])
+        session = a_client.request("POST", "/sessions", {
+            "projectId": pid, "taskSpec": "e2e notification user isolation", "agentNodeId": str(node)})
+        session_id = session["id"]
+        self.addCleanup(self.api.request, "DELETE", "/sessions/" + session_id)
+        personal = wait_note(
+            a_client,
+            lambda n: n.get("eventType") == "SESSION_STARTED" and n.get("entityId") == session_id,
+            "A 未收到本人 SESSION_STARTED 通知")
+        self.assertEqual(a_user, personal["recipient"])
+        for client in (b_client, c_client, self.api):
+            self.assertNotIn(personal["id"], visible_ids(client), "个人会话通知串到了其他用户")
+
+        requirement = a_client.request("POST", f"/projects/{pid}/requirements",
+                                       {"title": "通知隔离项目扇出"})
+        # 另一个 admin 项目只用于在 A 在线时再制造一条 B 的定向通知。
+        other_pid = self._cap62_project("notice-ws")
+
+        # 缺失/伪造 token 均在握手处 401；合法 query token 才升级 101。
+        for bad_token in (None, "e2e-invalid-token"):
+            query = "" if bad_token is None else "?access_token=" + urllib.parse.quote(bad_token)
+            rejected = _SessionWebSocket(self.api.base, None,
+                                         path="/ws/notifications/stream" + query, expected_status=401)
+            rejected.close()
+        ws = _SessionWebSocket(
+            self.api.base, None,
+            path="/ws/notifications/stream?access_token=" + urllib.parse.quote(a_client.token))
+        self.addCleanup(ws.close)
+        snapshot = ws.next_frame(timeout=10)
+        self.assertEqual("snapshot", snapshot["type"])
+        for note in snapshot["notifications"]:
+            self.assertIn(note.get("recipient"), (None, a_user), "WS 快照混入他人定向通知")
+        snapshot_ids = {n["id"] for n in snapshot["notifications"]}
+        self.assertIn(personal["id"], snapshot_ids)
+        self.assertNotIn(b_membership["id"], snapshot_ids)
+
+        def drain_to_pong():
+            # ping 是读屏障：此前若错误推入他人定向帧，必在 pong 前被读到。
+            ws.send_json({"type": "ping"})
+            while True:
+                frame = ws.next_frame(timeout=5)
+                if frame.get("type") == "pong":
+                    return
+                if frame.get("type") == "notification":
+                    self.assertIn(frame["notification"].get("recipient"), (None, a_user),
+                                  "A 的 WS 收到他人定向帧")
+
+        self.api.request("POST", f"/projects/{other_pid}/members", {"username": b_user})
+        wait_note(b_client,
+                  lambda n: n.get("entityId") == other_pid + ":" + b_user,
+                  "B 未收到第二条成员定向通知")
+        drain_to_pong()
+
+        # 平台级 emit 只落管理员行，且不能实时推到 A。
+        marker = uuid.uuid4().hex[:10]
+        platform = self.api.request("POST", "/notifications/emit", {
+            "eventType": "E2E_PLATFORM_" + marker,
+            "title": "平台通知隔离 " + marker,
+            "body": "CAP-127", "level": "P2", "entityType": "TEST", "entityId": "em-" + marker})
+        self.assertEqual(admin_user, platform["recipient"])
+        drain_to_pong()
+
+        # 项目事件在 A 在线时导入：A 收本人实时帧，A/B 各落一行，C 与非成员 admin 不可见且标读 404。
+        plan = json.dumps([{"type": "DEVELOPMENT", "title": "通知隔离工作单元",
+                            "spec": "e2e", "dependsOn": []}])
+        a_client.request(
+            "POST", f"/projects/{pid}/requirements/{requirement['id']}/work-items/import-plan",
+            {"content": plan})
+        live = None
+        deadline = time.monotonic() + 15
+        while live is None:
+            frame = ws.next_frame(timeout=max(0.1, deadline - time.monotonic()))
+            if frame.get("type") != "notification":
+                self.assertLess(time.monotonic(), deadline, "等待 A 的项目通知实时帧超时")
+                continue
+            note = frame["notification"]
+            self.assertIn(note.get("recipient"), (None, a_user), "项目扇出实时帧串号")
+            if (note.get("eventType") or "").lower() == "flow.plan.import" \
+                    and note.get("entityId") == requirement["id"]:
+                live = note
+        self.assertEqual(a_user, live["recipient"])
+        a_project = wait_note(a_client, lambda n: n["id"] == live["id"], "A 的项目通知未落行")
+        b_project = wait_note(
+            b_client,
+            lambda n: (n.get("eventType") or "").lower() == "flow.plan.import"
+                      and n.get("entityId") == requirement["id"],
+            "B 未收到项目成员扇出通知")
+        self.assertEqual(a_user, a_project["recipient"])
+        self.assertEqual(b_user, b_project["recipient"])
+        self.assertNotEqual(a_project["id"], b_project["id"], "项目扇出应逐人落行")
+        for client in (c_client, self.api):
+            ids = visible_ids(client)
+            self.assertNotIn(a_project["id"], ids)
+            self.assertNotIn(b_project["id"], ids)
+            self.assertNotIn(b_membership["id"], ids)
+        for client in (a_client, b_client, c_client):
+            self.assertNotIn(platform["id"], visible_ids(client), "平台通知只能发管理员")
+        self.assertIn(platform["id"], visible_ids(self.api))
+        c_client.request("POST", f"/notifications/{a_project['id']}/read", expected=404)
+        self.api.request("POST", f"/notifications/{a_project['id']}/read", expected=404)
+        a_client.request("POST", f"/notifications/{a_project['id']}/read")
+
+        # 防打扰偏好按用户名保存：A 改免打扰/静默，B 与 admin 保持原值。
+        a_original = a_client.request("GET", "/notification-prefs")
+        b_original = b_client.request("GET", "/notification-prefs")
+        admin_original = self.api.request("GET", "/notification-prefs")
+        self.addCleanup(a_client.request, "PUT", "/notification-prefs", a_original)
+        a_client.request("PUT", "/notification-prefs", {
+            "mutes": {"eventTypes": ["FLOW_PLAN_IMPORT"], "entityIds": ["e2e-entity"]},
+            "quietStart": "23:00", "quietEnd": "07:00", "perSessionSilence": [session_id]})
+        a_prefs = a_client.request("GET", "/notification-prefs")
+        self.assertEqual("23:00", a_prefs["quietStart"])
+        self.assertEqual("07:00", a_prefs["quietEnd"])
+        self.assertEqual(["FLOW_PLAN_IMPORT"], a_prefs["mutes"]["eventTypes"])
+        self.assertEqual([session_id], a_prefs["perSessionSilence"])
+        self.assertEqual(b_original, b_client.request("GET", "/notification-prefs"))
+        self.assertEqual(admin_original, self.api.request("GET", "/notification-prefs"))
 
     # ---------------- CAP-66 安全扫描（mock 引擎 + 真 runner + 真上传链路） ----------------
 

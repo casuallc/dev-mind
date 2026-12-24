@@ -285,6 +285,13 @@
       "cap": "CAP-62"
     },
     {
+      "id": "regression.notification-user-isolation",
+      "test": "Regression.test_notification_user_isolation",
+      "suite": "regression",
+      "owner": "notification",
+      "cap": "CAP-127"
+    },
+    {
       "id": "regression.security-scan-pipeline",
       "test": "Regression.test_security_scan_pipeline",
       "suite": "regression",
