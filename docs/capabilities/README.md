@@ -140,6 +140,7 @@
 | [CAP-124](CAP-124-personal-todo.md) | 个人待办（Todo） | 个人效率 | 已实现（M1+M2，2026-12-22） | 独立模块 devmind-todo + 三张表（todo_items/todo_checklist_items/todo_progress_notes），与工作日志解耦；标题+Markdown 正文+子任务勾选+进展记录+标签/优先级/截止日期，有子任务进度按比例推导、DONE 强制 100；列表未完成优先/到期日临近优先/服务端分页；属主私有 owner-only（他人 404、无管理端横查）；前端 /todos 页 + 表单/详情抽屉，菜单 top.todo + 写动作 top.todo.action.manage |
 | [CAP-125](CAP-125-site-crawl-collection.md) | 网站爬取采集（站点爬取与本地落盘） | 知识/工具 | 部分交付（M1 FR-01～05，2026-12-23） | 「给入口收整站」双轨：M1 独立 CLI 工具 tools/site-crawler（BFS 递归+语义容器/readability 正文提取+Playwright JS 渲染回退+SQLite 增量续跑+robots 礼貌抓取，落盘带 frontmatter 的 MD 可经上传/dir/1 导入，rabbitmq.com 冒烟通过）；M2 平台采集插件 site/1（种子+范围规则，frontier 游标续抓、ETag/内容哈希增量、复用 link/1 安全口径与统一网关）；M3 渲染边车 HTTP 模式接入 renderServiceUrl 回退；平台无新表无新 REST |
 | [CAP-126](CAP-126-agent-runner-config.md) | Agent Runner 配置查看与生成 | 底座 | 已实现（M1，2026-12-23） | 节点详情生成完整 Go runner.json 建议稿（Windows/Linux、连接/工作区/exec/终端/工具链/回收/并发全字段）+ 参数说明与填写指导、复制/下载；明确 execShell 与协议 v27 关系，不读取/不改写节点实际文件，无新表无协议变更 |
+| [CAP-127](CAP-127-notification-user-isolation.md) | 通知用户隔离 | 底座 | 已实现（M1，2026-12-24） | 完整用户隔离：项目事件只发项目成员、个人会话/问答只发归属人、平台事件只发管理员，逐人落行/逐人去重；外部通道一次逻辑事件每通道最多发一次且按个人偏好门槛；偏好按登录账号独立保存；WS 通知流握手鉴权并按接收人推送；存量广播保留不动 |
 
 ## 持续助手实施主线（规划，均未实施）
 
