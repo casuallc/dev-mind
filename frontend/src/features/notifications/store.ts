@@ -3,6 +3,7 @@
 import { useSyncExternalStore } from 'react'
 import type { AppNotification } from './types'
 import { showBrowserNotification, requestNotificationPermission } from './browserNotify'
+import { getAccessToken } from '../auth/authStore'
 
 interface StoreState {
   notifications: AppNotification[]
@@ -22,14 +23,21 @@ let started = false
 let retry = 0
 let timer: ReturnType<typeof setTimeout> | undefined
 
-function wsUrl(): string {
+// CAP-127：WS 握手硬鉴权，连接 URL 携带当前 access_token；每次（重）连都重新读取最新 token。
+function wsUrl(token: string): string {
   const proto = location.protocol === 'https:' ? 'wss' : 'ws'
-  return `${proto}://${location.host}/ws/notifications/stream`
+  return `${proto}://${location.host}/ws/notifications/stream?access_token=${encodeURIComponent(token)}`
 }
 
 function connect() {
   if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) return
-  ws = new WebSocket(wsUrl())
+  const token = getAccessToken()
+  if (!token) {
+    // 未登录/已退出：不建立连接，也不再自动重连（下次 startNotificationStream 或登录后重新进入布局时再连）
+    started = false
+    return
+  }
+  ws = new WebSocket(wsUrl(token))
   ws.onopen = () => {
     retry = 0
     setState({ connected: true })
@@ -51,8 +59,13 @@ function connect() {
     }
   }
   ws.onclose = () => {
+    ws = null
     setState({ connected: false })
     if (!started) return
+    if (!getAccessToken()) {
+      started = false
+      return
+    }
     retry += 1
     timer = setTimeout(connect, Math.min(1000 * 2 ** retry, 10000))
   }

@@ -1,5 +1,5 @@
 // 后台「系统设置 → 防打扰」页签（/admin/system-settings/prefs）：CAP-06 FR-05——
-// 免打扰时段、按事件类型静默、单会话静默清单。当前单用户（userId="local"），实质为全局偏好。
+// 免打扰时段、按事件类型静默、单会话静默清单。CAP-127 起按用户隔离：读写当前登录账号的个人偏好。
 // 操作按钮在页面 Card extra，故以 ref 暴露 reload/save。
 import { Form, Select, Spin, Tag, TimePicker, Typography, message } from 'antd'
 import dayjs, { type Dayjs } from 'dayjs'
@@ -83,8 +83,8 @@ export default function NotificationPrefsPanel({ ref }: { ref?: Ref<Notification
   return (
     <div style={{ maxWidth: 720 }}>
       <Typography.Paragraph type="secondary">
-        防打扰偏好对通知推送生效：免打扰时段内仅 P0 推外部通道，其余静默进通知中心；静默规则只挡外部通道，
-        通知中心照常收录。改完点右上角「保存」统一生效。
+        以下防打扰偏好只对当前登录账号生效，按账号独立保存：免打扰时段内仅 P0 推外部通道，其余静默进通知中心；
+        静默规则只挡外部通道，通知中心照常收录。改完点右上角「保存」统一生效。
       </Typography.Paragraph>
       <Spin spinning={loading}>
         <Form form={form} layout="vertical">
