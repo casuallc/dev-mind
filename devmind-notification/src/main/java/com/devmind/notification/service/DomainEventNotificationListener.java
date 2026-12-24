@@ -30,6 +30,9 @@ public class DomainEventNotificationListener {
     private static final Set<String> IGNORED_TYPES = Set.of("workitem.status.changed", "flow.split.confirmed",
             "test.completed");
 
+    /** CAP-127：个人域——actor 为真实用户时通知只发归属人（session.completed 即使带 projectId 也不按成员扇出）。 */
+    private static final Set<String> PERSONAL_DOMAINS = Set.of("session", "worklog", "gitrepo");
+
     private final NotificationService notificationService;
 
     public DomainEventNotificationListener(NotificationService notificationService) {
@@ -71,8 +74,25 @@ public class DomainEventNotificationListener {
                 : NotificationLevel.P2;
         List<ActionDef> actions = e.entityId() == null ? List.of()
                 : List.of(new ActionDef("view", "查看" + domainLabel(e.type())));
+        // CAP-127 FR-03：个人域（会话/工时/仓库）定向 actor；项目域留空由 emit 按项目成员扇出；
+        // 无 projectId 且无接收人 → 平台级发管理员。
+        String recipient = personalRecipient(e);
         return new NotificationDraft(level, e.type().toUpperCase().replace('.', '_'),
-                title(e), e.summary(), e.entityType(), e.entityId(), e.projectId(), actions);
+                title(e), e.summary(), e.entityType(), e.entityId(), e.projectId(), actions, recipient);
+    }
+
+    /** 个人域且 actor 为真实用户 → 定向 actor；否则留空走项目/平台扇出。 */
+    private String personalRecipient(SimpleDomainEvent e) {
+        String domain = e.type() == null || !e.type().contains(".") ? ""
+                : e.type().substring(0, e.type().indexOf('.'));
+        if (!PERSONAL_DOMAINS.contains(domain)) {
+            return null;
+        }
+        String actor = e.actor();
+        if (actor == null || actor.isBlank() || "local".equals(actor) || "system".equals(actor)) {
+            return null;
+        }
+        return actor;
     }
 
     private String title(SimpleDomainEvent e) {
@@ -99,6 +119,7 @@ public class DomainEventNotificationListener {
             case "session" -> "会话";
             case "integration" -> "集成";
             case "worklog" -> "工时";
+            case "gitrepo" -> "仓库";
             case "requirement" -> "需求";
             default -> "任务";
         };

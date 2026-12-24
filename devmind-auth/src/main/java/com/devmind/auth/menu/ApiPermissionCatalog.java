@@ -239,7 +239,7 @@ public final class ApiPermissionCatalog {
             rule("DELETE", "/api/auth/roles/*", "admin.users.action.manage-role"),
             rule("PUT", "/api/auth/menus/grants", "admin.users.action.grant-menu"),
             rule("PUT", "/api/notification-channels/*", "admin.notifications.action.manage-channel"),
-            rule("PUT", "/api/notification-prefs", "admin.notifications.action.save-prefs"),
+            // CAP-127：PUT /api/notification-prefs 为登录用户自助改本人偏好，不再挂后台按钮权限
 
             // ---------- 项目执行链 ----------
             rule("PUT", "/api/projects/*/build-config", "project.builds.action.manage"),

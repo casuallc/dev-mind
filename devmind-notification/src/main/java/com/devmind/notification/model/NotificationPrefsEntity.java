@@ -10,7 +10,7 @@ import org.hibernate.type.SqlTypes;
 
 /**
  * 通知偏好（CAP-06 FR-05 防打扰）：免打扰时段、按事件/实体的静默。
- * 单用户起步固定 userId="local"。
+ * CAP-127 起按用户隔离：主键 userId = 登录用户名（无上下文/测试回退 local；存量 local 行保留不读不写）。
  */
 @Entity
 @Table(name = "notification_prefs")

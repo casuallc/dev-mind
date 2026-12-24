@@ -32,9 +32,6 @@ public interface NotificationRepository extends JpaRepository<NotificationEntity
     @Query("select count(n) from NotificationEntity n where n.readAt is null and " + VISIBLE_TO_USER)
     long countUnreadVisible(@Param("user") String user);
 
-    /** WS 快照专用：无会话身份，只推广播未读（定向通知走 REST 列表，防串号泄漏）。 */
-    List<NotificationEntity> findByReadAtIsNullAndRecipientIsNullOrderByCreatedAtDesc();
-
     /** 去重：同事件类型 + 同实体 + 同接收人，指定时间窗内是否已存在（FR-05）。 */
     @Query("select count(n) from NotificationEntity n where n.eventType = :eventType and n.entityId = :entityId"
             + " and n.createdAt > :after"

@@ -69,7 +69,7 @@ public class TerminalWorkspaceReminderJob {
                         "终端工作区闲置提醒",
                         "终端工作区 " + e.getWorkspaceKey() + "（项目 " + e.getProjectId()
                                 + "）已超过 " + props.getIdleRemindDays() + " 天未活跃，"
-                                + "如改动已收尾请及时收口合入基线，不再需要可释放。"));
+                                + "如改动已收尾请及时收口合入基线，不再需要可释放。", e.getCreatedBy()));
                 e.setRemindedAt(Instant.now());
                 terminalWorkspaceRepo.save(e);
                 reminded++;

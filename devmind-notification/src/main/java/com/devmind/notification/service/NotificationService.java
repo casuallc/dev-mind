@@ -6,6 +6,7 @@ import com.devmind.common.authz.ExecutionContextHolder;
 import com.devmind.common.authz.ResourceTarget;
 import com.devmind.common.exception.DevMindException;
 import com.devmind.common.exception.ErrorCode;
+import com.devmind.common.notification.NotificationAudienceProvider;
 import com.devmind.common.notification.NotificationEvent;
 import com.devmind.notification.action.NotificationActionHandler;
 import com.devmind.notification.channel.NotificationChannel;
@@ -32,9 +33,12 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneId;
 import java.time.ZonedDateTime;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.ObjectProvider;
@@ -44,9 +48,11 @@ import tools.jackson.databind.ObjectMapper;
 
 /**
  * CAP-06 通知中心核心：事件路由→分级→去重→免打扰→分发通道；通知中心（未读/历史/动作）。
+ * CAP-127：接收人扇出（定向/项目成员/平台管理员）→ 逐人落行；外部通道一次逻辑 emit 最多实发一次；
+ * 偏好按用户隔离。
  *
  * <p>实现 {@link NotificationPublisher}——会话层只调 publish(NotificationEvent)，不关心通道。
- * 消息流：publish → draftFrom(事件路由) → emit(去重/持久化/分发)。</p>
+ * 消息流：publish → draftFrom(事件路由) → emit(接收人解析/去重/持久化/分发)。</p>
  */
 @Service
 public class NotificationService implements NotificationPublisher {
@@ -67,6 +73,8 @@ public class NotificationService implements NotificationPublisher {
     private final ObjectProvider<NotificationActionHandler> actionHandlers;
     /** CAP-108 M2：授权引擎（测试桩传 null 时靠 visibleToCurrent 兜底）。 */
     private final AuthorizationService authz;
+    /** CAP-127：项目成员/管理员名单 SPI（devmind-project 实现；缺省回落旧广播语义）。 */
+    private final ObjectProvider<NotificationAudienceProvider> audience;
 
     public NotificationService(NotificationRepository repo,
                                NotificationChannelRepository channelRepo,
@@ -75,7 +83,8 @@ public class NotificationService implements NotificationPublisher {
                                ObjectMapper mapper,
                                List<NotificationChannel> channels,
                                ObjectProvider<NotificationActionHandler> actionHandlers,
-                               AuthorizationService authz) {
+                               AuthorizationService authz,
+                               ObjectProvider<NotificationAudienceProvider> audience) {
         this.repo = repo;
         this.channelRepo = channelRepo;
         this.prefsRepo = prefsRepo;
@@ -84,6 +93,7 @@ public class NotificationService implements NotificationPublisher {
         this.channels = channels;
         this.actionHandlers = actionHandlers;
         this.authz = authz;
+        this.audience = audience;
     }
 
     @PostConstruct
@@ -98,14 +108,7 @@ public class NotificationService implements NotificationPublisher {
                 Map.of("webhookUrl", ""));
         seedChannelIfAbsent("feishu", "飞书自定义机器人", false, NotificationLevel.P0,
                 Map.of("webhookUrl", "", "secret", ""));
-        if (prefsRepo.findById(LOCAL_USER).isEmpty()) {
-            NotificationPrefsEntity p = new NotificationPrefsEntity();
-            p.setUserId(LOCAL_USER);
-            p.setMutesJson("{}");
-            p.setQuietStart("");
-            p.setQuietEnd("");
-            prefsRepo.save(p);
-        }
+        // CAP-127：不再种子 local 偏好行；偏好按真实用户名首次保存时建行，存量 local 行保留不读不写。
     }
 
     // ---------------- Publisher（会话层入口） ----------------
@@ -120,7 +123,7 @@ public class NotificationService implements NotificationPublisher {
         }
     }
 
-    /** 事件路由：kind → 级别 + 快捷动作（FR-02/FR-04）。 */
+    /** 事件路由：kind → 级别 + 快捷动作（FR-02/FR-04）；CAP-127 透传事件接收人（归属人）。 */
     private NotificationDraft draftFrom(NotificationEvent ev) {
         NotificationLevel level = switch (ev.kind()) {
             case "WAITING_AUTH", "WAITING_INPUT", "SESSION_FAILED", "INPUT_TIMEOUT" -> NotificationLevel.P0;
@@ -136,22 +139,47 @@ public class NotificationService implements NotificationPublisher {
             default -> List.of();
         };
         return new NotificationDraft(level, ev.kind(), ev.title(), ev.content(),
-                ENTITY_SESSION, ev.sessionId(), null, actions);
+                ENTITY_SESSION, ev.sessionId(), null, actions, ev.recipient());
     }
 
     // ---------------- emit 核心 ----------------
 
-    /** 发布一条完整通知：去重 → 持久化 → 分发通道 → 返回视图（去重跳过时返回 null）。 */
+    /**
+     * 发布一条完整通知：解析接收人 → 逐人去重/落行 → 分组分发 → 返回视图（全部被去重跳过时返回 null）。
+     * CAP-127：显式接收人单条；带 projectId 按项目成员扇出（空回落管理员）；平台级按管理员扇出；
+     * SPI 缺失或名单为空回落旧广播行（兼容测试/裁剪部署）。
+     */
     public NotificationView emit(NotificationDraft draft) {
         if (draft.title() == null || draft.title().isBlank()) {
             return null;
         }
+        List<NotificationEntity> emitted = new ArrayList<>();
+        for (String recipient : resolveRecipients(draft)) {
+            NotificationEntity ent = persistOne(draft, recipient);
+            if (ent != null) {
+                emitted.add(ent);
+            }
+        }
+        if (emitted.isEmpty()) {
+            return null;
+        }
+        dispatch(emitted, draft);
+        String me = currentUser();
+        NotificationEntity preferred = emitted.stream()
+                .filter(e -> me.equals(e.getRecipient()))
+                .findFirst()
+                .orElse(emitted.get(0));
+        return NotificationViews.toView(preferred, mapper);
+    }
+
+    /** 逐人落行；该接收人在去重窗口内已收过同事件同实体则跳过（不影响其他接收人）。 */
+    private NotificationEntity persistOne(NotificationDraft draft, String recipient) {
         if (draft.entityId() != null && !draft.entityId().isBlank()) {
             Instant cutoff = Instant.now().minus(Duration.ofMinutes(props.dedupMinutes()));
-            long dup = repo.countDuplicates(draft.eventType(), draft.entityId(), cutoff, draft.recipient());
+            long dup = repo.countDuplicates(draft.eventType(), draft.entityId(), cutoff, recipient);
             if (dup > 0) {
-                log.info("去重忽略重复通知: {} entity={}（{}s 内）",
-                        draft.eventType(), draft.entityId(), props.dedupMinutes() * 60);
+                log.info("去重忽略重复通知: {} entity={} recipient={}（{}s 内）",
+                        draft.eventType(), draft.entityId(), recipient, props.dedupMinutes() * 60);
                 return null;
             }
         }
@@ -163,44 +191,133 @@ public class NotificationService implements NotificationPublisher {
         ent.setEntityType(draft.entityType());
         ent.setEntityId(draft.entityId());
         ent.setProjectId(draft.projectId());
-        ent.setRecipient(draft.recipient());
+        ent.setRecipient(recipient);
         ent.setActions(NotificationViews.toJson(mapper, draft.actions()));
         ent.setCreatedAt(Instant.now());
-        ent = repo.save(ent);
-        dispatch(ent, draft);
-        return NotificationViews.toView(ent, mapper);
+        return repo.save(ent);
     }
 
-    /** 通道分发：启用 → 阈值 → 免打扰 → 静默 → 发送；结果记录到 channelStatus。 */
-    private void dispatch(NotificationEntity ent, NotificationDraft draft) {
-        Map<String, String> status = new LinkedHashMap<>();
-        PrefsView prefs = getPrefs();
-        boolean quiet = inQuietHours(prefs.quietStart(), prefs.quietEnd(), Instant.now());
-        for (NotificationChannelEntity ch : channelRepo.findAll()) {
-            String st;
+    /**
+     * CAP-127 FR-01：接收人列表。null 元素代表旧广播行（仅兜底）。
+     * 定向 → 单接收人；项目 → 有效成员（空回落管理员）；平台 → 有效管理员；最终为空 → 广播兜底。
+     */
+    private List<String> resolveRecipients(NotificationDraft draft) {
+        if (isRealUser(draft.recipient())) {
+            return List.of(draft.recipient());
+        }
+        NotificationAudienceProvider provider = audience == null ? null : audience.getIfAvailable();
+        Set<String> users = new LinkedHashSet<>();
+        if (provider != null) {
             try {
-                if (!ch.isEnabled()) {
-                    st = "SKIPPED:disabled";
-                } else if (!isCenter(ch.getCode())
-                        && !NotificationLevel.meets(draft.level().name(), ch.getLevelThreshold())) {
-                    st = "SKIPPED:threshold(" + ch.getLevelThreshold() + ")";
-                } else if (!isCenter(ch.getCode()) && quiet && draft.level() != NotificationLevel.P0) {
-                    st = "SKIPPED:quiet-hours";
-                } else if (!isCenter(ch.getCode()) && isMuted(prefs, draft.eventType(), draft.entityId())) {
-                    st = "SKIPPED:muted";
-                } else {
-                    channelFor(ch.getCode()).send(ch, NotificationViews.toView(ent, mapper));
-                    st = "SENT";
+                if (draft.projectId() != null && !draft.projectId().isBlank()) {
+                    provider.projectMembers(draft.projectId()).stream()
+                            .filter(NotificationService::isRealUser).forEach(users::add);
+                }
+                if (users.isEmpty()) {
+                    provider.admins().stream()
+                            .filter(NotificationService::isRealUser).forEach(users::add);
                 }
             } catch (Exception e) {
-                st = "FAILED:" + (e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName());
-                log.warn("通道发送失败: code={} event={} err={}",
-                        ch.getCode(), draft.eventType(), e.getMessage());
+                log.warn("接收人名单解析失败，回落广播: project={} err={}", draft.projectId(), e.getMessage());
             }
-            status.put(ch.getCode(), st);
         }
-        ent.setChannelStatus(NotificationViews.toJson(mapper, status));
-        repo.save(ent);
+        if (users.isEmpty()) {
+            List<String> broadcast = new ArrayList<>(1);
+            broadcast.add(null);
+            return broadcast;
+        }
+        return new ArrayList<>(users);
+    }
+
+    private static boolean isRealUser(String username) {
+        return username != null && !username.isBlank()
+                && !LOCAL_USER.equals(username) && !"system".equals(username);
+    }
+
+    /**
+     * 通道分发（CAP-127 FR-05）：
+     * 站内中心通道逐行推送（不受阈值/免打扰/静默影响）；外部通道一次逻辑 emit 每通道最多实发一次——
+     * 逐接收人按本人偏好判定门槛（阈值→免打扰→静默），任一通过即发送一次，结果记到通过者行上；
+     * 全部被挡下时每行记各自第一个失败门槛；通道禁用时所有行 SKIPPED:disabled。
+     */
+    private void dispatch(List<NotificationEntity> rows, NotificationDraft draft) {
+        List<Map<String, String>> statuses = new ArrayList<>();
+        List<String> users = new ArrayList<>();
+        rows.forEach(e -> {
+            statuses.add(new LinkedHashMap<>());
+            users.add(e.getRecipient() != null && !e.getRecipient().isBlank() ? e.getRecipient() : currentUser());
+        });
+        Instant now = Instant.now();
+        Map<String, PrefsView> prefsByUser = new LinkedHashMap<>();
+        users.forEach(u -> prefsByUser.computeIfAbsent(u, this::getPrefsFor));
+        for (NotificationChannelEntity ch : channelRepo.findAll()) {
+            if (isCenter(ch.getCode())) {
+                for (int i = 0; i < rows.size(); i++) {
+                    String st;
+                    try {
+                        if (!ch.isEnabled()) {
+                            st = "SKIPPED:disabled";
+                        } else {
+                            channelFor(ch.getCode()).send(ch, NotificationViews.toView(rows.get(i), mapper));
+                            st = "SENT";
+                        }
+                    } catch (Exception ex) {
+                        st = "FAILED:" + failureMessage(ex);
+                        log.warn("通道发送失败: code={} event={} err={}", ch.getCode(), draft.eventType(), ex.getMessage());
+                    }
+                    statuses.get(i).put(ch.getCode(), st);
+                }
+                continue;
+            }
+            if (!ch.isEnabled()) {
+                statuses.forEach(st -> st.put(ch.getCode(), "SKIPPED:disabled"));
+                continue;
+            }
+            List<Integer> eligible = new ArrayList<>();
+            Map<Integer, String> gate = new LinkedHashMap<>();
+            for (int i = 0; i < rows.size(); i++) {
+                PrefsView prefs = prefsByUser.get(users.get(i));
+                String skip = null;
+                if (!NotificationLevel.meets(draft.level().name(), ch.getLevelThreshold())) {
+                    skip = "SKIPPED:threshold(" + ch.getLevelThreshold() + ")";
+                } else if (inQuietHours(prefs.quietStart(), prefs.quietEnd(), now)
+                        && draft.level() != NotificationLevel.P0) {
+                    skip = "SKIPPED:quiet-hours";
+                } else if (isMuted(prefs, draft.eventType(), draft.entityId())) {
+                    skip = "SKIPPED:muted";
+                }
+                if (skip == null) {
+                    eligible.add(i);
+                } else {
+                    gate.put(i, skip);
+                }
+            }
+            if (eligible.isEmpty()) {
+                for (int i = 0; i < rows.size(); i++) {
+                    statuses.get(i).put(ch.getCode(), gate.get(i));
+                }
+                continue;
+            }
+            String result;
+            try {
+                channelFor(ch.getCode()).send(ch, NotificationViews.toView(rows.get(eligible.get(0)), mapper));
+                result = "SENT";
+            } catch (Exception ex) {
+                result = "FAILED:" + failureMessage(ex);
+                log.warn("通道发送失败: code={} event={} err={}", ch.getCode(), draft.eventType(), ex.getMessage());
+            }
+            for (int i = 0; i < rows.size(); i++) {
+                statuses.get(i).put(ch.getCode(), gate.containsKey(i) ? gate.get(i) : result);
+            }
+        }
+        for (int i = 0; i < rows.size(); i++) {
+            rows.get(i).setChannelStatus(NotificationViews.toJson(mapper, statuses.get(i)));
+            repo.save(rows.get(i));
+        }
+    }
+
+    private static String failureMessage(Exception e) {
+        return e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName();
     }
 
     private boolean isCenter(String code) {
@@ -331,7 +448,7 @@ public class NotificationService implements NotificationPublisher {
         return NotificationViews.toView(ent, mapper);
     }
 
-    /** 测试/调试 emit（临时端点）。 */
+    /** 测试/调试 emit（临时端点）；CAP-127：平台级发管理员，返回优先当前用户的行。 */
     public NotificationView emitTest(EmitRequest req) {
         NotificationLevel level = req.level() != null ? req.level() : NotificationLevel.P2;
         String eventType = req.eventType() != null && !req.eventType().isBlank() ? req.eventType() : "TEST_" + level;
@@ -374,8 +491,14 @@ public class NotificationService implements NotificationPublisher {
 
     // ---------------- 偏好 ----------------
 
+    /** CAP-127 FR-04：偏好读写当前登录账号（无上下文回退 local，兼容内部/测试调用）。 */
     public PrefsView getPrefs() {
-        NotificationPrefsEntity e = prefsRepo.findById(LOCAL_USER).orElseGet(this::defaultPrefs);
+        return getPrefsFor(currentUser());
+    }
+
+    /** 指定用户偏好（分发门槛判定用）；无行按默认空偏好，不落库。 */
+    PrefsView getPrefsFor(String user) {
+        NotificationPrefsEntity e = prefsRepo.findById(user).orElseGet(() -> defaultPrefs(user));
         Map<String, List<String>> mutes = NotificationViews.parseJsonMap(mapper, e.getMutesJson())
                 .entrySet().stream()
                 .collect(LinkedHashMap::new,
@@ -392,7 +515,8 @@ public class NotificationService implements NotificationPublisher {
 
     @Transactional
     public PrefsView updatePrefs(PrefsRequest req) {
-        NotificationPrefsEntity e = prefsRepo.findById(LOCAL_USER).orElseGet(this::defaultPrefs);
+        String user = currentUser();
+        NotificationPrefsEntity e = prefsRepo.findById(user).orElseGet(() -> defaultPrefs(user));
         if (req.mutes() != null && req.mutes().get("eventTypes") != null) {
             Map<String, Object> mutes = new LinkedHashMap<>(NotificationViews.parseJsonMap(mapper, e.getMutesJson()));
             mutes.put("eventTypes", req.mutes().get("eventTypes"));
@@ -414,9 +538,9 @@ public class NotificationService implements NotificationPublisher {
         return s == null || s.isBlank() ? null : s;
     }
 
-    private NotificationPrefsEntity defaultPrefs() {
+    private NotificationPrefsEntity defaultPrefs(String user) {
         NotificationPrefsEntity p = new NotificationPrefsEntity();
-        p.setUserId(LOCAL_USER);
+        p.setUserId(user);
         p.setMutesJson("{}");
         return p;
     }

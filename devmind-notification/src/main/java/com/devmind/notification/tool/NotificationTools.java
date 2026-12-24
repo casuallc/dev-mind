@@ -5,6 +5,8 @@ import com.devmind.common.agent.tool.ToolResult;
 import com.devmind.common.agent.tool.ToolRisk;
 import com.devmind.common.agent.tool.ToolSpec;
 import com.devmind.common.agent.tool.ToolText;
+import com.devmind.common.authz.ExecutionContext;
+import com.devmind.common.authz.ExecutionContextHolder;
 import com.devmind.notification.dto.NotificationView;
 import com.devmind.notification.service.NotificationService;
 import java.util.ArrayList;
@@ -17,7 +19,8 @@ import org.springframework.context.annotation.Configuration;
 
 /**
  * CAP-76 M6 通知域工具：通知中心查询、未读数、标记已读。
- * 通知中心是平台级数据（当前实现无收件人维度），无需项目上下文。
+ * CAP-127：通知按用户隔离——工具沿用执行上下文（CopilotToolRunner 按 actor 建立）读写当前用户可见通知；
+ * 无真实用户上下文时直接失败，不回落 local。
  */
 @Configuration
 public class NotificationTools {
@@ -48,6 +51,9 @@ public class NotificationTools {
                         """,
                 ToolRisk.READ, "VIEWER", false, "devmind-notification", M);
         return PlatformTool.of(spec, (call, ctx) -> {
+            if (currentUserOrNull() == null) {
+                return noIdentity();
+            }
             Map<String, Object> args = call.args();
             String level = normalizeLevel(ToolText.str(args, "level"));
             boolean unreadOnly = Boolean.TRUE.equals(args.get("unreadOnly"));
@@ -100,6 +106,9 @@ public class NotificationTools {
                         """,
                 ToolRisk.READ, "VIEWER", false, "devmind-notification", M);
         return PlatformTool.of(spec, (call, ctx) -> {
+            if (currentUserOrNull() == null) {
+                return noIdentity();
+            }
             long unread = notifications.unreadCount();
             String text = "当前有 " + unread + " 条未读通知。";
             return ToolResult.ok(text, text, ToolResult.data("unread", unread));
@@ -122,6 +131,9 @@ public class NotificationTools {
                         """,
                 ToolRisk.WRITE, "DEVELOPER", false, "devmind-notification", M);
         return PlatformTool.of(spec, (call, ctx) -> {
+            if (currentUserOrNull() == null) {
+                return noIdentity();
+            }
             Map<String, Object> args = call.args();
             boolean all = Boolean.TRUE.equals(args.get("all"));
             if (all) {
@@ -139,6 +151,19 @@ public class NotificationTools {
             String text = "已将通知 " + id + " 标记为已读";
             return ToolResult.ok(text, text, ToolResult.data("id", id));
         });
+    }
+
+    /** 当前真实用户（执行上下文用户名，非空且非 local/system）；无则 null。 */
+    private static String currentUserOrNull() {
+        return ExecutionContextHolder.current()
+                .map(ExecutionContext::username)
+                .filter(u -> !u.isBlank() && !"local".equals(u) && !"system".equals(u))
+                .orElse(null);
+    }
+
+    private static ToolResult noIdentity() {
+        return ToolResult.fail(ToolResult.IDENTITY_REQUIRED,
+                "需要登录用户上下文才能查询或操作个人通知");
     }
 
     private static String normalizeLevel(String level) {

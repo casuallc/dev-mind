@@ -71,7 +71,7 @@ class NotificationAuthzBoundaryTest {
 
     private NotificationService service(AuthorizationService authz) {
         return new NotificationService(repo, mock(NotificationChannelRepository.class),
-                mock(NotificationPrefsRepository.class), null, new ObjectMapper(), List.of(), null, authz);
+                mock(NotificationPrefsRepository.class), null, new ObjectMapper(), List.of(), null, authz, null);
     }
 
     private void loginAs(String username) {

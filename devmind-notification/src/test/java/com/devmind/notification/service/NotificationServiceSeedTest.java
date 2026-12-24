@@ -10,7 +10,6 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import com.devmind.notification.model.NotificationChannelEntity;
-import com.devmind.notification.model.NotificationPrefsEntity;
 import com.devmind.notification.repo.NotificationChannelRepository;
 import com.devmind.notification.repo.NotificationPrefsRepository;
 import com.devmind.notification.repo.NotificationRepository;
@@ -29,13 +28,12 @@ class NotificationServiceSeedTest {
 
     private NotificationService service() {
         return new NotificationService(mock(NotificationRepository.class), channelRepo, prefsRepo,
-                null, new ObjectMapper(), List.of(), null, null);
+                null, new ObjectMapper(), List.of(), null, null, null);
     }
 
     @Test
     void seedsAllChannelsOnEmptyDatabase() {
         when(channelRepo.findByCode(any())).thenReturn(Optional.empty());
-        when(prefsRepo.findById("local")).thenReturn(Optional.of(new NotificationPrefsEntity()));
 
         service().seed();
 
@@ -61,7 +59,6 @@ class NotificationServiceSeedTest {
         when(channelRepo.findByCode("bark")).thenReturn(Optional.empty());
         when(channelRepo.findByCode("wecom")).thenReturn(Optional.empty());
         when(channelRepo.findByCode("feishu")).thenReturn(Optional.empty());
-        when(prefsRepo.findById("local")).thenReturn(Optional.of(new NotificationPrefsEntity()));
 
         service().seed();
 
@@ -75,10 +72,10 @@ class NotificationServiceSeedTest {
     @Test
     void nothingSeededWhenAllPresent() {
         when(channelRepo.findByCode(any())).thenReturn(Optional.of(new NotificationChannelEntity()));
-        when(prefsRepo.findById("local")).thenReturn(Optional.of(new NotificationPrefsEntity()));
 
         service().seed();
 
         verify(channelRepo, never()).save(any());
+        verify(prefsRepo, never()).save(any());
     }
 }

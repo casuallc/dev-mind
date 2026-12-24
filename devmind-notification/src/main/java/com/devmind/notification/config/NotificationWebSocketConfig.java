@@ -15,16 +15,21 @@ import org.springframework.web.socket.config.annotation.WebSocketHandlerRegistry
 public class NotificationWebSocketConfig implements WebSocketConfigurer {
 
     private final NotificationWsHandler notificationWsHandler;
+    private final NotificationHandshakeInterceptor handshakeInterceptor;
     private final CorsProperties corsProperties;
 
-    public NotificationWebSocketConfig(NotificationWsHandler notificationWsHandler, CorsProperties corsProperties) {
+    public NotificationWebSocketConfig(NotificationWsHandler notificationWsHandler,
+                                       NotificationHandshakeInterceptor handshakeInterceptor,
+                                       CorsProperties corsProperties) {
         this.notificationWsHandler = notificationWsHandler;
+        this.handshakeInterceptor = handshakeInterceptor;
         this.corsProperties = corsProperties;
     }
 
     @Override
     public void registerWebSocketHandlers(WebSocketHandlerRegistry registry) {
         registry.addHandler(notificationWsHandler, "/ws/notifications/stream")
+                .addInterceptors(handshakeInterceptor)
                 .setAllowedOrigins(corsProperties.originsArray());
     }
 }

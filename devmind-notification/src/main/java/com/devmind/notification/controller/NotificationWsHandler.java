@@ -1,6 +1,7 @@
 package com.devmind.notification.controller;
 
 import com.devmind.notification.channel.NotificationWsPush;
+import com.devmind.notification.config.NotificationHandshakeInterceptor;
 import com.devmind.notification.dto.NotificationView;
 import com.devmind.notification.dto.NotificationViews;
 import com.devmind.notification.model.NotificationEntity;
@@ -23,7 +24,9 @@ import tools.jackson.databind.ObjectMapper;
 /**
  * 通知实时流：WS /ws/notifications/stream（FR-06 实时推送）。
  * <ul>
- *   <li>连接后先推 snapshot（最近 30 条未读），再推增量 {@code {"type":"notification","notification":{...}}}；</li>
+ *   <li>握手经 {@link NotificationHandshakeInterceptor} 鉴权，连接属性带用户名；</li>
+ *   <li>连接后先推 snapshot（该用户未读可见：本人定向 + 历史广播，最多 30 条），再推增量
+ *       {@code {"type":"notification","notification":{...}}}；定向帧只发接收人匹配连接；</li>
  *   <li>客户端→服务端：ping → pong。</li>
  * </ul>
  */
@@ -44,12 +47,15 @@ public class NotificationWsHandler extends TextWebSocketHandler implements Notif
     @Override
     public void afterConnectionEstablished(WebSocketSession session) {
         sessions.add(session);
-        // CAP-62 FR-04：WS 无会话身份，快照只含广播未读；定向通知（recipient 非空）由 REST 列表兜底。
+        // CAP-127 FR-06：快照按连接用户名过滤（本人定向 + 历史广播）。
+        String username = usernameOf(session);
         List<NotificationView> recent = new ArrayList<>();
-        for (NotificationEntity e : repo.findByReadAtIsNullAndRecipientIsNullOrderByCreatedAtDesc()) {
-            recent.add(NotificationViews.toView(e, mapper));
-            if (recent.size() >= 30) {
-                break;
+        if (username != null) {
+            for (NotificationEntity e : repo.listUnreadVisible(username)) {
+                recent.add(NotificationViews.toView(e, mapper));
+                if (recent.size() >= 30) {
+                    break;
+                }
             }
         }
         send(session, Map.of("type", "snapshot", "notifications", recent));
@@ -70,11 +76,8 @@ public class NotificationWsHandler extends TextWebSocketHandler implements Notif
 
     @Override
     public void broadcast(NotificationView notification) {
-        // CAP-62 FR-04：定向通知不广播——WS 连接无用户身份，广播会泄漏给其他在线用户；
-        // 接收人下次拉 REST 列表/未读数时可见（已知限制：定向通知无实时推送）。
-        if (notification.recipient() != null && !notification.recipient().isBlank()) {
-            return;
-        }
+        // CAP-127 FR-06：定向通知只推接收人匹配的在线连接；广播行（存量/兜底）推全部已认证连接。
+        String recipient = notification.recipient();
         Map<String, Object> frame = new LinkedHashMap<>();
         frame.put("type", "notification");
         frame.put("notification", notification);
@@ -86,8 +89,17 @@ public class NotificationWsHandler extends TextWebSocketHandler implements Notif
             return;
         }
         for (WebSocketSession s : sessions) {
+            if (recipient != null && !recipient.isBlank()
+                    && !recipient.equals(usernameOf(s))) {
+                continue;
+            }
             send(s, payload);
         }
+    }
+
+    private String usernameOf(WebSocketSession session) {
+        Object u = session.getAttributes().get(NotificationHandshakeInterceptor.USERNAME_ATTRIBUTE);
+        return u instanceof String s && !s.isBlank() ? s : null;
     }
 
     private void send(WebSocketSession session, Object payload) {

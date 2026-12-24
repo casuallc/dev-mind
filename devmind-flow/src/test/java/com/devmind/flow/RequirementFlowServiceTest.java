@@ -406,7 +406,7 @@ class RequirementFlowServiceTest {
         final List<NotificationDraft> drafts = new ArrayList<>();
 
         FakeNotificationService() {
-            super(null, null, null, null, null, List.of(), null, null);
+            super(null, null, null, null, null, List.of(), null, null, null);
         }
 
         @Override

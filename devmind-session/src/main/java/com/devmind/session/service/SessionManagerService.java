@@ -276,15 +276,21 @@ public class SessionManagerService {
         return s == null || s.isBlank();
     }
 
+    /** CAP-127：会话归属人（个人会话事件通知接收人）；会话不存在返回 null。 */
+    private String sessionOwner(String sessionId) {
+        return sessionRepo.findById(sessionId).map(SessionEntity::getCreatedBy).orElse(null);
+    }
+
     private final RuntimeListener listener = new RuntimeListener() {
         @Override
         public void onStateChange(String sessionId, SessionState state, SessionEvent stateEvent) {
             // DONE/FAILED 不再走旧通知通道：onExit 发布 session.completed 领域事件，由统一监听器分级路由
             switch (state) {
+                // CAP-127：个人会话通知定向到会话归属人（落库 created_by）
                 case WAITING_AUTH -> notificationPublisher.publish(NotificationEvent.of(
-                        "WAITING_AUTH", sessionId, "会话需要授权", stateEvent.content()));
+                        "WAITING_AUTH", sessionId, "会话需要授权", stateEvent.content(), sessionOwner(sessionId)));
                 case WAITING_INPUT -> notificationPublisher.publish(NotificationEvent.of(
-                        "WAITING_INPUT", sessionId, "会话在等待你的输入", stateEvent.content()));
+                        "WAITING_INPUT", sessionId, "会话在等待你的输入", stateEvent.content(), sessionOwner(sessionId)));
                 default -> { }
             }
         }
@@ -530,7 +536,7 @@ public class SessionManagerService {
         }
 
         notificationPublisher.publish(NotificationEvent.of("SESSION_STARTED", id, "会话已启动",
-                preview(taskSpec, 80)));
+                preview(taskSpec, 80), effectiveActor));
         // CAP-51 FR-09：需求工作区转「占用中」（归属用户冻结在需求行上，前端工作区卡片读它）
         if (requirement != null && workspaceBound) {
             requirementService.markWorkspaceOpen(requirement.getId(), wsOwner);

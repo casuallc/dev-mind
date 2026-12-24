@@ -165,15 +165,21 @@ public class ChatManagerService {
         this.settings = props.toRuntimeSettings();
     }
 
+    /** CAP-127：问答归属人（个人问答事件通知接收人）；会话不存在返回 null。 */
+    private String chatOwner(String sessionId) {
+        return chatRepo.findById(sessionId).map(ChatSessionEntity::getCreatedBy).orElse(null);
+    }
+
     private final RuntimeListener listener = new RuntimeListener() {
         @Override
         public void onStateChange(String sessionId, SessionState state, SessionEvent stateEvent) {
             persistModelLiveState(sessionId, state);
             switch (state) {
+                // CAP-127：个人问答通知定向到问答归属人（落库 created_by）
                 case WAITING_AUTH -> notificationPublisher.publish(NotificationEvent.of(
-                        "WAITING_AUTH", sessionId, "问答需要授权", stateEvent.content()));
+                        "WAITING_AUTH", sessionId, "问答需要授权", stateEvent.content(), chatOwner(sessionId)));
                 case WAITING_INPUT -> notificationPublisher.publish(NotificationEvent.of(
-                        "WAITING_INPUT", sessionId, "问答在等待你的输入", stateEvent.content()));
+                        "WAITING_INPUT", sessionId, "问答在等待你的输入", stateEvent.content(), chatOwner(sessionId)));
                 default -> { }
             }
         }
@@ -337,7 +343,7 @@ public class ChatManagerService {
         }
 
         notificationPublisher.publish(NotificationEvent.of("CHAT_STARTED", id, "问答已启动",
-                preview(req.message(), 80)));
+                preview(req.message(), 80), ent.getCreatedBy()));
         return toView(ent, remoteRt.state());
     }
 
@@ -371,7 +377,7 @@ public class ChatManagerService {
         rt.startFirstTurn(req.message());
 
         notificationPublisher.publish(NotificationEvent.of("CHAT_STARTED", id, "问答已启动",
-                preview(req.message(), 80)));
+                preview(req.message(), 80), ent.getCreatedBy()));
         return toView(ent, liveState(ent));
     }
 
